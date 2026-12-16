@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<resources>
+    <string name="firestore_database_id" translatable="false">ai-studio-android-chatwave-2ba5973a-9386-4d41-b039-91604524de86</string>
+    <string name="recaptcha_site_key" translatable="false">6Ld-sEYuAAAAAC98CR2IqKh09IBUMBPbqaAx9klW</string>
+</resources>

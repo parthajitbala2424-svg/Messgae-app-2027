@@ -1,0 +1,37 @@
+{
+  "entities": {
+    "User": {
+      "collection": "users",
+      "fields": {
+        "uid": "string",
+        "name": "string",
+        "email": "string",
+        "photoUrl": "string",
+        "status": "string",
+        "lastSeen": "timestamp"
+      }
+    },
+    "Chat": {
+      "collection": "chats",
+      "fields": {
+        "id": "string",
+        "participants": "array",
+        "lastMessage": "string",
+        "updatedAt": "timestamp"
+      }
+    },
+    "Message": {
+      "collection": "chats/{chatId}/messages",
+      "fields": {
+        "id": "string",
+        "senderId": "string",
+        "senderName": "string",
+        "text": "string",
+        "fileData": "string",
+        "fileName": "string",
+        "fileType": "string",
+        "timestamp": "timestamp"
+      }
+    }
+  }
+}

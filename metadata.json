@@ -1,0 +1,6 @@
+{
+  "name": "ChatWave",
+  "description": "WhatsApp-like real-time chat and file sharing app with Google sign-in and AI assistant",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
