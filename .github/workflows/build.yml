@@ -19,18 +19,16 @@ jobs:
         distribution: 'temurin'
         java-version: '21'
 
-    - name: Set up Android SDK
-      uses: android-actions/setup-android@v3
-
-    - name: Install Android SDK Platform 36.1 and accept licenses
+    - name: Accept Android SDK licenses
       run: |
-        yes | sdkmanager --licenses > /dev/null 2>&1 || true
-        sdkmanager "platforms;android-36.1" "build-tools;36.0.0" "platform-tools"
-
-    - name: Set up Gradle
-      uses: gradle/actions/setup-gradle@v4
-      with:
-        gradle-version: '9.3.1'
+        SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+        mkdir -p "$SDK_DIR/licenses"
+        printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\n" >> "$SDK_DIR/licenses/android-sdk-license"
+        printf "\n84831b9409646a918e30573bab4c9c91346d8abd\n" >> "$SDK_DIR/licenses/android-sdk-preview-license"
+        if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36.1" "build-tools;36.0.0" || true
+        fi
 
     - name: Prepare debug keystore
       run: |
@@ -42,13 +40,15 @@ jobs:
           fi
         fi
 
-    - name: Build debug APK
+    - name: Build debug APK with Gradle
       run: |
         if [ -f ./gradlew ]; then
           chmod +x ./gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
         else
-          gradle assembleDebug --no-daemon --stacktrace
+          curl -sL https://services.gradle.org/distributions/gradle-9.3.1-bin.zip -o /tmp/gradle.zip
+          unzip -q /tmp/gradle.zip -d /tmp
+          /tmp/gradle-9.3.1/bin/gradle assembleDebug --no-daemon --stacktrace
         fi
 
     - name: Upload APK artifact
