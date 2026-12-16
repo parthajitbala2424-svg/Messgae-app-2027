@@ -1,36 +1,103 @@
 package com.example.data
 
+import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.Base64
+import android.util.Log
 import com.example.R
 import com.example.model.ChatMessage
 import com.example.model.ChatThread
+import com.example.model.StatusStory
 import com.example.model.UserProfile
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.ai.ai
-import com.google.firebase.ai.*
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
+
+data class FileAttachmentPayload(
+    val base64: String,
+    val fileName: String,
+    val fileSize: Long
+)
 
 class ChatRepository(context: Context) {
     private val dbId = context.getString(R.string.firestore_database_id)
     private val firestore = FirebaseFirestore.getInstance(dbId)
-    private val generativeModel = Firebase.ai.generativeModel("gemini-1.5-flash")
+    private val generativeModel = Firebase.ai.generativeModel("gemini-2.5-flash")
 
     suspend fun saveOrUpdateUser(user: UserProfile) {
-        firestore.collection("users").document(user.uid).set(user).await()
+        val data = mapOf(
+            "name" to user.name,
+            "email" to user.email.lowercase(),
+            "username" to user.username.lowercase().removePrefix("@").trim(),
+            "phoneNumber" to user.phoneNumber.trim(),
+            "photoUrl" to user.photoUrl,
+            "status" to user.status,
+            "online" to user.online,
+            "lastSeen" to FieldValue.serverTimestamp()
+        )
+        firestore.collection("users").document(user.uid).set(data, SetOptions.merge()).await()
+    }
+
+    suspend fun updatePresence(uid: String, online: Boolean) {
+        if (uid.isBlank()) return
+        try {
+            firestore.collection("users").document(uid).set(
+                mapOf(
+                    "online" to online,
+                    "lastSeen" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("ChatRepo", "Presence update skipped: ${e.message}")
+        }
     }
 
     suspend fun getUser(uid: String): UserProfile? {
         val snapshot = firestore.collection("users").document(uid).get().await()
         return snapshot.toObject(UserProfile::class.java)
+    }
+
+    fun observeAllUsers(currentUserId: String): Flow<List<UserProfile>> = callbackFlow {
+        val listener = firestore.collection("users")
+            .limit(100)
+            .addSnapshotListener(
+                com.google.firebase.firestore.MetadataChanges.EXCLUDE
+            ) { snapshot, error ->
+                if (error != null) {
+                    close(error)
+                    return@addSnapshotListener
+                }
+                val users = snapshot?.documents?.mapNotNull { doc ->
+                    doc.toObject(UserProfile::class.java)
+                }?.filter { it.uid != currentUserId }
+                    ?.sortedByDescending { it.online } ?: emptyList()
+                trySend(users)
+            }
+        awaitClose { listener.remove() }
     }
 
     fun observeChats(currentUserId: String): Flow<List<ChatThread>> = callbackFlow {
@@ -42,9 +109,33 @@ class ChatRepository(context: Context) {
                     return@addSnapshotListener
                 }
                 val chats = snapshot?.documents?.mapNotNull { doc ->
-                    doc.toObject(ChatThread::class.java)?.copy(id = doc.id)
+                    val rawAi = doc.getBoolean("aiChat") ?: doc.getBoolean("isAiChat") ?: false
+                    doc.toObject(ChatThread::class.java)?.copy(
+                        id = doc.id,
+                        aiChat = rawAi
+                    )
                 } ?: emptyList()
-                trySend(chats.sortedByDescending { it.updatedAt })
+                val sorted = chats.sortedWith(
+                    compareByDescending<ChatThread> { currentUserId in it.pinnedBy }
+                        .thenByDescending { it.updatedAt?.seconds ?: 0L }
+                )
+                trySend(sorted)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    fun observeChat(chatId: String): Flow<ChatThread?> = callbackFlow {
+        val listener = firestore.collection("chats").document(chatId)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    close(error)
+                    return@addSnapshotListener
+                }
+                val chat = snapshot?.takeIf { it.exists() }?.let { doc ->
+                    val rawAi = doc.getBoolean("aiChat") ?: doc.getBoolean("isAiChat") ?: false
+                    doc.toObject(ChatThread::class.java)?.copy(id = doc.id, aiChat = rawAi)
+                }
+                trySend(chat)
             }
         awaitClose { listener.remove() }
     }
@@ -66,54 +157,149 @@ class ChatRepository(context: Context) {
         awaitClose { listener.remove() }
     }
 
-    suspend fun getOrCreateChat(currentUserId: String, otherUserId: String, otherName: String): String {
+    suspend fun getOrCreateChat(
+        currentUser: UserProfile,
+        otherUser: UserProfile
+    ): String {
         val query = firestore.collection("chats")
-            .whereArrayContains("participants", currentUserId)
+            .whereArrayContains("participants", currentUser.uid)
             .get()
             .await()
 
         for (doc in query.documents) {
             val participants = doc.get("participants") as? List<*>
-            if (participants != null && participants.contains(otherUserId) && participants.size == 2) {
+            val isGroup = doc.getBoolean("group") ?: false
+            val isAi = doc.getBoolean("aiChat") ?: doc.getBoolean("isAiChat") ?: false
+            if (!isGroup && !isAi && participants != null && participants.contains(otherUser.uid) && participants.size == 2) {
                 return doc.id
             }
         }
 
         val newChatRef = firestore.collection("chats").document()
-        val chat = ChatThread(
-            id = newChatRef.id,
-            participants = listOf(currentUserId, otherUserId),
-            participantNames = mapOf(currentUserId to "Me", otherUserId to otherName),
-            lastMessage = "Chat started",
-            updatedAt = Timestamp.now(),
-            isAiChat = false
+        val data = mapOf(
+            "participants" to listOf(currentUser.uid, otherUser.uid),
+            "participantNames" to mapOf(
+                currentUser.uid to currentUser.name.ifBlank { currentUser.username },
+                otherUser.uid to otherUser.name.ifBlank { otherUser.username }
+            ),
+            "participantPhotos" to mapOf(
+                currentUser.uid to currentUser.photoUrl,
+                otherUser.uid to otherUser.photoUrl
+            ),
+            "group" to false,
+            "groupName" to "",
+            "adminId" to currentUser.uid,
+            "aiChat" to false,
+            "lastMessage" to "Say hello!",
+            "lastSenderId" to currentUser.uid,
+            "updatedAt" to FieldValue.serverTimestamp(),
+            "unreadCounts" to mapOf(currentUser.uid to 0, otherUser.uid to 0),
+            "typingUsers" to emptyMap<String, Boolean>(),
+            "pinnedBy" to emptyList<String>()
         )
-        newChatRef.set(chat).await()
+        newChatRef.set(data).await()
         return newChatRef.id
     }
 
-    suspend fun getOrCreateAiChat(currentUserId: String): String {
+    suspend fun createGroupChat(
+        creator: UserProfile,
+        groupName: String,
+        members: List<UserProfile>
+    ): String {
+        val allUsers = (listOf(creator) + members).distinctBy { it.uid }
+        val participants = allUsers.map { it.uid }
+        val names = allUsers.associate { it.uid to it.name.ifBlank { it.username } }
+        val photos = allUsers.associate { it.uid to it.photoUrl }
+        val unread = participants.associateWith { 0 }
+
+        val newChatRef = firestore.collection("chats").document()
+        val data = mapOf(
+            "participants" to participants,
+            "participantNames" to names,
+            "participantPhotos" to photos,
+            "group" to true,
+            "groupName" to groupName.trim(),
+            "adminId" to creator.uid,
+            "aiChat" to false,
+            "lastMessage" to "${creator.name} created group \"$groupName\"",
+            "lastSenderId" to creator.uid,
+            "updatedAt" to FieldValue.serverTimestamp(),
+            "unreadCounts" to unread,
+            "typingUsers" to emptyMap<String, Boolean>(),
+            "pinnedBy" to emptyList<String>()
+        )
+        newChatRef.set(data).await()
+        return newChatRef.id
+    }
+
+    suspend fun getOrCreateAiChat(currentUser: UserProfile): String {
         val query = firestore.collection("chats")
-            .whereEqualTo("isAiChat", true)
-            .whereArrayContains("participants", currentUserId)
+            .whereArrayContains("participants", currentUser.uid)
             .get()
             .await()
 
-        if (!query.isEmpty) {
-            return query.documents[0].id
+        val existing = query.documents.firstOrNull { doc ->
+            doc.getBoolean("aiChat") == true || doc.getBoolean("isAiChat") == true
         }
+        if (existing != null) return existing.id
 
         val newChatRef = firestore.collection("chats").document()
-        val chat = ChatThread(
-            id = newChatRef.id,
-            participants = listOf(currentUserId, "chatwave_ai"),
-            participantNames = mapOf(currentUserId to "Me", "chatwave_ai" to "ChatWave AI"),
-            lastMessage = "Hello! Ask me anything.",
-            updatedAt = Timestamp.now(),
-            isAiChat = true
+        val data = mapOf(
+            "participants" to listOf(currentUser.uid, "chatwave_ai"),
+            "participantNames" to mapOf(
+                currentUser.uid to currentUser.name.ifBlank { "Me" },
+                "chatwave_ai" to "ChatWave AI"
+            ),
+            "participantPhotos" to emptyMap<String, String>(),
+            "group" to false,
+            "groupName" to "",
+            "adminId" to currentUser.uid,
+            "aiChat" to true,
+            "lastMessage" to "Hello! Ask me anything in Bengali or English.",
+            "lastSenderId" to "chatwave_ai",
+            "updatedAt" to FieldValue.serverTimestamp(),
+            "unreadCounts" to mapOf(currentUser.uid to 0),
+            "typingUsers" to emptyMap<String, Boolean>(),
+            "pinnedBy" to listOf(currentUser.uid)
         )
-        newChatRef.set(chat).await()
+        newChatRef.set(data).await()
         return newChatRef.id
+    }
+
+    suspend fun setTypingStatus(chatId: String, userId: String, isTyping: Boolean) {
+        try {
+            firestore.collection("chats").document(chatId)
+                .update("typingUsers.$userId", isTyping)
+                .await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {}
+    }
+
+    suspend fun togglePinChat(chatId: String, userId: String, currentlyPinned: Boolean) {
+        val op = if (currentlyPinned) FieldValue.arrayRemove(userId) else FieldValue.arrayUnion(userId)
+        firestore.collection("chats").document(chatId).update("pinnedBy", op).await()
+    }
+
+    suspend fun markChatAsRead(chatId: String, userId: String, messages: List<ChatMessage>) {
+        try {
+            firestore.collection("chats").document(chatId)
+                .update("unreadCounts.$userId", 0)
+                .await()
+
+            val unreadMsgs = messages.filter { it.senderId != userId && userId !in it.readBy }
+            if (unreadMsgs.isNotEmpty()) {
+                val batch = firestore.batch()
+                unreadMsgs.takeLast(20).forEach { msg ->
+                    val ref = firestore.collection("chats").document(chatId)
+                        .collection("messages").document(msg.id)
+                    batch.update(ref, "readBy", FieldValue.arrayUnion(userId))
+                }
+                batch.commit().await()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {}
     }
 
     suspend fun sendMessage(
@@ -123,58 +309,225 @@ class ChatRepository(context: Context) {
         text: String,
         fileData: String = "",
         fileName: String = "",
-        fileType: String = ""
+        fileType: String = "text",
+        fileSize: Long = 0L,
+        audioDurationSec: Int = 0,
+        replyTo: ChatMessage? = null,
+        forwarded: Boolean = false
     ) {
         val messageRef = firestore.collection("chats").document(chatId).collection("messages").document()
-        val message = ChatMessage(
-            id = messageRef.id,
-            senderId = senderId,
-            senderName = senderName,
-            text = text,
-            fileData = fileData,
-            fileName = fileName,
-            fileType = fileType,
-            timestamp = Timestamp.now()
+        val msgMap = mapOf(
+            "senderId" to senderId,
+            "senderName" to senderName,
+            "text" to text,
+            "fileData" to fileData,
+            "fileName" to fileName,
+            "fileType" to fileType,
+            "fileSize" to fileSize,
+            "audioDurationSec" to audioDurationSec,
+            "replyToId" to (replyTo?.id ?: ""),
+            "replyToSender" to (replyTo?.senderName ?: ""),
+            "replyToText" to (replyTo?.let {
+                when {
+                    it.deleted -> "Deleted message"
+                    it.text.isNotBlank() -> it.text.take(80)
+                    it.fileType == "image" -> "📷 Photo"
+                    it.fileType == "audio" -> "🎤 Voice message"
+                    else -> "📎 ${it.fileName.ifBlank { "File" }}"
+                }
+            } ?: ""),
+            "reactions" to emptyMap<String, String>(),
+            "readBy" to listOf(senderId),
+            "edited" to false,
+            "deleted" to false,
+            "forwarded" to forwarded,
+            "timestamp" to FieldValue.serverTimestamp()
         )
-        messageRef.set(message).await()
+        messageRef.set(msgMap).await()
 
-        val summary = if (text.isNotBlank()) text else "Shared a $fileType"
-        firestore.collection("chats").document(chatId).update(
-            mapOf(
-                "lastMessage" to summary,
-                "updatedAt" to Timestamp.now()
-            )
-        ).await()
+        val summary = when {
+            text.isNotBlank() -> text
+            fileType == "image" -> "📷 Photo"
+            fileType == "audio" -> "🎤 Voice message (${audioDurationSec}s)"
+            else -> "📎 ${fileName.ifBlank { "Document" }}"
+        }
 
         val chatDoc = firestore.collection("chats").document(chatId).get().await()
-        val isAi = chatDoc.getBoolean("isAiChat") ?: false
-        if (isAi && senderId != "chatwave_ai") {
+        val participants = (chatDoc.get("participants") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+
+        val chatUpdates = mutableMapOf<String, Any>(
+            "lastMessage" to summary,
+            "lastSenderId" to senderId,
+            "updatedAt" to FieldValue.serverTimestamp(),
+            "typingUsers.$senderId" to false
+        )
+        for (uid in participants) {
+            if (uid != senderId && uid != "chatwave_ai") {
+                chatUpdates["unreadCounts.$uid"] = FieldValue.increment(1)
+            }
+        }
+        firestore.collection("chats").document(chatId).update(chatUpdates).await()
+
+        val isAi = chatDoc.getBoolean("aiChat") ?: chatDoc.getBoolean("isAiChat") ?: false
+        if (isAi && senderId != "chatwave_ai" && text.isNotBlank()) {
             try {
+                firestore.collection("chats").document(chatId)
+                    .update("typingUsers.chatwave_ai", true).await()
                 val aiResponse = generativeModel.generateContent(text)
                 val aiReplyText = aiResponse.text ?: "I am here to help!"
                 val aiMsgRef = firestore.collection("chats").document(chatId).collection("messages").document()
-                val aiMessage = ChatMessage(
-                    id = aiMsgRef.id,
-                    senderId = "chatwave_ai",
-                    senderName = "ChatWave AI",
-                    text = aiReplyText,
-                    timestamp = Timestamp.now()
+                val aiMsgMap = mapOf(
+                    "senderId" to "chatwave_ai",
+                    "senderName" to "ChatWave AI",
+                    "text" to aiReplyText,
+                    "fileData" to "",
+                    "fileName" to "",
+                    "fileType" to "text",
+                    "fileSize" to 0L,
+                    "audioDurationSec" to 0,
+                    "replyToId" to "",
+                    "replyToSender" to "",
+                    "replyToText" to "",
+                    "reactions" to emptyMap<String, String>(),
+                    "readBy" to listOf("chatwave_ai", senderId),
+                    "edited" to false,
+                    "deleted" to false,
+                    "forwarded" to false,
+                    "timestamp" to FieldValue.serverTimestamp()
                 )
-                aiMsgRef.set(aiMessage).await()
+                aiMsgRef.set(aiMsgMap).await()
                 firestore.collection("chats").document(chatId).update(
                     mapOf(
                         "lastMessage" to aiReplyText,
-                        "updatedAt" to Timestamp.now()
+                        "lastSenderId" to "chatwave_ai",
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                        "typingUsers.chatwave_ai" to false
                     )
                 ).await()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                // Ignore AI error
+                try {
+                    firestore.collection("chats").document(chatId)
+                        .update("typingUsers.chatwave_ai", false).await()
+                } catch (_: Exception) {}
             }
         }
     }
 
+    suspend fun toggleReaction(chatId: String, messageId: String, userId: String, emoji: String, currentEmoji: String?) {
+        val ref = firestore.collection("chats").document(chatId)
+            .collection("messages").document(messageId)
+        if (currentEmoji == emoji) {
+            ref.update("reactions.$userId", FieldValue.delete()).await()
+        } else {
+            ref.update("reactions.$userId", emoji).await()
+        }
+    }
+
+    suspend fun editMessage(chatId: String, messageId: String, newText: String) {
+        firestore.collection("chats").document(chatId)
+            .collection("messages").document(messageId)
+            .update(
+                mapOf(
+                    "text" to newText.trim(),
+                    "edited" to true
+                )
+            ).await()
+    }
+
+    suspend fun deleteMessage(chatId: String, messageId: String) {
+        firestore.collection("chats").document(chatId)
+            .collection("messages").document(messageId)
+            .update(
+                mapOf(
+                    "deleted" to true,
+                    "text" to "",
+                    "fileData" to "",
+                    "fileName" to ""
+                )
+            ).await()
+    }
+
+    suspend fun translateMessageWithAi(text: String): String {
+        return try {
+            val prompt = "If the following message is in Bengali, translate it cleanly into English. Otherwise translate it cleanly into natural Bengali. Return only the translation:\n\n$text"
+            generativeModel.generateContent(prompt).text?.trim() ?: text
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            "Translation unavailable: ${e.localizedMessage}"
+        }
+    }
+
+    suspend fun generateSmartReplies(lastIncomingText: String): List<String> {
+        if (lastIncomingText.isBlank()) return emptyList()
+        return try {
+            val prompt = "Generate 3 very short, natural chat quick-reply options (max 5 words each, separated by |) for this message in the same language: \"$lastIncomingText\""
+            val raw = generativeModel.generateContent(prompt).text ?: return emptyList()
+            raw.split("|").map { it.trim().removeSurrounding("\"") }.filter { it.isNotBlank() }.take(3)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun observeStatuses(): Flow<List<StatusStory>> = callbackFlow {
+        val cutoffMillis = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
+        val listener = firestore.collection("statuses")
+            .orderBy("createdAt", Query.Direction.DESCENDING)
+            .limit(50)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    close(error)
+                    return@addSnapshotListener
+                }
+                val list = snapshot?.documents?.mapNotNull { doc ->
+                    doc.toObject(StatusStory::class.java)?.copy(id = doc.id)
+                }?.filter { story ->
+                    val ts = story.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                    ts >= cutoffMillis
+                } ?: emptyList()
+                trySend(list)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun postStatusStory(
+        user: UserProfile,
+        text: String,
+        imageData: String = "",
+        bgColorHex: Long = 0xFF008069
+    ) {
+        val ref = firestore.collection("statuses").document()
+        val data = mapOf(
+            "userId" to user.uid,
+            "userName" to user.name.ifBlank { user.username },
+            "userPhoto" to user.photoUrl,
+            "text" to text.trim(),
+            "imageData" to imageData,
+            "bgColorHex" to bgColorHex,
+            "viewedBy" to listOf(user.uid),
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        ref.set(data).await()
+    }
+
+    suspend fun markStatusViewed(statusId: String, userId: String) {
+        try {
+            firestore.collection("statuses").document(statusId)
+                .update("viewedBy", FieldValue.arrayUnion(userId))
+                .await()
+        } catch (_: Exception) {}
+    }
+
+    suspend fun deleteStatusStory(statusId: String) {
+        firestore.collection("statuses").document(statusId).delete().await()
+    }
+
     suspend fun searchUsers(queryStr: String, currentUserId: String): List<UserProfile> {
-        val trimmed = queryStr.trim().lowercase()
+        val trimmed = queryStr.trim().lowercase().removePrefix("@")
         if (trimmed.isEmpty()) return emptyList()
 
         val usersRef = firestore.collection("users")
@@ -199,16 +552,94 @@ class ChatRepository(context: Context) {
             .filter { it.uid != currentUserId }
     }
 
-    fun uriToBase64(context: Context, uri: Uri): String? {
-        return try {
+    suspend fun compressImageToBase64(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
+        try {
             val inputStream: InputStream? = context.contentResolver.openInputStream(uri)
-            val bytes = inputStream?.readBytes()
+            val original = BitmapFactory.decodeStream(inputStream)
             inputStream?.close()
-            if (bytes != null) {
-                Base64.encodeToString(bytes, Base64.NO_WRAP)
-            } else null
+            if (original == null) return@withContext null
+
+            val maxDim = 1080
+            val ratio = minOf(maxDim.toFloat() / original.width, maxDim.toFloat() / original.height, 1f)
+            val scaled = if (ratio < 1f) {
+                Bitmap.createScaledBitmap(
+                    original,
+                    (original.width * ratio).toInt().coerceAtLeast(1),
+                    (original.height * ratio).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else original
+
+            val baos = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 72, baos)
+            val bytes = baos.toByteArray()
+            if (scaled != original) scaled.recycle()
+            original.recycle()
+
+            if (bytes.size > 750_000) return@withContext null
+            Base64.encodeToString(bytes, Base64.NO_WRAP)
         } catch (e: Exception) {
             null
+        }
+    }
+
+    suspend fun readFileWithMetadata(context: Context, uri: Uri): FileAttachmentPayload? = withContext(Dispatchers.IO) {
+        try {
+            var fileName = "Shared_File"
+            var fileSize = 0L
+            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (cursor.moveToFirst()) {
+                    if (nameIndex >= 0) fileName = cursor.getString(nameIndex) ?: fileName
+                    if (sizeIndex >= 0) fileSize = cursor.getLong(sizeIndex)
+                }
+            }
+            val inputStream = context.contentResolver.openInputStream(uri) ?: return@withContext null
+            val bytes = inputStream.readBytes()
+            inputStream.close()
+            if (bytes.size > 720_000) return@withContext null // Firestore 1MB doc limit guard
+            FileAttachmentPayload(
+                base64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
+                fileName = fileName,
+                fileSize = if (fileSize > 0L) fileSize else bytes.size.toLong()
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    suspend fun saveBase64ToDownloads(
+        context: Context,
+        base64Data: String,
+        fileName: String,
+        mimeType: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val bytes = Base64.decode(base64Data, Base64.DEFAULT)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/ChatWave")
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return@withContext false
+                resolver.openOutputStream(uri)?.use { out ->
+                    out.write(bytes)
+                }
+                true
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                if (!dir.exists()) dir.mkdirs()
+                val outFile = java.io.File(dir, fileName)
+                outFile.writeBytes(bytes)
+                true
+            }
+        } catch (e: Exception) {
+            Log.e("ChatRepo", "Save to downloads failed", e)
+            false
         }
     }
 }

@@ -1,52 +1,107 @@
 package com.example.ui.theme
 
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
 
-private val DarkColorScheme =
-  darkColorScheme(primary = Purple80, secondary = PurpleGrey80, tertiary = Pink80)
+@Immutable
+data class ChatWaveColors(
+    val outgoingBubble: Color,
+    val incomingBubble: Color,
+    val chatWallpaper: Color,
+    val readTick: Color,
+    val onlineIndicator: Color
+)
 
-private val LightColorScheme =
-  lightColorScheme(
-    primary = Purple40,
-    secondary = PurpleGrey40,
-    tertiary = Pink40,
+val LocalChatWaveColors = staticCompositionLocalOf {
+    ChatWaveColors(
+        outgoingBubble = OutgoingBubbleLight,
+        incomingBubble = IncomingBubbleLight,
+        chatWallpaper = ChatWallpaperLight,
+        readTick = ReadTickBlue,
+        onlineIndicator = OnlineGreen
+    )
+}
 
-    /* Other default colors to override
-    background = Color(0xFFFFFBFE),
-    surface = Color(0xFFFFFBFE),
-    onPrimary = Color.White,
-    onSecondary = Color.White,
-    onTertiary = Color.White,
-    onBackground = Color(0xFF1C1B1F),
-    onSurface = Color(0xFF1C1B1F),
-    */
-  )
+private val DarkColorScheme = darkColorScheme(
+    primary = DarkEmeraldPrimary,
+    onPrimary = DarkOnEmeraldPrimary,
+    primaryContainer = DarkEmeraldPrimaryContainer,
+    onPrimaryContainer = DarkOnEmeraldPrimaryContainer,
+    secondary = DarkSkySecondary,
+    onSecondary = DarkOnSkySecondary,
+    secondaryContainer = DarkSkySecondaryContainer,
+    onSecondaryContainer = DarkOnSkySecondaryContainer,
+    tertiary = IndigoTertiary,
+    onTertiary = OnIndigoTertiary,
+    background = DarkBackground,
+    surface = DarkSurface,
+    surfaceVariant = DarkSurfaceVariant,
+    onBackground = DarkOnSurface,
+    onSurface = DarkOnSurface,
+    onSurfaceVariant = DarkOnSurfaceVariant,
+    outline = DarkOutline,
+    error = ErrorRed
+)
+
+private val LightColorScheme = lightColorScheme(
+    primary = EmeraldPrimary,
+    onPrimary = OnEmeraldPrimary,
+    primaryContainer = EmeraldPrimaryContainer,
+    onPrimaryContainer = OnEmeraldPrimaryContainer,
+    secondary = SkySecondary,
+    onSecondary = OnSkySecondary,
+    secondaryContainer = SkySecondaryContainer,
+    onSecondaryContainer = OnSkySecondaryContainer,
+    tertiary = IndigoTertiary,
+    onTertiary = OnIndigoTertiary,
+    tertiaryContainer = IndigoTertiaryContainer,
+    onTertiaryContainer = OnIndigoTertiaryContainer,
+    background = LightBackground,
+    surface = LightSurface,
+    surfaceVariant = LightSurfaceVariant,
+    onBackground = LightOnSurface,
+    onSurface = LightOnSurface,
+    onSurfaceVariant = LightOnSurfaceVariant,
+    outline = LightOutline,
+    error = ErrorRed
+)
 
 @Composable
 fun MyApplicationTheme(
-  darkTheme: Boolean = isSystemInDarkTheme(),
-  // Dynamic color is available on Android 12+
-  dynamicColor: Boolean = true,
-  content: @Composable () -> Unit,
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    content: @Composable () -> Unit
 ) {
-  val colorScheme =
-    when {
-      dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-        val context = LocalContext.current
-        if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-      }
-
-      darkTheme -> DarkColorScheme
-      else -> LightColorScheme
+    val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
+    val chatColors = if (darkTheme) {
+        ChatWaveColors(
+            outgoingBubble = OutgoingBubbleDark,
+            incomingBubble = IncomingBubbleDark,
+            chatWallpaper = ChatWallpaperDark,
+            readTick = ReadTickBlue,
+            onlineIndicator = OnlineGreen
+        )
+    } else {
+        ChatWaveColors(
+            outgoingBubble = OutgoingBubbleLight,
+            incomingBubble = IncomingBubbleLight,
+            chatWallpaper = ChatWallpaperLight,
+            readTick = ReadTickBlue,
+            onlineIndicator = OnlineGreen
+        )
     }
 
-  MaterialTheme(colorScheme = colorScheme, typography = Typography, content = content)
+    CompositionLocalProvider(LocalChatWaveColors provides chatColors) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = Typography,
+            content = content
+        )
+    }
 }

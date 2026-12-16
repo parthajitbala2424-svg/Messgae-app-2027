@@ -1,37 +1,96 @@
 {
   "entities": {
-    "User": {
-      "collection": "users",
-      "fields": {
-        "uid": "string",
-        "name": "string",
-        "email": "string",
-        "photoUrl": "string",
-        "status": "string",
-        "lastSeen": "timestamp"
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User profile and presence information",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "username": { "type": "string" },
+        "phoneNumber": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "status": { "type": "string" },
+        "online": { "type": "boolean" },
+        "lastSeen": { "type": "string", "format": "date-time" }
       }
     },
-    "Chat": {
-      "collection": "chats",
-      "fields": {
-        "id": "string",
-        "participants": "array",
-        "lastMessage": "string",
-        "updatedAt": "timestamp"
+    "ChatThread": {
+      "title": "ChatThread",
+      "description": "Direct, group, or AI chat thread",
+      "type": "object",
+      "properties": {
+        "participants": { "type": "array" },
+        "participantNames": { "type": "object" },
+        "participantPhotos": { "type": "object" },
+        "group": { "type": "boolean" },
+        "groupName": { "type": "string" },
+        "adminId": { "type": "string" },
+        "aiChat": { "type": "boolean" },
+        "lastMessage": { "type": "string" },
+        "lastSenderId": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "unreadCounts": { "type": "object" },
+        "typingUsers": { "type": "object" },
+        "pinnedBy": { "type": "array" }
       }
     },
-    "Message": {
-      "collection": "chats/{chatId}/messages",
-      "fields": {
-        "id": "string",
-        "senderId": "string",
-        "senderName": "string",
-        "text": "string",
-        "fileData": "string",
-        "fileName": "string",
-        "fileType": "string",
-        "timestamp": "timestamp"
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Message inside a chat thread",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "text": { "type": "string" },
+        "fileData": { "type": "string" },
+        "fileName": { "type": "string" },
+        "fileType": { "type": "string" },
+        "fileSize": { "type": "integer" },
+        "audioDurationSec": { "type": "integer" },
+        "replyToId": { "type": "string" },
+        "replyToSender": { "type": "string" },
+        "replyToText": { "type": "string" },
+        "reactions": { "type": "object" },
+        "readBy": { "type": "array" },
+        "edited": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "forwarded": { "type": "boolean" },
+        "timestamp": { "type": "string", "format": "date-time" }
       }
+    },
+    "StatusStory": {
+      "title": "StatusStory",
+      "description": "24-hour user status story",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "userPhoto": { "type": "string" },
+        "text": { "type": "string" },
+        "imageData": { "type": "string" },
+        "bgColorHex": { "type": "integer" },
+        "viewedBy": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      }
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles"
+    },
+    "/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatThread" },
+      "description": "Chat threads"
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages in a chat"
+    },
+    "/statuses/{statusId}": {
+      "schema": { "$ref": "#/entities/StatusStory" },
+      "description": "User status updates"
     }
   }
 }

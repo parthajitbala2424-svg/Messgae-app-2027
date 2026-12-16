@@ -1,18 +1,22 @@
 package com.example.ui.profile
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ExitToApp
-import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.model.UserProfile
+import com.example.ui.components.UserAvatar
 import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.launch
 
@@ -21,13 +25,18 @@ import kotlinx.coroutines.launch
 fun ProfileScreen(
     user: FirebaseUser,
     currentUserProfile: UserProfile?,
-    onUpdateProfile: suspend (String, String) -> Unit,
+    darkThemeEnabled: Boolean,
+    onToggleDarkTheme: (Boolean) -> Unit,
+    onUpdateProfile: suspend (name: String, username: String, phone: String, bio: String, online: Boolean) -> Unit,
     onSignOut: () -> Unit
 ) {
+    var displayName by remember(currentUserProfile) { mutableStateOf(currentUserProfile?.name ?: user.displayName ?: "") }
     var username by remember(currentUserProfile) { mutableStateOf(currentUserProfile?.username ?: "") }
     var phoneNumber by remember(currentUserProfile) { mutableStateOf(currentUserProfile?.phoneNumber ?: "") }
+    var bioStatus by remember(currentUserProfile) { mutableStateOf(currentUserProfile?.status ?: "Hey there! I am using ChatWave.") }
+    var onlineVisible by remember(currentUserProfile) { mutableStateOf(currentUserProfile?.online ?: true) }
     var isSaving by remember { mutableStateOf(false) }
-    var saveSuccess by remember { mutableStateOf(false) }
+    var saveMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     Scaffold(
@@ -45,30 +54,16 @@ fun ProfileScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(24.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Spacer(modifier = Modifier.height(16.dp))
-            Surface(
-                modifier = Modifier.size(96.dp),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                tonalElevation = 4.dp
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Default.Person,
-                        contentDescription = "Profile",
-                        modifier = Modifier.size(56.dp),
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-            }
-            Text(
-                text = user.displayName ?: "ChatWave User",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold
+            UserAvatar(
+                name = displayName.ifBlank { "ChatWave User" },
+                photoUrl = user.photoUrl?.toString() ?: "",
+                size = 88.dp,
+                isOnline = onlineVisible
             )
             Text(
                 text = user.email ?: "",
@@ -76,12 +71,19 @@ fun ProfileScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = displayName,
+                onValueChange = { displayName = it },
+                label = { Text("Display Name") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
 
             OutlinedTextField(
                 value = username,
                 onValueChange = { username = it },
                 label = { Text("Username (@handle)") },
+                prefix = { Text("@") },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
@@ -94,35 +96,87 @@ fun ProfileScreen(
                 singleLine = true
             )
 
+            OutlinedTextField(
+                value = bioStatus,
+                onValueChange = { bioStatus = it },
+                label = { Text("About / Bio") },
+                modifier = Modifier.fillMaxWidth(),
+                maxLines = 2
+            )
+
             Button(
                 onClick = {
                     scope.launch {
                         isSaving = true
-                        onUpdateProfile(username, phoneNumber)
+                        saveMessage = null
+                        onUpdateProfile(displayName, username, phoneNumber, bioStatus, onlineVisible)
                         isSaving = false
-                        saveSuccess = true
+                        saveMessage = "Profile updated!"
                     }
                 },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("save_profile_button"),
                 enabled = !isSaving
             ) {
-                Text(if (isSaving) "Saving..." else "Update Profile")
+                Text(if (isSaving) "Saving..." else "Save Profile Changes", fontWeight = FontWeight.SemiBold)
             }
 
-            if (saveSuccess) {
-                Text("Profile updated successfully!", color = MaterialTheme.colorScheme.primary)
+            if (saveMessage != null) {
+                Text(saveMessage!!, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
             }
 
-            Spacer(modifier = Modifier.weight(1f))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.DarkMode, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text("Dark Theme", fontWeight = FontWeight.Medium)
+                        }
+                        Switch(checked = darkThemeEnabled, onCheckedChange = onToggleDarkTheme)
+                    }
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Visibility, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text("Show Online Status", fontWeight = FontWeight.Medium)
+                        }
+                        Switch(
+                            checked = onlineVisible,
+                            onCheckedChange = { enabled ->
+                                onlineVisible = enabled
+                                scope.launch {
+                                    onUpdateProfile(displayName, username, phoneNumber, bioStatus, enabled)
+                                }
+                            }
+                        )
+                    }
+                }
+            }
 
             Button(
                 onClick = onSignOut,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp),
+                    .height(50.dp)
+                    .testTag("sign_out_button"),
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
             ) {
-                Icon(Icons.Default.ExitToApp, contentDescription = "Sign Out")
+                Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = "Sign Out")
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Sign Out", fontWeight = FontWeight.Bold)
             }

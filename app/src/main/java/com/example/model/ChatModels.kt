@@ -1,8 +1,12 @@
 package com.example.model
 
+import androidx.annotation.Keep
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.IgnoreExtraProperties
 
+@Keep
+@IgnoreExtraProperties
 data class UserProfile(
     @DocumentId val uid: String = "",
     val name: String = "",
@@ -11,18 +15,31 @@ data class UserProfile(
     val phoneNumber: String = "",
     val photoUrl: String = "",
     val status: String = "Hey there! I am using ChatWave.",
+    val online: Boolean = false,
     val lastSeen: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
 data class ChatThread(
     @DocumentId val id: String = "",
     val participants: List<String> = emptyList(),
     val participantNames: Map<String, String> = emptyMap(),
+    val participantPhotos: Map<String, String> = emptyMap(),
+    val group: Boolean = false,
+    val groupName: String = "",
+    val adminId: String = "",
+    val aiChat: Boolean = false,
     val lastMessage: String = "",
+    val lastSenderId: String = "",
     val updatedAt: Timestamp? = null,
-    val isAiChat: Boolean = false
+    val unreadCounts: Map<String, Int> = emptyMap(),
+    val typingUsers: Map<String, Boolean> = emptyMap(),
+    val pinnedBy: List<String> = emptyList()
 )
 
+@Keep
+@IgnoreExtraProperties
 data class ChatMessage(
     @DocumentId val id: String = "",
     val senderId: String = "",
@@ -30,6 +47,30 @@ data class ChatMessage(
     val text: String = "",
     val fileData: String = "",
     val fileName: String = "",
-    val fileType: String = "", // "image", "document", "audio", "text"
+    val fileType: String = "text", // "text", "image", "document", "audio"
+    val fileSize: Long = 0L,
+    val audioDurationSec: Int = 0,
+    val replyToId: String = "",
+    val replyToSender: String = "",
+    val replyToText: String = "",
+    val reactions: Map<String, String> = emptyMap(),
+    val readBy: List<String> = emptyList(),
+    val edited: Boolean = false,
+    val deleted: Boolean = false,
+    val forwarded: Boolean = false,
     val timestamp: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class StatusStory(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val userName: String = "",
+    val userPhoto: String = "",
+    val text: String = "",
+    val imageData: String = "",
+    val bgColorHex: Long = 0xFF008069,
+    val viewedBy: List<String> = emptyList(),
+    val createdAt: Timestamp? = null
 )
