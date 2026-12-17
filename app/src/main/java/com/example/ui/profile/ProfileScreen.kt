@@ -11,7 +11,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
@@ -26,7 +28,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.NotificationSettingsConfig
 import com.example.model.UserProfile
+import com.example.ui.components.ChatWaveMainHeader
+import com.example.ui.components.HeaderFrostedIconButton
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.AppAppearanceConfig
 import com.example.ui.theme.DarkModeOption
@@ -41,10 +46,21 @@ fun ProfileScreen(
     user: FirebaseUser,
     currentUserProfile: UserProfile?,
     appearanceConfig: AppAppearanceConfig,
+    notifSettings: NotificationSettingsConfig,
     onUpdateAppearance: (AppAppearanceConfig) -> Unit,
     onOpenThemeStudio: () -> Unit,
+    onOpenNotificationStudio: () -> Unit,
     onOpenWebLinks: () -> Unit,
-    onUpdateProfile: suspend (name: String, username: String, phone: String, instagram: String, bio: String, online: Boolean) -> Unit,
+    onUpdateProfile: suspend (
+        name: String,
+        username: String,
+        phone: String,
+        instagram: String,
+        bio: String,
+        online: Boolean,
+        showReadReceipts: Boolean,
+        showOnlineStatus: Boolean
+    ) -> Unit,
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -53,32 +69,46 @@ fun ProfileScreen(
     var phoneNumber by remember(currentUserProfile) { mutableStateOf(currentUserProfile?.phoneNumber ?: "") }
     var instagramHandle by remember(currentUserProfile) { mutableStateOf(currentUserProfile?.instagramHandle ?: "") }
     var bioStatus by remember(currentUserProfile) { mutableStateOf(currentUserProfile?.status ?: "Hey there! I am using ChatWave.") }
-    var onlineVisible by remember(currentUserProfile) { mutableStateOf(currentUserProfile?.online ?: true) }
+    var showOnlineStatus by remember(currentUserProfile) { mutableStateOf(currentUserProfile?.showOnlineStatus ?: true) }
+    var showReadReceipts by remember(currentUserProfile) { mutableStateOf(currentUserProfile?.showReadReceipts ?: true) }
     var isSaving by remember { mutableStateOf(false) }
     var saveMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val chatColors = LocalChatWaveColors.current
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = { Text("Profile & Studio", fontWeight = FontWeight.Bold) },
+            ChatWaveMainHeader(
+                title = "Profile & Studio",
+                subtitle = "Privacy, Themes & Sound Engine",
                 actions = {
-                    IconButton(onClick = onOpenThemeStudio) {
+                    HeaderFrostedIconButton(
+                        onClick = onOpenNotificationStudio,
+                        contentDescription = "Notifications & Sounds"
+                    ) {
+                        Icon(Icons.Default.NotificationsActive, contentDescription = "Notifications & Sounds")
+                    }
+                    HeaderFrostedIconButton(
+                        onClick = onOpenThemeStudio,
+                        contentDescription = "Open Theme Studio"
+                    ) {
                         Icon(Icons.Default.Palette, contentDescription = "Open Theme Studio")
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                )
+                }
             )
         }
     ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .widthIn(max = 720.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -99,7 +129,7 @@ fun ProfileScreen(
                         name = displayName.ifBlank { "ChatWave User" },
                         photoUrl = user.photoUrl?.toString() ?: "",
                         size = 76.dp,
-                        isOnline = onlineVisible
+                        isOnline = showOnlineStatus
                     )
                     Spacer(modifier = Modifier.width(16.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -201,7 +231,46 @@ fun ProfileScreen(
                 }
             }
 
-            // Quick Display Toggles Card
+            // Notification & Sound Studio Card
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenNotificationStudio)
+                    .testTag("open_notification_studio_card"),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary)
+                    }
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Notifications & Sound Studio",
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "Chime: ${notifSettings.soundPreset.label} • Ring: ${notifSettings.ringtonePreset.label}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Configure Sounds")
+                }
+            }
+
+            // Quick Display & Seen/Unseen Privacy Toggles Card
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp)
@@ -233,17 +302,53 @@ fun ProfileScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Visibility, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Icon(Icons.Default.DoneAll, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Spacer(modifier = Modifier.width(10.dp))
-                            Text("Show Online Status", fontWeight = FontWeight.Medium)
+                            Column {
+                                Text("Read Receipts (Seen / Unseen)", fontWeight = FontWeight.Medium)
+                                Text(
+                                    text = if (showReadReceipts) "Others can see when you read messages" else "Stealth mode: read without sending Seen ticks",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         Switch(
-                            checked = onlineVisible,
+                            checked = showReadReceipts,
                             onCheckedChange = { enabled ->
-                                onlineVisible = enabled
+                                showReadReceipts = enabled
                                 scope.launch {
-                                    onUpdateProfile(displayName, username, phoneNumber, instagramHandle, bioStatus, enabled)
+                                    onUpdateProfile(displayName, username, phoneNumber, instagramHandle, bioStatus, showOnlineStatus, enabled, showOnlineStatus)
+                                }
+                            },
+                            modifier = Modifier.testTag("read_receipts_switch")
+                        )
+                    }
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Icon(Icons.Default.Visibility, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text("Show Online & Last Seen", fontWeight = FontWeight.Medium)
+                                Text(
+                                    text = if (showOnlineStatus) "Online dot & last seen visible" else "Online & last seen hidden",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = showOnlineStatus,
+                            onCheckedChange = { enabled ->
+                                showOnlineStatus = enabled
+                                scope.launch {
+                                    onUpdateProfile(displayName, username, phoneNumber, instagramHandle, bioStatus, enabled, showReadReceipts, enabled)
                                 }
                             }
                         )
@@ -303,7 +408,7 @@ fun ProfileScreen(
                             scope.launch {
                                 isSaving = true
                                 saveMessage = null
-                                onUpdateProfile(displayName, username, phoneNumber, instagramHandle, bioStatus, onlineVisible)
+                                onUpdateProfile(displayName, username, phoneNumber, instagramHandle, bioStatus, showOnlineStatus, showReadReceipts, showOnlineStatus)
                                 isSaving = false
                                 saveMessage = "Profile updated!"
                             }
@@ -334,6 +439,7 @@ fun ProfileScreen(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Sign Out", fontWeight = FontWeight.Bold)
             }
+        }
         }
     }
 }

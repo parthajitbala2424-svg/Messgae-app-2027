@@ -13,6 +13,8 @@
         "photoUrl": { "type": "string" },
         "status": { "type": "string" },
         "online": { "type": "boolean" },
+        "showReadReceipts": { "type": "boolean" },
+        "showOnlineStatus": { "type": "boolean" },
         "lastSeen": { "type": "string", "format": "date-time" }
       }
     },
@@ -83,6 +85,28 @@
         "viewedBy": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" }
       }
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "Real-time audio and video call signaling session",
+      "type": "object",
+      "properties": {
+        "callerId": { "type": "string" },
+        "callerName": { "type": "string" },
+        "callerPhoto": { "type": "string" },
+        "calleeId": { "type": "string" },
+        "calleeName": { "type": "string" },
+        "calleePhoto": { "type": "string" },
+        "chatId": { "type": "string" },
+        "callType": { "type": "string" },
+        "status": { "type": "string" },
+        "callerMicMuted": { "type": "boolean" },
+        "calleeMicMuted": { "type": "boolean" },
+        "callerVideoOn": { "type": "boolean" },
+        "calleeVideoOn": { "type": "boolean" },
+        "durationSec": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      }
     }
   },
   "firestore": {
@@ -101,6 +125,10 @@
     "/statuses/{statusId}": {
       "schema": { "$ref": "#/entities/StatusStory" },
       "description": "User status updates"
+    },
+    "/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallSession" },
+      "description": "Audio and video call sessions"
     }
   }
 }

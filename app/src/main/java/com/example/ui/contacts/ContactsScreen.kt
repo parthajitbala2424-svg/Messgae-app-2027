@@ -17,7 +17,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.UserProfile
+import com.example.ui.components.ChatWaveMainHeader
 import com.example.ui.components.ExternalChannel
+import com.example.ui.components.HeaderFrostedIconButton
 import com.example.ui.components.UserAvatar
 import kotlinx.coroutines.launch
 
@@ -27,6 +29,7 @@ fun ContactsScreen(
     allUsers: List<UserProfile>,
     onSearchUser: suspend (String) -> List<UserProfile>,
     onStartChat: suspend (UserProfile) -> Unit,
+    onStartCall: suspend (UserProfile, String) -> Unit,
     onOpenSocialBridge: (channel: ExternalChannel, phone: String, instagram: String) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
@@ -49,35 +52,29 @@ fun ContactsScreen(
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("People & Social Hub", fontWeight = FontWeight.Bold)
-                        Text(
-                            text = "${allUsers.size} contacts • ChatWave, WhatsApp, IG & SMS",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
-                        )
-                    }
-                },
+            ChatWaveMainHeader(
+                title = "People & Calls",
+                subtitle = "${allUsers.size} contacts • Audio, Video & Omni-Chat",
                 actions = {
-                    IconButton(onClick = { onOpenSocialBridge(ExternalChannel.WHATSAPP, "", "") }) {
+                    HeaderFrostedIconButton(
+                        onClick = { onOpenSocialBridge(ExternalChannel.WHATSAPP, "", "") },
+                        contentDescription = "Omni-Send Hub"
+                    ) {
                         Icon(Icons.Default.SendToMobile, contentDescription = "Omni-Send Hub")
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                )
+                }
             )
         }
     ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .padding(innerPadding),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            Column(modifier = Modifier.fillMaxSize().widthIn(max = 720.dp)) {
             OutlinedTextField(
                 value = query,
                 onValueChange = {
@@ -126,7 +123,7 @@ fun ContactsScreen(
                                         name = user.name.ifBlank { user.username },
                                         photoUrl = user.photoUrl,
                                         size = 48.dp,
-                                        isOnline = user.online
+                                        isOnline = user.online && user.showOnlineStatus
                                     )
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
@@ -156,6 +153,12 @@ fun ContactsScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
+                                    }
+                                    IconButton(onClick = { scope.launch { onStartCall(user, "audio") } }) {
+                                        Icon(Icons.Default.Call, contentDescription = "Voice Call ${user.name}", tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                    IconButton(onClick = { scope.launch { onStartCall(user, "video") } }) {
+                                        Icon(Icons.Default.Videocam, contentDescription = "Video Call ${user.name}", tint = MaterialTheme.colorScheme.primary)
                                     }
                                 }
 
@@ -217,6 +220,7 @@ fun ContactsScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

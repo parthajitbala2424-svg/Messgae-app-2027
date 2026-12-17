@@ -12,6 +12,7 @@ import android.provider.OpenableColumns
 import android.util.Base64
 import android.util.Log
 import com.example.R
+import com.example.model.CallSession
 import com.example.model.ChatMessage
 import com.example.model.ChatThread
 import com.example.model.StatusStory
@@ -54,7 +55,9 @@ class ChatRepository(context: Context) {
             "instagramHandle" to user.instagramHandle.lowercase().removePrefix("@").trim(),
             "photoUrl" to user.photoUrl,
             "status" to user.status,
-            "online" to user.online,
+            "online" to (user.online && user.showOnlineStatus),
+            "showReadReceipts" to user.showReadReceipts,
+            "showOnlineStatus" to user.showOnlineStatus,
             "lastSeen" to FieldValue.serverTimestamp()
         )
         firestore.collection("users").document(user.uid).set(data, SetOptions.merge()).await()
@@ -350,11 +353,18 @@ class ChatRepository(context: Context) {
             .await()
     }
 
-    suspend fun markChatAsRead(chatId: String, userId: String, messages: List<ChatMessage>) {
+    suspend fun markChatAsRead(
+        chatId: String,
+        userId: String,
+        messages: List<ChatMessage>,
+        sendReadReceipt: Boolean = true
+    ) {
         try {
             firestore.collection("chats").document(chatId)
                 .update("unreadCounts.$userId", 0)
                 .await()
+
+            if (!sendReadReceipt) return
 
             val unreadMsgs = messages.filter { it.senderId != userId && userId !in it.readBy }
             if (unreadMsgs.isNotEmpty()) {
@@ -369,6 +379,158 @@ class ChatRepository(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {}
+    }
+
+    suspend fun markChatAsUnread(chatId: String, userId: String) {
+        try {
+            firestore.collection("chats").document(chatId)
+                .update("unreadCounts.$userId", 1)
+                .await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {}
+    }
+
+    suspend fun startCallSession(
+        caller: UserProfile,
+        callee: UserProfile,
+        chatId: String,
+        callType: String
+    ): CallSession {
+        val ref = firestore.collection("calls").document()
+        val cleanType = if (callType == "video") "video" else "audio"
+        val payload = mapOf(
+            "callerId" to caller.uid,
+            "callerName" to caller.name.ifBlank { caller.username },
+            "callerPhoto" to caller.photoUrl,
+            "calleeId" to callee.uid,
+            "calleeName" to callee.name.ifBlank { callee.username },
+            "calleePhoto" to callee.photoUrl,
+            "chatId" to chatId,
+            "callType" to cleanType,
+            "status" to "ringing",
+            "callerMicMuted" to false,
+            "calleeMicMuted" to false,
+            "callerVideoOn" to (cleanType == "video"),
+            "calleeVideoOn" to (cleanType == "video"),
+            "durationSec" to 0L,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        ref.set(payload).await()
+        return CallSession(
+            id = ref.id,
+            callerId = caller.uid,
+            callerName = caller.name.ifBlank { caller.username },
+            callerPhoto = caller.photoUrl,
+            calleeId = callee.uid,
+            calleeName = callee.name.ifBlank { callee.username },
+            calleePhoto = callee.photoUrl,
+            chatId = chatId,
+            callType = cleanType,
+            status = "ringing",
+            callerVideoOn = cleanType == "video",
+            calleeVideoOn = cleanType == "video"
+        )
+    }
+
+    fun observeIncomingCalls(userId: String): Flow<List<CallSession>> = callbackFlow {
+        if (userId.isBlank()) {
+            trySend(emptyList())
+            awaitClose { }
+            return@callbackFlow
+        }
+        val listener = firestore.collection("calls")
+            .whereEqualTo("calleeId", userId)
+            .whereEqualTo("status", "ringing")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    close(error)
+                    return@addSnapshotListener
+                }
+                val cutoffMs = System.currentTimeMillis() - 90_000L
+                val calls = snapshot?.documents?.mapNotNull { doc ->
+                    doc.toObject(CallSession::class.java)?.copy(id = doc.id)
+                }?.filter { call ->
+                    val ts = call.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                    ts >= cutoffMs
+                } ?: emptyList()
+                trySend(calls)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    fun observeCallSession(callId: String): Flow<CallSession?> = callbackFlow {
+        val listener = firestore.collection("calls").document(callId)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    close(error)
+                    return@addSnapshotListener
+                }
+                val call = snapshot?.takeIf { it.exists() }?.let { doc ->
+                    doc.toObject(CallSession::class.java)?.copy(id = doc.id)
+                }
+                trySend(call)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun updateCallStatus(callId: String, status: String, durationSec: Long = 0L) {
+        if (callId.isBlank()) return
+        try {
+            val updates = mutableMapOf<String, Any>("status" to status)
+            if (durationSec > 0L) updates["durationSec"] = durationSec
+            firestore.collection("calls").document(callId).update(updates).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {}
+    }
+
+    suspend fun updateCallMediaState(
+        callId: String,
+        isCaller: Boolean,
+        micMuted: Boolean,
+        videoOn: Boolean
+    ) {
+        if (callId.isBlank()) return
+        try {
+            val updates = if (isCaller) {
+                mapOf("callerMicMuted" to micMuted, "callerVideoOn" to videoOn)
+            } else {
+                mapOf("calleeMicMuted" to micMuted, "calleeVideoOn" to videoOn)
+            }
+            firestore.collection("calls").document(callId).update(updates).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {}
+    }
+
+    suspend fun logCallHistoryMessage(
+        chatId: String,
+        senderId: String,
+        senderName: String,
+        callType: String,
+        status: String,
+        durationSec: Long
+    ) {
+        if (chatId.isBlank()) return
+        val icon = if (callType == "video") "📹" else "📞"
+        val kind = if (callType == "video") "Video call" else "Voice call"
+        val desc = when {
+            status == "declined" -> "$icon $kind • Declined"
+            status == "missed" || durationSec <= 0L -> "$icon $kind • No answer"
+            else -> {
+                val mins = durationSec / 60
+                val secs = durationSec % 60
+                "$icon $kind • ${mins}m ${secs}s"
+            }
+        }
+        sendMessage(
+            chatId = chatId,
+            senderId = senderId,
+            senderName = senderName,
+            text = desc,
+            fileType = "call"
+        )
     }
 
     suspend fun sendMessage(

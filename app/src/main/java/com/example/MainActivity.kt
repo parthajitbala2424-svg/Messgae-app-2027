@@ -17,6 +17,7 @@ import com.example.data.ThemePreferences
 import com.example.ui.auth.AuthScreen
 import com.example.ui.main.MainAppScreen
 import com.example.ui.theme.MyApplicationTheme
+import com.example.util.ChatNotificationHelper
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
@@ -78,11 +79,15 @@ fun configureAppCheck(context: Context, intent: Intent?) {
 }
 
 class MainActivity : ComponentActivity() {
+    private var pendingChatTarget by mutableStateOf<Pair<String, String>?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
         configureAppCheck(this, intent)
+        ChatNotificationHelper.ensureChannels(this)
+        handleNotificationIntent(intent)
 
         val chatRepository = ChatRepository(this)
         val themePreferences = ThemePreferences(this)
@@ -113,6 +118,8 @@ class MainActivity : ComponentActivity() {
                                     appearanceConfig = updated
                                     themePreferences.save(updated)
                                 },
+                                deepLinkChat = pendingChatTarget,
+                                onConsumeDeepLinkChat = { pendingChatTarget = null },
                                 onSignOut = {
                                     Firebase.auth.signOut()
                                     currentUser = null
@@ -122,6 +129,20 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        val chatId = intent?.getStringExtra(ChatNotificationHelper.EXTRA_CHAT_ID)
+        val chatTitle = intent?.getStringExtra(ChatNotificationHelper.EXTRA_CHAT_TITLE)
+        if (!chatId.isNullOrBlank()) {
+            pendingChatTarget = chatId to (chatTitle ?: "Chat")
         }
     }
 }

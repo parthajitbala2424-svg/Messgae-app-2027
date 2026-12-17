@@ -61,6 +61,7 @@ import com.example.model.ChatThread
 import com.example.model.UserProfile
 import com.example.ui.components.ChatWallpaperBackground
 import com.example.ui.components.ExternalChannel
+import com.example.ui.components.HeaderFrostedIconButton
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.LocalChatWaveColors
 import com.example.util.LinkPreviewHelper
@@ -115,8 +116,11 @@ fun ChatRoomScreen(
     onRewriteTone: suspend (String, String) -> String,
     onSummarizeChat: suspend (List<ChatMessage>) -> String,
     onGenerateSmartReplies: suspend (String) -> List<String>,
+    readReceiptsEnabled: Boolean,
     onOpenThemeStudio: () -> Unit,
+    onOpenNotificationStudio: () -> Unit,
     onOpenSocialBridge: (channel: ExternalChannel, prefillText: String, phone: String, instagram: String) -> Unit,
+    onStartCall: suspend (UserProfile, String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onOpenWebLinks: () -> Unit,
     onAnalyzeWebLink: suspend (url: String, title: String, description: String) -> String,
@@ -156,6 +160,7 @@ fun ChatRoomScreen(
     var isSummarizing by remember { mutableStateOf(false) }
     var linkAiInsightResult by remember { mutableStateOf<Pair<String, String>?>(null) }
     var isAnalyzingLink by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
 
     val otherUid = chatThread?.participants?.firstOrNull { it != currentUserId }
     val otherUser = remember(otherUid, allUsers) { allUsers.firstOrNull { it.uid == otherUid } }
@@ -303,11 +308,30 @@ fun ChatRoomScreen(
         else -> ""
     }
 
+    val effectiveOnline = isOtherOnline && (otherUser?.showOnlineStatus != false)
+    val lastSeenLabel = remember(otherUser, effectiveOnline) {
+        when {
+            otherUser == null -> null
+            otherUser.showOnlineStatus == false -> "last seen hidden"
+            effectiveOnline -> "online"
+            otherUser.lastSeen != null -> {
+                val mins = ((System.currentTimeMillis() - otherUser.lastSeen.toDate().time) / 60_000L).coerceAtLeast(0L)
+                when {
+                    mins < 1L -> "last seen just now"
+                    mins < 60L -> "last seen ${mins}m ago"
+                    mins < 1440L -> "last seen ${mins / 60L}h ago"
+                    else -> "last seen ${SimpleDateFormat("MMM dd", Locale.getDefault()).format(otherUser.lastSeen.toDate())}"
+                }
+            }
+            else -> "offline"
+        }
+    }
+
     val subtitleText = when {
         typingLabel != null -> typingLabel
         chatThread?.aiChat == true -> "Gemini Copilot • Always online"
         chatThread?.group == true -> "${chatThread.participants.size} members$disappearBadge"
-        isOtherOnline -> "online$disappearBadge"
+        lastSeenLabel != null -> "$lastSeenLabel$disappearBadge"
         else -> "tap for info & social$disappearBadge"
     }
 
@@ -320,111 +344,213 @@ fun ChatRoomScreen(
 
     val bubbleRadius = chatColors.bubbleStyle.radiusDp.dp
     val effectiveTitle = if (chatThread?.group == true && chatThread.groupName.isNotBlank()) chatThread.groupName else chatTitle
+    val headerShape = RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp)
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             Column {
-                if (inChatSearchOpen) {
-                    TopAppBar(
-                        title = {
-                            TextField(
-                                value = inChatQuery,
-                                onValueChange = { inChatQuery = it },
-                                placeholder = { Text("Search in conversation...") },
-                                singleLine = true,
-                                colors = TextFieldDefaults.colors(
-                                    focusedContainerColor = Color.Transparent,
-                                    unfocusedContainerColor = Color.Transparent,
-                                    focusedIndicatorColor = Color.Transparent,
-                                    unfocusedIndicatorColor = Color.Transparent
-                                ),
-                                modifier = Modifier.fillMaxWidth()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(headerShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd)
                             )
-                        },
-                        navigationIcon = {
-                            IconButton(onClick = {
-                                inChatSearchOpen = false
-                                inChatQuery = ""
-                            }) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close Search")
+                        )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                            .padding(horizontal = 6.dp, vertical = 8.dp)
+                    ) {
+                        if (inChatSearchOpen) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                HeaderFrostedIconButton(
+                                    onClick = {
+                                        inChatSearchOpen = false
+                                        inChatQuery = ""
+                                    },
+                                    contentDescription = "Close Search"
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close Search")
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                TextField(
+                                    value = inChatQuery,
+                                    onValueChange = { inChatQuery = it },
+                                    placeholder = { Text("Search in conversation...", color = Color.White.copy(alpha = 0.72f)) },
+                                    singleLine = true,
+                                    colors = TextFieldDefaults.colors(
+                                        focusedContainerColor = Color.White.copy(alpha = 0.14f),
+                                        unfocusedContainerColor = Color.White.copy(alpha = 0.14f),
+                                        focusedTextColor = Color.White,
+                                        unfocusedTextColor = Color.White,
+                                        cursorColor = Color.White,
+                                        focusedIndicatorColor = Color.Transparent,
+                                        unfocusedIndicatorColor = Color.Transparent
+                                    ),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(onClick = onBack) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable { showChatInfoSheet = true }
+                                        .padding(vertical = 4.dp, horizontal = 4.dp)
+                                ) {
+                                    UserAvatar(
+                                        name = effectiveTitle,
+                                        photoUrl = otherPhoto,
+                                        size = 40.dp,
+                                        isOnline = effectiveOnline,
+                                        isGroup = chatThread?.group == true,
+                                        isAi = chatThread?.aiChat == true
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column {
+                                        Text(
+                                            text = effectiveTitle,
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = subtitleText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (someoneTyping) Color(0xFFA7F3D0) else Color.White.copy(alpha = 0.85f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (otherUser != null && chatThread?.group != true && chatThread?.aiChat != true) {
+                                    HeaderFrostedIconButton(
+                                        onClick = { scope.launch { onStartCall(otherUser, "audio") } },
+                                        contentDescription = "Voice Call",
+                                        modifier = Modifier.testTag("voice_call_button")
+                                    ) {
+                                        Icon(Icons.Default.Call, contentDescription = "Voice Call")
+                                    }
+                                    HeaderFrostedIconButton(
+                                        onClick = { scope.launch { onStartCall(otherUser, "video") } },
+                                        contentDescription = "Video Call",
+                                        modifier = Modifier.testTag("video_call_button")
+                                    ) {
+                                        Icon(Icons.Default.Videocam, contentDescription = "Video Call")
+                                    }
+                                }
+                                HeaderFrostedIconButton(
+                                    onClick = {
+                                        if (!isSummarizing) {
+                                            scope.launch {
+                                                isSummarizing = true
+                                                aiSummaryResult = onSummarizeChat(messages)
+                                                isSummarizing = false
+                                            }
+                                        }
+                                    },
+                                    contentDescription = "AI Catch-up Summary",
+                                    modifier = Modifier.testTag("ai_summarize_button")
+                                ) {
+                                    if (isSummarizing) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                                    } else {
+                                        Icon(Icons.Default.AutoAwesome, contentDescription = "AI Catch-up Summary")
+                                    }
+                                }
+                                Box {
+                                    IconButton(onClick = { showMoreMenu = true }) {
+                                        Icon(Icons.Default.MoreVert, contentDescription = "More Options", tint = Color.White)
+                                    }
+                                    DropdownMenu(
+                                        expanded = showMoreMenu,
+                                        onDismissRequest = { showMoreMenu = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Search Messages") },
+                                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                inChatSearchOpen = true
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Chat Info & Vault") },
+                                            leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                showChatInfoSheet = true
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Theme Studio") },
+                                            leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null) },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                onOpenThemeStudio()
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Notifications & Sounds") },
+                                            leadingIcon = { Icon(Icons.Default.NotificationsActive, contentDescription = null) },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                onOpenNotificationStudio()
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Web Links Hub") },
+                                            leadingIcon = { Icon(Icons.Default.Language, contentDescription = null) },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                onOpenWebLinks()
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
-                    )
-                } else {
-                    TopAppBar(
-                        title = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { showChatInfoSheet = true }
-                            ) {
-                                UserAvatar(
-                                    name = effectiveTitle,
-                                    photoUrl = otherPhoto,
-                                    size = 38.dp,
-                                    isOnline = isOtherOnline,
-                                    isGroup = chatThread?.group == true,
-                                    isAi = chatThread?.aiChat == true
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column {
-                                    Text(
-                                        text = effectiveTitle,
-                                        fontWeight = FontWeight.Bold,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = subtitleText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (someoneTyping) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        },
-                        navigationIcon = {
-                            IconButton(onClick = onBack) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                            }
-                        },
-                        actions = {
-                            IconButton(
-                                onClick = {
-                                    if (!isSummarizing) {
-                                        scope.launch {
-                                            isSummarizing = true
-                                            aiSummaryResult = onSummarizeChat(messages)
-                                            isSummarizing = false
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.testTag("ai_summarize_button")
-                            ) {
-                                if (isSummarizing) {
-                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Icon(Icons.Default.AutoAwesome, contentDescription = "AI Catch-up Summary")
-                                }
-                            }
-                            IconButton(onClick = { inChatSearchOpen = true }) {
-                                Icon(Icons.Default.Search, contentDescription = "Search Messages")
-                            }
-                            IconButton(onClick = onOpenThemeStudio) {
-                                Icon(Icons.Default.Palette, contentDescription = "Theme Studio")
-                            }
-                        },
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    )
+                    }
+                }
+
+                if (!readReceiptsEnabled && chatThread?.aiChat != true) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.VisibilityOff, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Stealth Unseen Mode active • Your Seen ticks are hidden",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
                 }
 
                 // Pinned Message Banner
@@ -694,9 +820,12 @@ fun ChatRoomScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 760.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -841,6 +970,47 @@ fun ChatRoomScreen(
                                     )
                                 } else {
                                     when {
+                                        msg.fileType == "call" -> {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable(enabled = otherUser != null) {
+                                                        otherUser?.let { peer ->
+                                                            val kind = if (msg.text.contains("Video", ignoreCase = true)) "video" else "audio"
+                                                            scope.launch { onStartCall(peer, kind) }
+                                                        }
+                                                    }
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (msg.text.contains("Video", ignoreCase = true)) Icons.Default.Videocam else Icons.Default.Call,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = msg.text.ifBlank { "Voice / Video Call" },
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.SemiBold
+                                                        )
+                                                        if (otherUser != null) {
+                                                            Text(
+                                                                text = "Tap to call back",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.primary
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                         msg.fileType == "poll" && msg.pollOptions.isNotEmpty() -> {
                                             PollBubbleContent(
                                                 msg = msg,
@@ -935,7 +1105,7 @@ fun ChatRoomScreen(
                                         }
                                     }
 
-                                    if (msg.text.isNotBlank()) {
+                                    if (msg.text.isNotBlank() && msg.fileType != "call") {
                                         val firstUrl = remember(msg.text) {
                                             if (msg.deleted) null else LinkPreviewHelper.extractFirstUrl(msg.text)
                                         }
@@ -1077,6 +1247,7 @@ fun ChatRoomScreen(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -1392,7 +1563,7 @@ fun ChatRoomScreen(
                         }
                         ListItem(
                             leadingContent = { Icon(Icons.Default.DoneAll, contentDescription = null) },
-                            headlineContent = { Text("Seen by (${target.readBy.size})") },
+                            headlineContent = { Text("Seen & Unseen (${target.readBy.size})") },
                             modifier = Modifier.clickable {
                                 seenByMessage = target
                                 contextMenuMessage = null
@@ -1441,17 +1612,45 @@ fun ChatRoomScreen(
     }
 
     seenByMessage?.let { msg ->
+        val seenList = msg.readBy.distinct()
+        val unseenList = chatThread?.participants
+            ?.filter { it != msg.senderId && it != "chatwave_ai" && it !in seenList }
+            .orEmpty()
+
         AlertDialog(
             onDismissRequest = { seenByMessage = null },
-            title = { Text("Message Read Info") },
+            title = { Text("Seen & Unseen Status") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    msg.readBy.forEach { uid ->
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Seen by (${seenList.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    seenList.forEach { uid ->
                         val readerName = if (uid == currentUserId) "You" else chatThread?.participantNames?.get(uid) ?: uid
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.DoneAll, contentDescription = null, tint = chatColors.readTick, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(readerName, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    if (unseenList.isNotEmpty()) {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        Text(
+                            text = "Unseen (${unseenList.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Bold
+                        )
+                        unseenList.forEach { uid ->
+                            val peerName = if (uid == currentUserId) "You" else chatThread?.participantNames?.get(uid) ?: uid
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Done, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(peerName, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                 }

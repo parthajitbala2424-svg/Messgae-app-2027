@@ -27,7 +27,9 @@ import androidx.compose.ui.unit.dp
 import com.example.model.ChatThread
 import com.example.model.StatusStory
 import com.example.model.UserProfile
+import com.example.ui.components.ChatWaveMainHeader
 import com.example.ui.components.ExternalChannel
+import com.example.ui.components.HeaderFrostedIconButton
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.LocalChatWaveColors
 import kotlinx.coroutines.launch
@@ -36,7 +38,7 @@ import java.util.*
 
 private enum class ChatFolder(val label: String) {
     ALL("All"),
-    UNREAD("Unread"),
+    UNREAD("Unseen"),
     GROUPS("Groups"),
     PINNED("Pinned"),
     ARCHIVED("Archived")
@@ -49,6 +51,7 @@ fun ChatListScreen(
     chats: List<ChatThread>,
     allUsers: List<UserProfile>,
     statuses: List<StatusStory>,
+    readReceiptsEnabled: Boolean,
     onChatClick: (ChatThread, String) -> Unit,
     onStartAiChat: () -> Unit,
     onSearchUser: suspend (String) -> List<UserProfile>,
@@ -57,8 +60,12 @@ fun ChatListScreen(
     onTogglePinChat: suspend (String, Boolean) -> Unit,
     onToggleMuteChat: suspend (String, Boolean) -> Unit,
     onToggleArchiveChat: suspend (String, Boolean) -> Unit,
+    onMarkChatUnread: suspend (String) -> Unit,
+    onMarkChatRead: suspend (String) -> Unit,
+    onStartCall: suspend (UserProfile, String) -> Unit,
     onOpenStatusTab: () -> Unit,
     onOpenThemeStudio: () -> Unit,
+    onOpenNotificationStudio: () -> Unit,
     onOpenSocialBridge: (ExternalChannel) -> Unit,
     onOpenWebLinks: () -> Unit
 ) {
@@ -78,8 +85,11 @@ fun ChatListScreen(
     val scope = rememberCoroutineScope()
     val chatColors = LocalChatWaveColors.current
 
-    val onlineMap = remember(allUsers) { allUsers.associate { it.uid to it.online } }
+    val onlineMap = remember(allUsers) { allUsers.associate { it.uid to (it.online && it.showOnlineStatus) } }
     val archivedCount = remember(chats, currentUserId) { chats.count { currentUserId in it.archivedBy } }
+    val unseenCount = remember(chats, currentUserId) {
+        chats.count { currentUserId !in it.archivedBy && (it.unreadCounts[currentUserId] ?: 0) > 0 }
+    }
 
     val filteredChats = remember(chats, searchFilter, selectedFolder, currentUserId) {
         chats.filter { chat ->
@@ -111,69 +121,83 @@ fun ChatListScreen(
     }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             if (isSearchActive) {
-                TopAppBar(
-                    title = {
-                        TextField(
-                            value = searchFilter,
-                            onValueChange = { searchFilter = it },
-                            placeholder = { Text("Search chats or messages...") },
-                            singleLine = true,
-                            colors = TextFieldDefaults.colors(
-                                focusedContainerColor = Color.Transparent,
-                                unfocusedContainerColor = Color.Transparent,
-                                focusedIndicatorColor = Color.Transparent,
-                                unfocusedIndicatorColor = Color.Transparent
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    },
+                ChatWaveMainHeader(
+                    title = "Search Chats",
                     navigationIcon = {
-                        IconButton(onClick = {
-                            isSearchActive = false
-                            searchFilter = ""
-                        }) {
+                        HeaderFrostedIconButton(
+                            onClick = {
+                                isSearchActive = false
+                                searchFilter = ""
+                            },
+                            contentDescription = "Close Search"
+                        ) {
                             Icon(Icons.Default.Close, contentDescription = "Close Search")
+                        }
+                    },
+                    bottomContent = {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color.White.copy(alpha = 0.16f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            TextField(
+                                value = searchFilter,
+                                onValueChange = { searchFilter = it },
+                                placeholder = { Text("Search chats or messages...", color = Color.White.copy(alpha = 0.72f)) },
+                                singleLine = true,
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    focusedTextColor = Color.White,
+                                    unfocusedTextColor = Color.White,
+                                    cursorColor = Color.White,
+                                    focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
                 )
             } else {
-                TopAppBar(
-                    title = {
-                        Column {
-                            Text("ChatWave", fontWeight = FontWeight.Bold)
-                            Text(
-                                text = "${allUsers.count { it.online }} online now",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
-                            )
-                        }
-                    },
+                val onlineCount = allUsers.count { it.online && it.showOnlineStatus }
+                ChatWaveMainHeader(
+                    title = "ChatWave",
+                    subtitle = "$onlineCount online • ${if (unseenCount > 0) "$unseenCount unseen" else "All caught up"}",
+                    badgeText = if (!readReceiptsEnabled) "Stealth" else null,
                     actions = {
-                        IconButton(
+                        HeaderFrostedIconButton(
+                            onClick = onOpenNotificationStudio,
+                            contentDescription = "Notifications & Sounds",
+                            modifier = Modifier.testTag("notification_studio_topbar_button")
+                        ) {
+                            Icon(Icons.Default.NotificationsActive, contentDescription = "Notifications & Sounds")
+                        }
+                        HeaderFrostedIconButton(
                             onClick = onOpenThemeStudio,
+                            contentDescription = "Theme Studio",
                             modifier = Modifier.testTag("theme_studio_topbar_button")
                         ) {
                             Icon(Icons.Default.Palette, contentDescription = "Theme Studio")
                         }
-                        IconButton(
+                        HeaderFrostedIconButton(
                             onClick = { isSearchActive = true },
+                            contentDescription = "Search Chats",
                             modifier = Modifier.testTag("search_chats_button")
                         ) {
                             Icon(Icons.Default.Search, contentDescription = "Search Chats")
                         }
-                        IconButton(
+                        HeaderFrostedIconButton(
                             onClick = { showGroupDialog = true },
+                            contentDescription = "Create Group",
                             modifier = Modifier.testTag("new_group_button")
                         ) {
                             Icon(Icons.Default.GroupAdd, contentDescription = "Create Group")
                         }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
+                    }
                 )
             }
         },
@@ -187,12 +211,18 @@ fun ChatListScreen(
             }
         }
     ) { innerPadding ->
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(bottom = 88.dp)
+            contentAlignment = Alignment.TopCenter
         ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 720.dp),
+                contentPadding = PaddingValues(bottom = 88.dp)
+            ) {
             // Stories & Active People Strip
             if (storyUsers.isNotEmpty() || allUsers.any { it.online }) {
                 item {
@@ -272,10 +302,10 @@ fun ChatListScreen(
                         if (folder == ChatFolder.ARCHIVED && archivedCount == 0 && selectedFolder != ChatFolder.ARCHIVED) {
                             return@items
                         }
-                        val label = if (folder == ChatFolder.ARCHIVED && archivedCount > 0) {
-                            "Archived ($archivedCount)"
-                        } else {
-                            folder.label
+                        val label = when {
+                            folder == ChatFolder.ARCHIVED && archivedCount > 0 -> "Archived ($archivedCount)"
+                            folder == ChatFolder.UNREAD && unseenCount > 0 -> "Unseen ($unseenCount)"
+                            else -> folder.label
                         }
                         FilterChip(
                             selected = selectedFolder == folder,
@@ -551,15 +581,29 @@ fun ChatListScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = if (anyoneTyping) "typing..." else chat.lastMessage,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (anyoneTyping) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontWeight = if (anyoneTyping || unread > 0) FontWeight.SemiBold else FontWeight.Normal,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.weight(1f)
-                                )
+                                ) {
+                                    if (!anyoneTyping && chat.lastSenderId == currentUserId && !chat.aiChat) {
+                                        val isSeenByPeer = chat.unreadCounts.entries.any { it.key != currentUserId && it.value == 0 }
+                                        Icon(
+                                            imageVector = if (isSeenByPeer) Icons.Default.DoneAll else Icons.Default.Done,
+                                            contentDescription = if (isSeenByPeer) "Seen" else "Sent / Unseen",
+                                            modifier = Modifier.size(15.dp),
+                                            tint = if (isSeenByPeer) chatColors.readTick else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                    }
+                                    Text(
+                                        text = if (anyoneTyping) "typing..." else chat.lastMessage,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (anyoneTyping) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontWeight = if (anyoneTyping || unread > 0) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 if (unread > 0) {
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Box(
@@ -589,6 +633,7 @@ fun ChatListScreen(
                 }
             }
         }
+        }
     }
 
     // Long-Press Chat Management Options
@@ -596,12 +641,50 @@ fun ChatListScreen(
         val pinned = currentUserId in targetChat.pinnedBy
         val muted = currentUserId in targetChat.mutedBy
         val archived = currentUserId in targetChat.archivedBy
+        val isUnread = (targetChat.unreadCounts[currentUserId] ?: 0) > 0
+        val peerUid = targetChat.participants.firstOrNull { it != currentUserId }
+        val peerUser = if (!targetChat.group && !targetChat.aiChat && peerUid != null) {
+            allUsers.firstOrNull { it.uid == peerUid }
+        } else null
 
         AlertDialog(
             onDismissRequest = { actionTargetChat = null },
             title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column {
+                    if (peerUser != null) {
+                        ListItem(
+                            leadingContent = { Icon(Icons.Default.Call, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                            headlineContent = { Text("Voice Call") },
+                            modifier = Modifier.clickable {
+                                actionTargetChat = null
+                                scope.launch { onStartCall(peerUser, "audio") }
+                            }
+                        )
+                        ListItem(
+                            leadingContent = { Icon(Icons.Default.Videocam, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                            headlineContent = { Text("Video Call") },
+                            modifier = Modifier.clickable {
+                                actionTargetChat = null
+                                scope.launch { onStartCall(peerUser, "video") }
+                            }
+                        )
+                    }
+                    ListItem(
+                        leadingContent = {
+                            Icon(
+                                if (isUnread) Icons.Default.MarkChatRead else Icons.Default.MarkChatUnread,
+                                contentDescription = null
+                            )
+                        },
+                        headlineContent = { Text(if (isUnread) "Mark as Seen / Read" else "Mark as Unseen") },
+                        modifier = Modifier.clickable {
+                            scope.launch {
+                                if (isUnread) onMarkChatRead(targetChat.id) else onMarkChatUnread(targetChat.id)
+                                actionTargetChat = null
+                            }
+                        }
+                    )
                     ListItem(
                         leadingContent = { Icon(Icons.Default.PushPin, contentDescription = null) },
                         headlineContent = { Text(if (pinned) "Unpin Chat" else "Pin to Top") },

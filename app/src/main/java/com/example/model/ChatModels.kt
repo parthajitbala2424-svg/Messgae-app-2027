@@ -17,6 +17,8 @@ data class UserProfile(
     val photoUrl: String = "",
     val status: String = "Hey there! I am using ChatWave.",
     val online: Boolean = false,
+    val showReadReceipts: Boolean = true,
+    val showOnlineStatus: Boolean = true,
     val lastSeen: Timestamp? = null
 )
 
@@ -82,5 +84,26 @@ data class StatusStory(
     val imageData: String = "",
     val bgColorHex: Long = 0xFF008069,
     val viewedBy: List<String> = emptyList(),
+    val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CallSession(
+    @DocumentId val id: String = "",
+    val callerId: String = "",
+    val callerName: String = "",
+    val callerPhoto: String = "",
+    val calleeId: String = "",
+    val calleeName: String = "",
+    val calleePhoto: String = "",
+    val chatId: String = "",
+    val callType: String = "audio", // "audio" or "video"
+    val status: String = "ringing", // "ringing", "active", "ended", "declined", "missed"
+    val callerMicMuted: Boolean = false,
+    val calleeMicMuted: Boolean = false,
+    val callerVideoOn: Boolean = true,
+    val calleeVideoOn: Boolean = true,
+    val durationSec: Long = 0L,
     val createdAt: Timestamp? = null
 )

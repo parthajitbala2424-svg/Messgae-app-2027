@@ -1,7 +1,10 @@
 package com.example.ui.main
 
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.padding
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AutoAwesomeMotion
@@ -9,31 +12,43 @@ import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.ChatRepository
+import com.example.data.NotificationSoundPreferences
 import com.example.data.QuickTemplatesPreferences
 import com.example.data.WebBookmarksPreferences
+import com.example.model.CallSession
 import com.example.model.ChatMessage
 import com.example.model.ChatThread
 import com.example.model.StatusStory
 import com.example.model.UserProfile
+import com.example.service.ChatBackgroundService
+import com.example.ui.call.CallOverlayDialog
 import com.example.ui.chat.ChatListScreen
 import com.example.ui.chat.ChatRoomScreen
 import com.example.ui.components.CrossAppBridgeSheet
+import com.example.ui.components.DynamicInAppNotificationBanner
 import com.example.ui.components.ExternalChannel
+import com.example.ui.components.InAppNotificationBannerData
 import com.example.ui.components.InAppWebBrowserDialog
+import com.example.ui.components.NotificationSoundStudioSheet
 import com.example.ui.components.WebLinkToolsSheet
 import com.example.ui.contacts.ContactsScreen
 import com.example.ui.profile.ProfileScreen
 import com.example.ui.status.StatusScreen
 import com.example.ui.theme.AppAppearanceConfig
 import com.example.ui.theme.ThemeStudioSheet
+import com.example.util.ChatNotificationHelper
 import com.example.util.SocialBridge
+import com.example.util.SoundEffectsEngine
 import com.google.firebase.auth.FirebaseUser
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -55,11 +70,14 @@ fun MainAppScreen(
     chatRepository: ChatRepository,
     appearanceConfig: AppAppearanceConfig,
     onUpdateAppearance: (AppAppearanceConfig) -> Unit,
+    deepLinkChat: Pair<String, String>? = null,
+    onConsumeDeepLinkChat: () -> Unit = {},
     onSignOut: () -> Unit
 ) {
     var currentScreen by remember { mutableStateOf<Screen>(Screen.MainNav) }
     var selectedTab by remember { mutableStateOf(0) }
     var showThemeStudio by remember { mutableStateOf(false) }
+    var showNotificationStudio by remember { mutableStateOf(false) }
     var omniBridgeState by remember { mutableStateOf<OmniBridgeState?>(null) }
     var activeBrowserUrl by remember { mutableStateOf<String?>(null) }
     var showWebLinkTools by remember { mutableStateOf(false) }
@@ -71,6 +89,10 @@ fun MainAppScreen(
     var activeChatThread by remember { mutableStateOf<ChatThread?>(null) }
     var userProfile by remember { mutableStateOf<UserProfile?>(null) }
 
+    var activeCallId by remember { mutableStateOf<String?>(null) }
+    var activeCallSession by remember { mutableStateOf<CallSession?>(null) }
+    var floatingBanner by remember { mutableStateOf<InAppNotificationBannerData?>(null) }
+
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -79,9 +101,40 @@ fun MainAppScreen(
     var quickTemplates by remember { mutableStateOf(quickTemplatesPrefs.loadTemplates()) }
     val webBookmarksPrefs = remember { WebBookmarksPreferences(context) }
     var webBookmarks by remember { mutableStateOf(webBookmarksPrefs.loadBookmarks()) }
+    val notifPrefs = remember { NotificationSoundPreferences(context) }
+    var notifConfig by remember { mutableStateOf(notifPrefs.load()) }
 
     val currentUserId = user.uid
     val currentUserName = userProfile?.name?.ifBlank { user.displayName ?: "User" } ?: (user.displayName ?: "User")
+    val readReceiptsEnabled = userProfile?.showReadReceipts ?: true
+    val onlineVisibilityEnabled = userProfile?.showOnlineStatus ?: true
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !ChatNotificationHelper.hasNotificationPermission(context)
+        ) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    LaunchedEffect(deepLinkChat) {
+        if (deepLinkChat != null) {
+            currentScreen = Screen.Room(deepLinkChat.first, deepLinkChat.second)
+            onConsumeDeepLinkChat()
+        }
+    }
+
+    LaunchedEffect(notifConfig.backgroundAlertsEnabled, currentUserId) {
+        ChatBackgroundService.syncState(
+            context = context,
+            enabled = notifConfig.backgroundAlertsEnabled,
+            isSignedIn = currentUserId.isNotBlank()
+        )
+    }
 
     LaunchedEffect(user.uid) {
         var profile = chatRepository.getUser(user.uid)
@@ -94,33 +147,94 @@ fun MainAppScreen(
                 phoneNumber = "",
                 instagramHandle = "",
                 photoUrl = user.photoUrl?.toString() ?: "",
-                online = true
+                online = true,
+                showReadReceipts = true,
+                showOnlineStatus = true
             )
             chatRepository.saveOrUpdateUser(profile)
         } else {
-            chatRepository.updatePresence(user.uid, true)
+            chatRepository.updatePresence(user.uid, profile.showOnlineStatus)
         }
         userProfile = profile
     }
 
-    DisposableEffect(lifecycleOwner, currentUserId) {
+    DisposableEffect(lifecycleOwner, currentUserId, onlineVisibilityEnabled) {
         val observer = LifecycleEventObserver { _, event ->
             scope.launch {
                 when (event) {
-                    Lifecycle.Event.ON_RESUME -> chatRepository.updatePresence(currentUserId, true)
-                    Lifecycle.Event.ON_PAUSE -> chatRepository.updatePresence(currentUserId, false)
+                    Lifecycle.Event.ON_RESUME -> {
+                        ChatBackgroundService.isAppInForeground = true
+                        chatRepository.updatePresence(currentUserId, onlineVisibilityEnabled)
+                    }
+                    Lifecycle.Event.ON_PAUSE -> {
+                        ChatBackgroundService.isAppInForeground = false
+                        chatRepository.updatePresence(currentUserId, false)
+                    }
                     else -> Unit
                 }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            ChatBackgroundService.isAppInForeground = false
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
+    // Observe chats & trigger custom chimes + dynamic floating banners for new messages
+    val seenChatTimestamps = remember { mutableMapOf<String, Long>() }
     LaunchedEffect(currentUserId) {
-        chatRepository.observeChats(currentUserId).collectLatest { chats = it }
+        var initialSyncDone = false
+        chatRepository.observeChats(currentUserId).collectLatest { latestChats ->
+            chats = latestChats
+            if (!initialSyncDone) {
+                latestChats.forEach { c -> seenChatTimestamps[c.id] = c.updatedAt?.toDate()?.time ?: 0L }
+                initialSyncDone = true
+                return@collectLatest
+            }
+
+            val openRoomId = (currentScreen as? Screen.Room)?.chatId
+            for (chat in latestChats) {
+                val updatedMs = chat.updatedAt?.toDate()?.time ?: 0L
+                val prevMs = seenChatTimestamps[chat.id] ?: 0L
+                val unread = chat.unreadCounts[currentUserId] ?: 0
+                val isMuted = currentUserId in chat.mutedBy
+                val fromOther = chat.lastSenderId.isNotBlank() && chat.lastSenderId != currentUserId
+
+                if (updatedMs > prevMs && unread > 0 && !isMuted && fromOther && chat.id != openRoomId) {
+                    if (notifConfig.sendReceiveSfxEnabled) {
+                        SoundEffectsEngine.playNotificationChime(
+                            context = context,
+                            preset = notifConfig.soundPreset,
+                            vibrate = notifConfig.vibrationEnabled
+                        )
+                    }
+                    if (notifConfig.inAppBannerEnabled) {
+                        val title = when {
+                            chat.aiChat -> "ChatWave AI"
+                            chat.group -> chat.groupName.ifBlank { "Group Chat" }
+                            else -> chat.participantNames.entries.firstOrNull { it.key != currentUserId }?.value ?: "New Message"
+                        }
+                        val otherUid = chat.participants.firstOrNull { it != currentUserId }
+                        val photo = if (!chat.group && !chat.aiChat && otherUid != null) chat.participantPhotos[otherUid] ?: "" else ""
+                        floatingBanner = InAppNotificationBannerData(
+                            chatId = chat.id,
+                            chatTitle = title,
+                            preview = if (notifConfig.showMessagePreviewInNotif) chat.lastMessage else "New message received",
+                            senderPhoto = photo
+                        )
+                    }
+                }
+                seenChatTimestamps[chat.id] = updatedMs
+            }
+        }
+    }
+
+    LaunchedEffect(floatingBanner) {
+        if (floatingBanner != null) {
+            delay(4200)
+            floatingBanner = null
+        }
     }
 
     LaunchedEffect(currentUserId) {
@@ -131,8 +245,38 @@ fun MainAppScreen(
         chatRepository.observeStatuses().collectLatest { statuses = it }
     }
 
+    // Observe Incoming Voice/Video Calls
+    LaunchedEffect(currentUserId) {
+        chatRepository.observeIncomingCalls(currentUserId).collectLatest { incoming ->
+            val ringing = incoming.firstOrNull()
+            if (ringing != null && activeCallId == null) {
+                activeCallId = ringing.id
+                activeCallSession = ringing
+                SoundEffectsEngine.startRingtone(
+                    context = context,
+                    preset = notifConfig.ringtonePreset,
+                    vibrate = notifConfig.vibrationEnabled
+                )
+            }
+        }
+    }
+
+    // Observe currently active CallSession live status
+    LaunchedEffect(activeCallId) {
+        val cid = activeCallId ?: return@LaunchedEffect
+        chatRepository.observeCallSession(cid).collectLatest { session ->
+            if (session != null) {
+                activeCallSession = session
+                if (session.status != "ringing") {
+                    SoundEffectsEngine.stopRingtone()
+                    ChatNotificationHelper.cancelCallNotification(context, session.id)
+                }
+            }
+        }
+    }
+
     val activeRoom = currentScreen as? Screen.Room
-    LaunchedEffect(activeRoom?.chatId) {
+    LaunchedEffect(activeRoom?.chatId, readReceiptsEnabled) {
         if (activeRoom != null) {
             launch {
                 chatRepository.observeChat(activeRoom.chatId).collectLatest { activeChatThread = it }
@@ -140,7 +284,12 @@ fun MainAppScreen(
             launch {
                 chatRepository.observeMessages(activeRoom.chatId).collectLatest { list ->
                     messages = list
-                    chatRepository.markChatAsRead(activeRoom.chatId, currentUserId, list)
+                    chatRepository.markChatAsRead(
+                        chatId = activeRoom.chatId,
+                        userId = currentUserId,
+                        messages = list,
+                        sendReadReceipt = readReceiptsEnabled
+                    )
                 }
             }
         } else {
@@ -154,218 +303,366 @@ fun MainAppScreen(
         name = currentUserName,
         email = user.email ?: "",
         username = user.email?.substringBefore("@") ?: "user",
-        photoUrl = user.photoUrl?.toString() ?: ""
+        photoUrl = user.photoUrl?.toString() ?: "",
+        showReadReceipts = readReceiptsEnabled,
+        showOnlineStatus = onlineVisibilityEnabled
     )
 
-    when (val screen = currentScreen) {
-        is Screen.Room -> {
-            val otherUid = activeChatThread?.participants?.firstOrNull { it != currentUserId }
-            val isOtherOnline = otherUid != null && allUsers.any { it.uid == otherUid && it.online }
+    val initiateCall: suspend (UserProfile, String, String?) -> Unit = { peer, callType, existingChatId ->
+        val resolvedChatId = existingChatId ?: chatRepository.getOrCreateChat(fallbackProfile, peer)
+        val created = chatRepository.startCallSession(
+            caller = fallbackProfile,
+            callee = peer,
+            chatId = resolvedChatId,
+            callType = callType
+        )
+        activeCallSession = created
+        activeCallId = created.id
+        SoundEffectsEngine.vibrateTap(context)
+    }
 
-            ChatRoomScreen(
-                chatId = screen.chatId,
-                chatTitle = screen.title,
-                chatThread = activeChatThread,
-                allChats = chats,
-                allUsers = allUsers,
-                currentUserId = currentUserId,
-                currentUserName = currentUserName,
-                isOtherOnline = isOtherOnline,
-                messages = messages,
-                quickTemplates = quickTemplates,
-                onAddQuickTemplate = { phrase -> quickTemplates = quickTemplatesPrefs.addTemplate(phrase) },
-                onRemoveQuickTemplate = { phrase -> quickTemplates = quickTemplatesPrefs.removeTemplate(phrase) },
-                onSendMessage = { text, fileData, fileName, fileType, fileSize, duration, replyTo, forwarded ->
-                    chatRepository.sendMessage(
-                        chatId = screen.chatId,
-                        senderId = currentUserId,
-                        senderName = currentUserName,
-                        text = text,
-                        fileData = fileData,
-                        fileName = fileName,
-                        fileType = fileType,
-                        fileSize = fileSize,
-                        audioDurationSec = duration,
-                        replyTo = replyTo,
-                        forwarded = forwarded
-                    )
-                },
-                onSendPoll = { question, options ->
-                    chatRepository.sendPollMessage(screen.chatId, currentUserId, currentUserName, question, options)
-                },
-                onVotePoll = { msgId, optIdx ->
-                    chatRepository.voteInPoll(screen.chatId, msgId, currentUserId, optIdx)
-                },
-                onTypingChanged = { typing -> chatRepository.setTypingStatus(screen.chatId, currentUserId, typing) },
-                onToggleReaction = { msgId, emoji, current -> chatRepository.toggleReaction(screen.chatId, msgId, currentUserId, emoji, current) },
-                onToggleStarMessage = { msgId, starred -> chatRepository.toggleStarMessage(screen.chatId, msgId, currentUserId, starred) },
-                onPinMessage = { msgId, preview -> chatRepository.pinMessageInChat(screen.chatId, msgId, preview) },
-                onUnpinMessage = { chatRepository.unpinMessageInChat(screen.chatId) },
-                onToggleMuteChat = { muted -> chatRepository.toggleMuteChat(screen.chatId, currentUserId, muted) },
-                onSetDisappearTimer = { secs -> chatRepository.setDisappearingTimer(screen.chatId, secs) },
-                onAddGroupMember = { member -> chatRepository.addMemberToGroup(screen.chatId, member) },
-                onRenameGroup = { newName -> chatRepository.renameGroupChat(screen.chatId, newName) },
-                onEditMessage = { msgId, newText -> chatRepository.editMessage(screen.chatId, msgId, newText) },
-                onDeleteMessage = { msgId -> chatRepository.deleteMessage(screen.chatId, msgId) },
-                onForwardMessage = { targetChatId, orig ->
-                    chatRepository.sendMessage(
-                        chatId = targetChatId,
-                        senderId = currentUserId,
-                        senderName = currentUserName,
-                        text = orig.text,
-                        fileData = orig.fileData,
-                        fileName = orig.fileName,
-                        fileType = orig.fileType,
-                        fileSize = orig.fileSize,
-                        audioDurationSec = orig.audioDurationSec,
-                        replyTo = null,
-                        forwarded = true
-                    )
-                },
-                onTranslateMessage = { txt -> chatRepository.translateMessageWithAi(txt) },
-                onRewriteTone = { draft, tone -> chatRepository.rewriteMessageToneWithAi(draft, tone) },
-                onSummarizeChat = { msgs -> chatRepository.summarizeChatWithAi(msgs) },
-                onGenerateSmartReplies = { txt -> chatRepository.generateSmartReplies(txt) },
-                onOpenThemeStudio = { showThemeStudio = true },
-                onOpenSocialBridge = { ch, msg, ph, ig ->
-                    omniBridgeState = OmniBridgeState(ch, msg, ph, ig)
-                },
-                onOpenUrl = { url -> activeBrowserUrl = url },
-                onOpenWebLinks = { showWebLinkTools = true },
-                onAnalyzeWebLink = { url, title, desc -> chatRepository.analyzeWebLinkWithAi(url, title, desc) },
-                onBack = { currentScreen = Screen.MainNav },
-                compressImage = { uri -> chatRepository.compressImageToBase64(context, uri) },
-                readAttachment = { uri -> chatRepository.readFileWithMetadata(context, uri) },
-                saveToDownloads = { b64, name, mime -> chatRepository.saveBase64ToDownloads(context, b64, name, mime) }
-            )
-        }
-        is Screen.MainNav -> {
-            val totalUnread = remember(chats, currentUserId) {
-                chats.filter { currentUserId !in it.archivedBy }.sumOf { it.unreadCounts[currentUserId] ?: 0 }
+    Box(modifier = Modifier.fillMaxSize()) {
+        when (val screen = currentScreen) {
+            is Screen.Room -> {
+                val otherUid = activeChatThread?.participants?.firstOrNull { it != currentUserId }
+                val isOtherOnline = otherUid != null && allUsers.any { it.uid == otherUid && it.online }
+
+                ChatRoomScreen(
+                    chatId = screen.chatId,
+                    chatTitle = screen.title,
+                    chatThread = activeChatThread,
+                    allChats = chats,
+                    allUsers = allUsers,
+                    currentUserId = currentUserId,
+                    currentUserName = currentUserName,
+                    isOtherOnline = isOtherOnline,
+                    messages = messages,
+                    quickTemplates = quickTemplates,
+                    onAddQuickTemplate = { phrase -> quickTemplates = quickTemplatesPrefs.addTemplate(phrase) },
+                    onRemoveQuickTemplate = { phrase -> quickTemplates = quickTemplatesPrefs.removeTemplate(phrase) },
+                    onSendMessage = { text, fileData, fileName, fileType, fileSize, duration, replyTo, forwarded ->
+                        SoundEffectsEngine.playMessageSent(notifConfig.sendReceiveSfxEnabled)
+                        chatRepository.sendMessage(
+                            chatId = screen.chatId,
+                            senderId = currentUserId,
+                            senderName = currentUserName,
+                            text = text,
+                            fileData = fileData,
+                            fileName = fileName,
+                            fileType = fileType,
+                            fileSize = fileSize,
+                            audioDurationSec = duration,
+                            replyTo = replyTo,
+                            forwarded = forwarded
+                        )
+                    },
+                    onSendPoll = { question, options ->
+                        SoundEffectsEngine.playMessageSent(notifConfig.sendReceiveSfxEnabled)
+                        chatRepository.sendPollMessage(screen.chatId, currentUserId, currentUserName, question, options)
+                    },
+                    onVotePoll = { msgId, optIdx ->
+                        chatRepository.voteInPoll(screen.chatId, msgId, currentUserId, optIdx)
+                    },
+                    onTypingChanged = { typing -> chatRepository.setTypingStatus(screen.chatId, currentUserId, typing) },
+                    onToggleReaction = { msgId, emoji, current -> chatRepository.toggleReaction(screen.chatId, msgId, currentUserId, emoji, current) },
+                    onToggleStarMessage = { msgId, starred -> chatRepository.toggleStarMessage(screen.chatId, msgId, currentUserId, starred) },
+                    onPinMessage = { msgId, preview -> chatRepository.pinMessageInChat(screen.chatId, msgId, preview) },
+                    onUnpinMessage = { chatRepository.unpinMessageInChat(screen.chatId) },
+                    onToggleMuteChat = { muted -> chatRepository.toggleMuteChat(screen.chatId, currentUserId, muted) },
+                    onSetDisappearTimer = { secs -> chatRepository.setDisappearingTimer(screen.chatId, secs) },
+                    onAddGroupMember = { member -> chatRepository.addMemberToGroup(screen.chatId, member) },
+                    onRenameGroup = { newName -> chatRepository.renameGroupChat(screen.chatId, newName) },
+                    onEditMessage = { msgId, newText -> chatRepository.editMessage(screen.chatId, msgId, newText) },
+                    onDeleteMessage = { msgId -> chatRepository.deleteMessage(screen.chatId, msgId) },
+                    onForwardMessage = { targetChatId, orig ->
+                        chatRepository.sendMessage(
+                            chatId = targetChatId,
+                            senderId = currentUserId,
+                            senderName = currentUserName,
+                            text = orig.text,
+                            fileData = orig.fileData,
+                            fileName = orig.fileName,
+                            fileType = orig.fileType,
+                            fileSize = orig.fileSize,
+                            audioDurationSec = orig.audioDurationSec,
+                            replyTo = null,
+                            forwarded = true
+                        )
+                    },
+                    onTranslateMessage = { txt -> chatRepository.translateMessageWithAi(txt) },
+                    onRewriteTone = { draft, tone -> chatRepository.rewriteMessageToneWithAi(draft, tone) },
+                    onSummarizeChat = { msgs -> chatRepository.summarizeChatWithAi(msgs) },
+                    onGenerateSmartReplies = { txt -> chatRepository.generateSmartReplies(txt) },
+                    readReceiptsEnabled = readReceiptsEnabled,
+                    onOpenThemeStudio = { showThemeStudio = true },
+                    onOpenNotificationStudio = { showNotificationStudio = true },
+                    onOpenSocialBridge = { ch, msg, ph, ig ->
+                        omniBridgeState = OmniBridgeState(ch, msg, ph, ig)
+                    },
+                    onStartCall = { peer, callType -> initiateCall(peer, callType, screen.chatId) },
+                    onOpenUrl = { url -> activeBrowserUrl = url },
+                    onOpenWebLinks = { showWebLinkTools = true },
+                    onAnalyzeWebLink = { url, title, desc -> chatRepository.analyzeWebLinkWithAi(url, title, desc) },
+                    onBack = { currentScreen = Screen.MainNav },
+                    compressImage = { uri -> chatRepository.compressImageToBase64(context, uri) },
+                    readAttachment = { uri -> chatRepository.readFileWithMetadata(context, uri) },
+                    saveToDownloads = { b64, name, mime -> chatRepository.saveBase64ToDownloads(context, b64, name, mime) }
+                )
             }
+            is Screen.MainNav -> {
+                val totalUnread = remember(chats, currentUserId) {
+                    chats.filter { currentUserId !in it.archivedBy }.sumOf { it.unreadCounts[currentUserId] ?: 0 }
+                }
 
-            Scaffold(
-                bottomBar = {
-                    NavigationBar {
-                        NavigationBarItem(
-                            selected = selectedTab == 0,
-                            onClick = { selectedTab = 0 },
-                            icon = {
-                                BadgedBox(
-                                    badge = {
-                                        if (totalUnread > 0) {
-                                            Badge { Text(if (totalUnread > 99) "99+" else "$totalUnread") }
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val useNavRail = maxWidth >= 600.dp
+
+                    val tabContent: @Composable (Modifier) -> Unit = { contentMod ->
+                        Box(modifier = contentMod) {
+                            when (selectedTab) {
+                                0 -> ChatListScreen(
+                                    currentUserId = currentUserId,
+                                    chats = chats,
+                                    allUsers = allUsers,
+                                    statuses = statuses,
+                                    readReceiptsEnabled = readReceiptsEnabled,
+                                    onChatClick = { chat, title -> currentScreen = Screen.Room(chat.id, title) },
+                                    onStartAiChat = {
+                                        scope.launch {
+                                            val aiChatId = chatRepository.getOrCreateAiChat(fallbackProfile)
+                                            currentScreen = Screen.Room(aiChatId, "ChatWave AI")
+                                        }
+                                    },
+                                    onSearchUser = { q -> chatRepository.searchUsers(q, currentUserId) },
+                                    onStartDirectChat = { other ->
+                                        val chatId = chatRepository.getOrCreateChat(fallbackProfile, other)
+                                        currentScreen = Screen.Room(chatId, other.name.ifBlank { other.username })
+                                    },
+                                    onCreateGroupChat = { groupName, members ->
+                                        val chatId = chatRepository.createGroupChat(fallbackProfile, groupName, members)
+                                        currentScreen = Screen.Room(chatId, groupName)
+                                    },
+                                    onTogglePinChat = { chatId, pinned -> chatRepository.togglePinChat(chatId, currentUserId, pinned) },
+                                    onToggleMuteChat = { chatId, muted -> chatRepository.toggleMuteChat(chatId, currentUserId, muted) },
+                                    onToggleArchiveChat = { chatId, archived -> chatRepository.toggleArchiveChat(chatId, currentUserId, archived) },
+                                    onMarkChatUnread = { chatId -> chatRepository.markChatAsUnread(chatId, currentUserId) },
+                                    onMarkChatRead = { chatId -> chatRepository.markChatAsRead(chatId, currentUserId, emptyList(), sendReadReceipt = readReceiptsEnabled) },
+                                    onStartCall = { peer, callType -> initiateCall(peer, callType, null) },
+                                    onOpenStatusTab = { selectedTab = 1 },
+                                    onOpenThemeStudio = { showThemeStudio = true },
+                                    onOpenNotificationStudio = { showNotificationStudio = true },
+                                    onOpenSocialBridge = { ch -> omniBridgeState = OmniBridgeState(channel = ch) },
+                                    onOpenWebLinks = { showWebLinkTools = true }
+                                )
+                                1 -> StatusScreen(
+                                    currentUser = fallbackProfile,
+                                    statuses = statuses,
+                                    onPostStatus = { text, img, colorHex ->
+                                        chatRepository.postStatusStory(fallbackProfile, text, img, colorHex)
+                                    },
+                                    onMarkViewed = { statusId -> chatRepository.markStatusViewed(statusId, currentUserId) },
+                                    onDeleteStatus = { statusId -> chatRepository.deleteStatusStory(statusId) },
+                                    compressImage = { uri -> chatRepository.compressImageToBase64(context, uri) }
+                                )
+                                2 -> ContactsScreen(
+                                    allUsers = allUsers,
+                                    onSearchUser = { q -> chatRepository.searchUsers(q, currentUserId) },
+                                    onStartChat = { other ->
+                                        val chatId = chatRepository.getOrCreateChat(fallbackProfile, other)
+                                        currentScreen = Screen.Room(chatId, other.name.ifBlank { other.username })
+                                    },
+                                    onStartCall = { peer, callType -> initiateCall(peer, callType, null) },
+                                    onOpenSocialBridge = { ch, ph, ig ->
+                                        omniBridgeState = OmniBridgeState(channel = ch, phone = ph, instagram = ig)
+                                    }
+                                )
+                                else -> ProfileScreen(
+                                    user = user,
+                                    currentUserProfile = userProfile,
+                                    appearanceConfig = appearanceConfig,
+                                    notifSettings = notifConfig,
+                                    onUpdateAppearance = onUpdateAppearance,
+                                    onOpenThemeStudio = { showThemeStudio = true },
+                                    onOpenNotificationStudio = { showNotificationStudio = true },
+                                    onOpenWebLinks = { showWebLinkTools = true },
+                                    onUpdateProfile = { newName, newUsername, newPhone, newInstagram, newBio, online, receipts, showOnline ->
+                                        val updated = fallbackProfile.copy(
+                                            name = newName.trim().ifBlank { fallbackProfile.name },
+                                            username = newUsername.lowercase().removePrefix("@").trim(),
+                                            phoneNumber = newPhone.trim(),
+                                            instagramHandle = newInstagram.lowercase().removePrefix("@").trim(),
+                                            status = newBio.trim(),
+                                            online = online,
+                                            showReadReceipts = receipts,
+                                            showOnlineStatus = showOnline
+                                        )
+                                        chatRepository.saveOrUpdateUser(updated)
+                                        userProfile = updated
+                                    },
+                                    onSignOut = {
+                                        scope.launch {
+                                            ChatBackgroundService.syncState(context, enabled = false, isSignedIn = false)
+                                            chatRepository.updatePresence(currentUserId, false)
+                                            onSignOut()
                                         }
                                     }
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Chats")
-                                }
-                            },
-                            label = { Text("Chats") }
-                        )
-                        NavigationBarItem(
-                            selected = selectedTab == 1,
-                            onClick = { selectedTab = 1 },
-                            icon = { Icon(Icons.Default.AutoAwesomeMotion, contentDescription = "Status") },
-                            label = { Text("Status") }
-                        )
-                        NavigationBarItem(
-                            selected = selectedTab == 2,
-                            onClick = { selectedTab = 2 },
-                            icon = { Icon(Icons.Default.Contacts, contentDescription = "People") },
-                            label = { Text("People") }
-                        )
-                        NavigationBarItem(
-                            selected = selectedTab == 3,
-                            onClick = { selectedTab = 3 },
-                            icon = { Icon(Icons.Default.Person, contentDescription = "Profile") },
-                            label = { Text("Profile") }
-                        )
-                    }
-                }
-            ) { innerPadding ->
-                Box(modifier = Modifier.padding(innerPadding)) {
-                    when (selectedTab) {
-                        0 -> ChatListScreen(
-                            currentUserId = currentUserId,
-                            chats = chats,
-                            allUsers = allUsers,
-                            statuses = statuses,
-                            onChatClick = { chat, title -> currentScreen = Screen.Room(chat.id, title) },
-                            onStartAiChat = {
-                                scope.launch {
-                                    val aiChatId = chatRepository.getOrCreateAiChat(fallbackProfile)
-                                    currentScreen = Screen.Room(aiChatId, "ChatWave AI")
-                                }
-                            },
-                            onSearchUser = { q -> chatRepository.searchUsers(q, currentUserId) },
-                            onStartDirectChat = { other ->
-                                val chatId = chatRepository.getOrCreateChat(fallbackProfile, other)
-                                currentScreen = Screen.Room(chatId, other.name.ifBlank { other.username })
-                            },
-                            onCreateGroupChat = { groupName, members ->
-                                val chatId = chatRepository.createGroupChat(fallbackProfile, groupName, members)
-                                currentScreen = Screen.Room(chatId, groupName)
-                            },
-                            onTogglePinChat = { chatId, pinned -> chatRepository.togglePinChat(chatId, currentUserId, pinned) },
-                            onToggleMuteChat = { chatId, muted -> chatRepository.toggleMuteChat(chatId, currentUserId, muted) },
-                            onToggleArchiveChat = { chatId, archived -> chatRepository.toggleArchiveChat(chatId, currentUserId, archived) },
-                            onOpenStatusTab = { selectedTab = 1 },
-                            onOpenThemeStudio = { showThemeStudio = true },
-                            onOpenSocialBridge = { ch -> omniBridgeState = OmniBridgeState(channel = ch) },
-                            onOpenWebLinks = { showWebLinkTools = true }
-                        )
-                        1 -> StatusScreen(
-                            currentUser = fallbackProfile,
-                            statuses = statuses,
-                            onPostStatus = { text, img, colorHex ->
-                                chatRepository.postStatusStory(fallbackProfile, text, img, colorHex)
-                            },
-                            onMarkViewed = { statusId -> chatRepository.markStatusViewed(statusId, currentUserId) },
-                            onDeleteStatus = { statusId -> chatRepository.deleteStatusStory(statusId) },
-                            compressImage = { uri -> chatRepository.compressImageToBase64(context, uri) }
-                        )
-                        2 -> ContactsScreen(
-                            allUsers = allUsers,
-                            onSearchUser = { q -> chatRepository.searchUsers(q, currentUserId) },
-                            onStartChat = { other ->
-                                val chatId = chatRepository.getOrCreateChat(fallbackProfile, other)
-                                currentScreen = Screen.Room(chatId, other.name.ifBlank { other.username })
-                            },
-                            onOpenSocialBridge = { ch, ph, ig ->
-                                omniBridgeState = OmniBridgeState(channel = ch, phone = ph, instagram = ig)
-                            }
-                        )
-                        else -> ProfileScreen(
-                            user = user,
-                            currentUserProfile = userProfile,
-                            appearanceConfig = appearanceConfig,
-                            onUpdateAppearance = onUpdateAppearance,
-                            onOpenThemeStudio = { showThemeStudio = true },
-                            onOpenWebLinks = { showWebLinkTools = true },
-                            onUpdateProfile = { newName, newUsername, newPhone, newInstagram, newBio, online ->
-                                val updated = fallbackProfile.copy(
-                                    name = newName.trim().ifBlank { fallbackProfile.name },
-                                    username = newUsername.lowercase().removePrefix("@").trim(),
-                                    phoneNumber = newPhone.trim(),
-                                    instagramHandle = newInstagram.lowercase().removePrefix("@").trim(),
-                                    status = newBio.trim(),
-                                    online = online
                                 )
-                                chatRepository.saveOrUpdateUser(updated)
-                                userProfile = updated
-                            },
-                            onSignOut = {
-                                scope.launch {
-                                    chatRepository.updatePresence(currentUserId, false)
-                                    onSignOut()
+                            }
+                        }
+                    }
+
+                    if (useNavRail) {
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            NavigationRail(
+                                modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start))
+                            ) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                NavigationRailItem(
+                                    selected = selectedTab == 0,
+                                    onClick = { selectedTab = 0 },
+                                    icon = {
+                                        BadgedBox(
+                                            badge = {
+                                                if (totalUnread > 0) {
+                                                    Badge { Text(if (totalUnread > 99) "99+" else "$totalUnread") }
+                                                }
+                                            }
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Chats")
+                                        }
+                                    },
+                                    label = { Text("Chats") }
+                                )
+                                NavigationRailItem(
+                                    selected = selectedTab == 1,
+                                    onClick = { selectedTab = 1 },
+                                    icon = { Icon(Icons.Default.AutoAwesomeMotion, contentDescription = "Status") },
+                                    label = { Text("Status") }
+                                )
+                                NavigationRailItem(
+                                    selected = selectedTab == 2,
+                                    onClick = { selectedTab = 2 },
+                                    icon = { Icon(Icons.Default.Contacts, contentDescription = "People") },
+                                    label = { Text("People") }
+                                )
+                                NavigationRailItem(
+                                    selected = selectedTab == 3,
+                                    onClick = { selectedTab = 3 },
+                                    icon = { Icon(Icons.Default.Person, contentDescription = "Profile") },
+                                    label = { Text("Profile") }
+                                )
+                            }
+                            tabContent(Modifier.weight(1f).fillMaxHeight().navigationBarsPadding())
+                        }
+                    } else {
+                        Scaffold(
+                            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                            bottomBar = {
+                                NavigationBar {
+                                    NavigationBarItem(
+                                        selected = selectedTab == 0,
+                                        onClick = { selectedTab = 0 },
+                                        icon = {
+                                            BadgedBox(
+                                                badge = {
+                                                    if (totalUnread > 0) {
+                                                        Badge { Text(if (totalUnread > 99) "99+" else "$totalUnread") }
+                                                    }
+                                                }
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Chats")
+                                            }
+                                        },
+                                        label = { Text("Chats") }
+                                    )
+                                    NavigationBarItem(
+                                        selected = selectedTab == 1,
+                                        onClick = { selectedTab = 1 },
+                                        icon = { Icon(Icons.Default.AutoAwesomeMotion, contentDescription = "Status") },
+                                        label = { Text("Status") }
+                                    )
+                                    NavigationBarItem(
+                                        selected = selectedTab == 2,
+                                        onClick = { selectedTab = 2 },
+                                        icon = { Icon(Icons.Default.Contacts, contentDescription = "People") },
+                                        label = { Text("People") }
+                                    )
+                                    NavigationBarItem(
+                                        selected = selectedTab == 3,
+                                        onClick = { selectedTab = 3 },
+                                        icon = { Icon(Icons.Default.Person, contentDescription = "Profile") },
+                                        label = { Text("Profile") }
+                                    )
                                 }
                             }
-                        )
+                        ) { innerPadding ->
+                            tabContent(Modifier.fillMaxSize().padding(innerPadding))
+                        }
                     }
                 }
             }
         }
+
+        // Dynamic Floating In-App Alert Banner
+        DynamicInAppNotificationBanner(
+            banner = floatingBanner,
+            onOpenChat = { banner ->
+                floatingBanner = null
+                currentScreen = Screen.Room(banner.chatId, banner.chatTitle)
+            },
+            onDismiss = { floatingBanner = null },
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
+    }
+
+    // Active Voice / Video Call Screen Overlay
+    activeCallSession?.let { call ->
+        CallOverlayDialog(
+            callSession = call,
+            currentUserId = currentUserId,
+            onAccept = {
+                SoundEffectsEngine.stopRingtone()
+                ChatNotificationHelper.cancelCallNotification(context, call.id)
+                chatRepository.updateCallStatus(call.id, "active")
+            },
+            onDecline = {
+                SoundEffectsEngine.stopRingtone()
+                ChatNotificationHelper.cancelCallNotification(context, call.id)
+                chatRepository.updateCallStatus(call.id, "declined", 0L)
+                chatRepository.logCallHistoryMessage(
+                    chatId = call.chatId,
+                    senderId = call.callerId,
+                    senderName = call.callerName,
+                    callType = call.callType,
+                    status = "declined",
+                    durationSec = 0L
+                )
+            },
+            onEndCall = { durationSec ->
+                SoundEffectsEngine.stopRingtone()
+                ChatNotificationHelper.cancelCallNotification(context, call.id)
+                val finalStatus = if (durationSec > 0L) "ended" else "missed"
+                chatRepository.updateCallStatus(call.id, finalStatus, durationSec)
+                if (call.callerId == currentUserId || durationSec > 0L) {
+                    chatRepository.logCallHistoryMessage(
+                        chatId = call.chatId,
+                        senderId = currentUserId,
+                        senderName = currentUserName,
+                        callType = call.callType,
+                        status = finalStatus,
+                        durationSec = durationSec
+                    )
+                }
+            },
+            onToggleMediaState = { isCaller, micMuted, videoOn ->
+                chatRepository.updateCallMediaState(call.id, isCaller, micMuted, videoOn)
+            },
+            onDismiss = {
+                SoundEffectsEngine.stopRingtone()
+                activeCallSession = null
+                activeCallId = null
+            }
+        )
     }
 
     if (showThemeStudio) {
@@ -373,6 +670,17 @@ fun MainAppScreen(
             config = appearanceConfig,
             onConfigChange = onUpdateAppearance,
             onDismiss = { showThemeStudio = false }
+        )
+    }
+
+    if (showNotificationStudio) {
+        NotificationSoundStudioSheet(
+            config = notifConfig,
+            onUpdateConfig = { updated ->
+                notifConfig = updated
+                notifPrefs.save(updated)
+            },
+            onDismiss = { showNotificationStudio = false }
         )
     }
 
@@ -405,6 +713,7 @@ fun MainAppScreen(
             },
             onSendLinkToChat = if (activeRoomScreen != null) {
                 { formattedText ->
+                    SoundEffectsEngine.playMessageSent(notifConfig.sendReceiveSfxEnabled)
                     chatRepository.sendMessage(
                         chatId = activeRoomScreen.chatId,
                         senderId = currentUserId,

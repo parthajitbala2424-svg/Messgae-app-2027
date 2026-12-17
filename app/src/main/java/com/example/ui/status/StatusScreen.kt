@@ -39,6 +39,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.model.StatusStory
 import com.example.model.UserProfile
+import com.example.ui.components.ChatWaveMainHeader
+import com.example.ui.components.HeaderFrostedIconButton
 import com.example.ui.components.UserAvatar
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -78,13 +80,28 @@ fun StatusScreen(
     val othersStatuses = statuses.filter { it.userId != currentUser.uid }
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = { Text("Updates & Status", fontWeight = FontWeight.Bold) },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                )
+            ChatWaveMainHeader(
+                title = "Updates & Status",
+                subtitle = "${othersStatuses.size} active stories • 24h auto-expire",
+                badgeText = "24H",
+                actions = {
+                    HeaderFrostedIconButton(
+                        onClick = { showTextStatusDialog = true },
+                        contentDescription = "New Text Status"
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = "Text Status")
+                    }
+                    HeaderFrostedIconButton(
+                        onClick = {
+                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        contentDescription = "New Photo Status"
+                    ) {
+                        Icon(Icons.Default.PhotoCamera, contentDescription = "Photo Status")
+                    }
+                }
             )
         },
         floatingActionButton = {
@@ -108,16 +125,22 @@ fun StatusScreen(
             }
         }
     ) { innerPadding ->
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentAlignment = Alignment.TopCenter
         ) {
-            item {
-                Text(
-                    text = "My Status",
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 720.dp),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item {
+                    Text(
+                        text = "My Status",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold
@@ -239,6 +262,7 @@ fun StatusScreen(
                     }
                 }
             }
+        }
         }
     }
 
