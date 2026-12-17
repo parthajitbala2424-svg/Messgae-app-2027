@@ -117,6 +117,7 @@ fun ChatRoomScreen(
     onSummarizeChat: suspend (List<ChatMessage>) -> String,
     onGenerateSmartReplies: suspend (String) -> List<String>,
     readReceiptsEnabled: Boolean,
+    onToggleReadReceipts: (Boolean) -> Unit = {},
     onOpenThemeStudio: () -> Unit,
     onOpenNotificationStudio: () -> Unit,
     onOpenSocialBridge: (channel: ExternalChannel, prefillText: String, phone: String, instagram: String) -> Unit,
@@ -164,6 +165,15 @@ fun ChatRoomScreen(
 
     val otherUid = chatThread?.participants?.firstOrNull { it != currentUserId }
     val otherUser = remember(otherUid, allUsers) { allUsers.firstOrNull { it.uid == otherUid } }
+    val effectivePeer = remember(otherUser, chatThread, otherUid, chatTitle) {
+        otherUser ?: if (otherUid != null && chatThread?.group != true && chatThread?.aiChat != true) {
+            UserProfile(
+                uid = otherUid,
+                name = chatThread?.participantNames?.get(otherUid) ?: chatTitle,
+                photoUrl = chatThread?.participantPhotos?.get(otherUid) ?: ""
+            )
+        } else null
+    }
 
     var inChatSearchOpen by remember { mutableStateOf(false) }
     var inChatQuery by remember { mutableStateOf("") }
@@ -443,16 +453,16 @@ fun ChatRoomScreen(
                                         )
                                     }
                                 }
-                                if (otherUser != null && chatThread?.group != true && chatThread?.aiChat != true) {
+                                if (effectivePeer != null && chatThread?.group != true && chatThread?.aiChat != true) {
                                     HeaderFrostedIconButton(
-                                        onClick = { scope.launch { onStartCall(otherUser, "audio") } },
+                                        onClick = { scope.launch { onStartCall(effectivePeer, "audio") } },
                                         contentDescription = "Voice Call",
                                         modifier = Modifier.testTag("voice_call_button")
                                     ) {
                                         Icon(Icons.Default.Call, contentDescription = "Voice Call")
                                     }
                                     HeaderFrostedIconButton(
-                                        onClick = { scope.launch { onStartCall(otherUser, "video") } },
+                                        onClick = { scope.launch { onStartCall(effectivePeer, "video") } },
                                         contentDescription = "Video Call",
                                         modifier = Modifier.testTag("video_call_button")
                                     ) {
@@ -516,6 +526,19 @@ fun ChatRoomScreen(
                                             onClick = {
                                                 showMoreMenu = false
                                                 onOpenNotificationStudio()
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(if (readReceiptsEnabled) "Enable Stealth Unseen" else "Disable Stealth (Send Seen)") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    if (readReceiptsEnabled) Icons.Default.VisibilityOff else Icons.Default.DoneAll,
+                                                    contentDescription = null
+                                                )
+                                            },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                onToggleReadReceipts(!readReceiptsEnabled)
                                             }
                                         )
                                         DropdownMenuItem(
@@ -860,7 +883,7 @@ fun ChatRoomScreen(
                     val timeStr = msg.timestamp?.toDate()?.let {
                         SimpleDateFormat("hh:mm a", Locale.getDefault()).format(it)
                     } ?: ""
-                    val isReadByOther = msg.readBy.any { it != currentUserId }
+                    val isReadByOther = msg.readBy.any { it != currentUserId && it != "chatwave_ai" }
                     val isStarred = currentUserId in msg.starredBy
                     val bubbleShape = RoundedCornerShape(
                         topStart = bubbleRadius,
@@ -976,8 +999,8 @@ fun ChatRoomScreen(
                                                 shape = RoundedCornerShape(12.dp),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .clickable(enabled = otherUser != null) {
-                                                        otherUser?.let { peer ->
+                                                    .clickable(enabled = effectivePeer != null) {
+                                                        effectivePeer?.let { peer ->
                                                             val kind = if (msg.text.contains("Video", ignoreCase = true)) "video" else "audio"
                                                             scope.launch { onStartCall(peer, kind) }
                                                         }
@@ -1209,7 +1232,7 @@ fun ChatRoomScreen(
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Icon(
                                             imageVector = if (isReadByOther) Icons.Default.DoneAll else Icons.Default.Done,
-                                            contentDescription = if (isReadByOther) "Read" else "Sent",
+                                            contentDescription = if (isReadByOther) "Seen" else "Sent (Unseen)",
                                             modifier = Modifier.size(15.dp),
                                             tint = if (isReadByOther) chatColors.readTick else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -1561,9 +1584,18 @@ fun ChatRoomScreen(
                                 }
                             )
                         }
+                        val seenPeersCount = target.readBy.count { it != target.senderId && it != "chatwave_ai" }
                         ListItem(
-                            leadingContent = { Icon(Icons.Default.DoneAll, contentDescription = null) },
-                            headlineContent = { Text("Seen & Unseen (${target.readBy.size})") },
+                            leadingContent = {
+                                Icon(
+                                    if (seenPeersCount > 0) Icons.Default.DoneAll else Icons.Default.Done,
+                                    contentDescription = null,
+                                    tint = if (seenPeersCount > 0) chatColors.readTick else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            headlineContent = {
+                                Text(if (seenPeersCount > 0) "Seen by $seenPeersCount" else "Unseen • Not read yet")
+                            },
                             modifier = Modifier.clickable {
                                 seenByMessage = target
                                 contextMenuMessage = null
@@ -1612,9 +1644,9 @@ fun ChatRoomScreen(
     }
 
     seenByMessage?.let { msg ->
-        val seenList = msg.readBy.distinct()
+        val seenByPeers = msg.readBy.filter { it != msg.senderId && it != "chatwave_ai" }.distinct()
         val unseenList = chatThread?.participants
-            ?.filter { it != msg.senderId && it != "chatwave_ai" && it !in seenList }
+            ?.filter { it != msg.senderId && it != "chatwave_ai" && it !in seenByPeers }
             .orEmpty()
 
         AlertDialog(
@@ -1623,17 +1655,25 @@ fun ChatRoomScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Seen by (${seenList.size})",
+                        text = "Seen by (${seenByPeers.size})",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold
                     )
-                    seenList.forEach { uid ->
-                        val readerName = if (uid == currentUserId) "You" else chatThread?.participantNames?.get(uid) ?: uid
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.DoneAll, contentDescription = null, tint = chatColors.readTick, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(readerName, style = MaterialTheme.typography.bodyMedium)
+                    if (seenByPeers.isEmpty()) {
+                        Text(
+                            text = "No one has seen this message yet",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        seenByPeers.forEach { uid ->
+                            val readerName = if (uid == currentUserId) "You" else chatThread?.participantNames?.get(uid) ?: uid
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.DoneAll, contentDescription = null, tint = chatColors.readTick, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(readerName, style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
                     }
                     if (unseenList.isNotEmpty()) {

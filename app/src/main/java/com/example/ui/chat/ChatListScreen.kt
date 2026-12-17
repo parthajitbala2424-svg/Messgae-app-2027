@@ -32,6 +32,7 @@ import com.example.ui.components.ExternalChannel
 import com.example.ui.components.HeaderFrostedIconButton
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.LocalChatWaveColors
+import com.example.util.AppReleaseInfo
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
@@ -67,7 +68,11 @@ fun ChatListScreen(
     onOpenThemeStudio: () -> Unit,
     onOpenNotificationStudio: () -> Unit,
     onOpenSocialBridge: (ExternalChannel) -> Unit,
-    onOpenWebLinks: () -> Unit
+    onOpenWebLinks: () -> Unit,
+    availableUpdate: AppReleaseInfo? = null,
+    onOpenUpdateSheet: () -> Unit = {},
+    onDownloadUpdate: (String) -> Unit = {},
+    onToggleReadReceipts: () -> Unit = {}
 ) {
     var searchFilter by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
@@ -223,6 +228,53 @@ fun ChatListScreen(
                     .widthIn(max = 720.dp),
                 contentPadding = PaddingValues(bottom = 88.dp)
             ) {
+            if (availableUpdate != null) {
+                item(key = "app_update_banner") {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                            .clickable { onOpenUpdateSheet() }
+                            .testTag("in_app_update_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.SystemUpdate,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Update v${availableUpdate.versionName} Available",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = availableUpdate.releaseNotes,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = { onDownloadUpdate(availableUpdate.apkDownloadUrl) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.minimumInteractiveComponentSize().height(38.dp)
+                            ) {
+                                Text("Update", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
             // Stories & Active People Strip
             if (storyUsers.isNotEmpty() || allUsers.any { it.online }) {
                 item {
@@ -586,7 +638,7 @@ fun ChatListScreen(
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     if (!anyoneTyping && chat.lastSenderId == currentUserId && !chat.aiChat) {
-                                        val isSeenByPeer = chat.unreadCounts.entries.any { it.key != currentUserId && it.value == 0 }
+                                        val isSeenByPeer = chat.lastMessageReadBy.any { it != currentUserId && it != "chatwave_ai" }
                                         Icon(
                                             imageVector = if (isSeenByPeer) Icons.Default.DoneAll else Icons.Default.Done,
                                             contentDescription = if (isSeenByPeer) "Seen" else "Sent / Unseen",
@@ -644,7 +696,11 @@ fun ChatListScreen(
         val isUnread = (targetChat.unreadCounts[currentUserId] ?: 0) > 0
         val peerUid = targetChat.participants.firstOrNull { it != currentUserId }
         val peerUser = if (!targetChat.group && !targetChat.aiChat && peerUid != null) {
-            allUsers.firstOrNull { it.uid == peerUid }
+            allUsers.firstOrNull { it.uid == peerUid } ?: UserProfile(
+                uid = peerUid,
+                name = targetChat.participantNames[peerUid] ?: title,
+                photoUrl = targetChat.participantPhotos[peerUid] ?: ""
+            )
         } else null
 
         AlertDialog(
@@ -670,6 +726,21 @@ fun ChatListScreen(
                             }
                         )
                     }
+                    ListItem(
+                        leadingContent = {
+                            Icon(
+                                if (readReceiptsEnabled) Icons.Default.VisibilityOff else Icons.Default.DoneAll,
+                                contentDescription = null
+                            )
+                        },
+                        headlineContent = {
+                            Text(if (readReceiptsEnabled) "Turn On Stealth Unseen Mode" else "Turn Off Stealth Mode (Send Seen)")
+                        },
+                        modifier = Modifier.clickable {
+                            actionTargetChat = null
+                            onToggleReadReceipts()
+                        }
+                    )
                     ListItem(
                         leadingContent = {
                             Icon(

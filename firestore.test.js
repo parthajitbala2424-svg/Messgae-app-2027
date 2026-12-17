@@ -86,9 +86,25 @@ test("Calls: caller can create ringing video call; callee can accept/end; third-
     bobDb.collection("calls").where("calleeId", "==", BOB_UID).where("status", "==", "ringing").get()
   );
 
-  // Callee accepts call
+  // Callee accepts call & adds ICE candidate; third-party fails
   await assertSucceeds(
-    bobDb.collection("calls").doc("call_1").update({ status: "active" })
+    bobDb.collection("calls").doc("call_1").update({ status: "active", answerSdp: "v=0..." })
+  );
+  await assertSucceeds(
+    bobDb.collection("calls").doc("call_1").collection("iceCandidates").add({
+      senderId: BOB_UID,
+      sdpMid: "0",
+      sdpMLineIndex: 0,
+      sdp: "candidate:1 1 udp 2122260223 192.168.1.1 54400 typ host",
+    })
+  );
+  await assertFails(
+    charlieDb.collection("calls").doc("call_1").collection("iceCandidates").add({
+      senderId: CHARLIE_UID,
+      sdpMid: "0",
+      sdpMLineIndex: 0,
+      sdp: "candidate:hijack",
+    })
   );
 
   // Third-party Charlie cannot read or hijack call
@@ -100,12 +116,19 @@ test("Calls: caller can create ringing video call; callee can accept/end; third-
   await assertFails(unauthDb.collection("calls").doc("call_1").get());
 });
 
-test("Chats: participants can mark unread/read; non-participants blocked", async () => {
+test("Chats & Messages: participants can mark unread/read and update readBy; non-participants blocked", async () => {
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    await ctx.firestore().collection("chats").doc("chat_1").set({
+    const fsDb = ctx.firestore();
+    await fsDb.collection("chats").doc("chat_1").set({
       participants: [ALICE_UID, BOB_UID],
       group: false,
-      unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 0 },
+      unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 1 },
+      lastMessageReadBy: [ALICE_UID],
+    });
+    await fsDb.collection("chats").doc("chat_1").collection("messages").doc("msg_1").set({
+      senderId: ALICE_UID,
+      text: "Hello",
+      readBy: [ALICE_UID],
     });
   });
 
@@ -113,7 +136,15 @@ test("Chats: participants can mark unread/read; non-participants blocked", async
   const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
 
   await assertSucceeds(
-    bobDb.collection("chats").doc("chat_1").update({ [`unreadCounts.${BOB_UID}`]: 1 })
+    bobDb.collection("chats").doc("chat_1").update({
+      [`unreadCounts.${BOB_UID}`]: 0,
+      lastMessageReadBy: [ALICE_UID, BOB_UID],
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("chats").doc("chat_1").collection("messages").doc("msg_1").update({
+      readBy: [ALICE_UID, BOB_UID],
+    })
   );
   await assertFails(
     charlieDb.collection("chats").doc("chat_1").get()

@@ -43,7 +43,8 @@ data class ChatThread(
     val archivedBy: List<String> = emptyList(),
     val pinnedMessageId: String = "",
     val pinnedMessageText: String = "",
-    val disappearSeconds: Long = 0L
+    val disappearSeconds: Long = 0L,
+    val lastMessageReadBy: List<String> = emptyList()
 )
 
 @Keep
@@ -105,5 +106,17 @@ data class CallSession(
     val callerVideoOn: Boolean = true,
     val calleeVideoOn: Boolean = true,
     val durationSec: Long = 0L,
+    val offerSdp: String = "",
+    val answerSdp: String = "",
     val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class IceCandidateData(
+    @DocumentId val id: String = "",
+    val senderId: String = "",
+    val sdpMid: String = "",
+    val sdpMLineIndex: Int = 0,
+    val sdp: String = ""
 )

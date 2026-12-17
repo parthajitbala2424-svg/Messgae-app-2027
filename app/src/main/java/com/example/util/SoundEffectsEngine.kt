@@ -116,6 +116,22 @@ object SoundEffectsEngine {
         }
     }
 
+    fun startRingbackTone() {
+        stopRingtone()
+        ringtoneJob = scope.launch {
+            while (isActive) {
+                playNotes(
+                    notes = listOf(
+                        ToneNote(440.0, 360, 0.14),
+                        ToneNote(480.0, 360, 0.14)
+                    ),
+                    isRingtone = false
+                )
+                delay(1600)
+            }
+        }
+    }
+
     fun stopRingtone() {
         ringtoneJob?.cancel()
         ringtoneJob = null
@@ -151,7 +167,8 @@ object SoundEffectsEngine {
         val gain: Double
     )
 
-    private fun playNotes(notes: List<ToneNote>, isRingtone: Boolean) {
+    private suspend fun playNotes(notes: List<ToneNote>, isRingtone: Boolean) {
+        var track: AudioTrack? = null
         try {
             val totalSamples = notes.sumOf { (SAMPLE_RATE * it.durationMs) / 1000 }
             if (totalSamples <= 0) return
@@ -177,7 +194,7 @@ object SoundEffectsEngine {
 
             val usage = if (isRingtone) AudioAttributes.USAGE_NOTIFICATION_RINGTONE else AudioAttributes.USAGE_NOTIFICATION
             val contentType = AudioAttributes.CONTENT_TYPE_SONIFICATION
-            val track = AudioTrack.Builder()
+            track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(usage)
@@ -198,10 +215,13 @@ object SoundEffectsEngine {
             track.write(pcm, 0, pcm.size)
             track.play()
             val sleepMs = notes.sumOf { it.durationMs }.toLong() + 90L
-            Thread.sleep(sleepMs)
-            track.stop()
-            track.release()
+            delay(sleepMs)
         } catch (_: Exception) {
+        } finally {
+            try {
+                track?.stop()
+                track?.release()
+            } catch (_: Exception) {}
         }
     }
 }

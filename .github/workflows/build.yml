@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build & Auto-Release Android APK
 
 on:
   push:
@@ -8,6 +8,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
     - name: Checkout code
@@ -94,16 +96,33 @@ jobs:
           fi
         fi
 
+    - name: Compute auto version & release notes
+      id: meta
+      run: |
+        VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+        VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+        TAG_NAME="v${VERSION_NAME}"
+        COMMIT_MSG=$(git log -1 --pretty=%B | head -n 5 | tr '\r' ' ')
+        echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+        echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+        echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+        {
+          echo "release_notes<<EOF"
+          echo "${COMMIT_MSG:-ChatWave update ${VERSION_NAME}}"
+          echo "EOF"
+        } >> "$GITHUB_OUTPUT"
+
     - name: Build debug APK with Gradle
       run: |
         set -o pipefail
+        GRADLE_ARGS="-PversionCode=${{ steps.meta.outputs.version_code }} -PversionName=${{ steps.meta.outputs.version_name }} -PGITHUB_REPO=${{ github.repository }}"
         if [ -f ./gradlew ]; then
           chmod +x ./gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/gradle-build.log
+          ./gradlew assembleDebug $GRADLE_ARGS --no-daemon --stacktrace 2>&1 | tee /tmp/gradle-build.log
         else
           curl -sL https://services.gradle.org/distributions/gradle-9.3.1-bin.zip -o /tmp/gradle.zip
           unzip -q /tmp/gradle.zip -d /tmp
-          /tmp/gradle-9.3.1/bin/gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/gradle-build.log
+          /tmp/gradle-9.3.1/bin/gradle assembleDebug $GRADLE_ARGS --no-daemon --stacktrace 2>&1 | tee /tmp/gradle-build.log
         fi
 
     - name: Report build error summary
@@ -113,6 +132,31 @@ jobs:
         echo '```' >> "$GITHUB_STEP_SUMMARY"
         tail -n 100 /tmp/gradle-build.log >> "$GITHUB_STEP_SUMMARY" || true
         echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Prepare GitHub Release assets
+      run: |
+        mkdir -p release-assets
+        APK_NAME="ChatWave-${{ steps.meta.outputs.tag_name }}.apk"
+        cp app/build/outputs/apk/debug/app-debug.apk "release-assets/${APK_NAME}"
+        cat << EOF > release-assets/update.json
+        {
+          "versionCode": ${{ steps.meta.outputs.version_code }},
+          "versionName": "${{ steps.meta.outputs.version_name }}",
+          "tagName": "${{ steps.meta.outputs.tag_name }}",
+          "apkName": "${APK_NAME}"
+        }
+        EOF
+
+    - name: Publish GitHub Release for In-App Updates
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: ${{ steps.meta.outputs.tag_name }}
+        name: "ChatWave ${{ steps.meta.outputs.version_name }}"
+        body: ${{ steps.meta.outputs.release_notes }}
+        make_latest: true
+        files: |
+          release-assets/ChatWave-${{ steps.meta.outputs.tag_name }}.apk
+          release-assets/update.json
 
     - name: Upload APK artifact
       uses: actions/upload-artifact@v4

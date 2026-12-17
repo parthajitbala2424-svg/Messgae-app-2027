@@ -80,6 +80,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
 
 class MainActivity : ComponentActivity() {
     private var pendingChatTarget by mutableStateOf<Pair<String, String>?>(null)
+    private var pendingCallId by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -120,6 +121,8 @@ class MainActivity : ComponentActivity() {
                                 },
                                 deepLinkChat = pendingChatTarget,
                                 onConsumeDeepLinkChat = { pendingChatTarget = null },
+                                deepLinkCallId = pendingCallId,
+                                onConsumeDeepLinkCall = { pendingCallId = null },
                                 onSignOut = {
                                     Firebase.auth.signOut()
                                     currentUser = null
@@ -139,6 +142,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleNotificationIntent(intent: Intent?) {
+        val callId = intent?.getStringExtra(ChatNotificationHelper.EXTRA_CALL_ID)
+        if (!callId.isNullOrBlank()) {
+            pendingCallId = callId
+        }
         val chatId = intent?.getStringExtra(ChatNotificationHelper.EXTRA_CHAT_ID)
         val chatTitle = intent?.getStringExtra(ChatNotificationHelper.EXTRA_CHAT_TITLE)
         if (!chatId.isNullOrBlank()) {

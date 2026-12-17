@@ -76,6 +76,19 @@ service cloud.firestore {
         request.resource.data.calleeId == resource.data.calleeId &&
         request.resource.data.status in ['ringing', 'active', 'ended', 'declined', 'missed'];
       allow delete: if false;
+
+      match /iceCandidates/{candidateId} {
+        allow read: if isSignedIn() && (
+          get(/databases/$(database)/documents/calls/$(callId)).data.callerId == request.auth.uid ||
+          get(/databases/$(database)/documents/calls/$(callId)).data.calleeId == request.auth.uid
+        );
+        allow create: if isSignedIn() &&
+          request.resource.data.senderId == request.auth.uid && (
+            get(/databases/$(database)/documents/calls/$(callId)).data.callerId == request.auth.uid ||
+            get(/databases/$(database)/documents/calls/$(callId)).data.calleeId == request.auth.uid
+          );
+        allow update, delete: if false;
+      }
     }
   }
 }

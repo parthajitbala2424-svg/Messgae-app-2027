@@ -6,11 +6,8 @@ import android.content.pm.PackageManager
 import android.media.AudioManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -35,17 +32,25 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.call.WebRtcCallManager
+import com.example.call.WebRtcConnectionStage
 import com.example.model.CallSession
+import com.example.model.IceCandidateData
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.LocalChatWaveColors
+import com.example.util.SoundEffectsEngine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.webrtc.SurfaceViewRenderer
 
 @Composable
 fun CallOverlayDialog(
     callSession: CallSession,
     currentUserId: String,
+    remoteIceCandidates: List<IceCandidateData>,
+    onSendOffer: suspend (String) -> Unit,
+    onSendAnswer: suspend (String) -> Unit,
+    onSendIceCandidate: suspend (IceCandidateData) -> Unit,
     onAccept: suspend () -> Unit,
     onDecline: suspend () -> Unit,
     onEndCall: suspend (durationSec: Long) -> Unit,
@@ -53,7 +58,6 @@ fun CallOverlayDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val chatColors = LocalChatWaveColors.current
 
@@ -62,11 +66,10 @@ fun CallOverlayDialog(
     val peerPhoto = if (isCaller) callSession.calleePhoto else callSession.callerPhoto
     val isVideoCall = callSession.callType == "video"
 
-    var micMuted by remember { mutableStateOf(false) }
+    var micMuted by remember(callSession.id) { mutableStateOf(false) }
     var videoEnabled by remember(callSession.id) { mutableStateOf(isVideoCall) }
     var speakerOn by remember(callSession.id) { mutableStateOf(isVideoCall) }
-    var useFrontCamera by remember { mutableStateOf(true) }
-    var elapsedSec by remember { mutableStateOf(0L) }
+    var elapsedSec by remember(callSession.id) { mutableStateOf(0L) }
 
     var hasAudioPerm by remember {
         mutableStateOf(
@@ -95,7 +98,72 @@ fun CallOverlayDialog(
         }
     }
 
-    // Audio routing for call
+    val webrtcManager = remember(callSession.id) {
+        WebRtcCallManager(
+            context = context,
+            isVideoCall = isVideoCall,
+            currentUserId = currentUserId,
+            onLocalOfferReady = { sdp ->
+                scope.launch { onSendOffer(sdp) }
+            },
+            onLocalAnswerReady = { sdp ->
+                scope.launch { onSendAnswer(sdp) }
+            },
+            onIceCandidateGenerated = { candidate ->
+                scope.launch { onSendIceCandidate(candidate) }
+            }
+        )
+    }
+
+    val connectionStage by webrtcManager.stage.collectAsState()
+    val hasRemoteVideo by webrtcManager.hasRemoteVideo.collectAsState()
+
+    DisposableEffect(callSession.id) {
+        onDispose {
+            SoundEffectsEngine.stopRingtone()
+            webrtcManager.dispose()
+        }
+    }
+
+    // Start local media & SDP exchange when ready
+    LaunchedEffect(callSession.id, callSession.status, callSession.offerSdp, hasAudioPerm, hasCameraPerm) {
+        if (isCaller) {
+            if (hasAudioPerm && (callSession.status == "ringing" || callSession.status == "active")) {
+                webrtcManager.startLocalMedia(hasAudioPerm = true, hasCameraPerm = hasCameraPerm)
+                webrtcManager.createAndSendOffer()
+            }
+        } else {
+            if (callSession.status == "active" && callSession.offerSdp.isNotBlank() && hasAudioPerm) {
+                webrtcManager.startLocalMedia(hasAudioPerm = true, hasCameraPerm = hasCameraPerm)
+                webrtcManager.handleIncomingOfferAndCreateAnswer(callSession.offerSdp)
+            }
+        }
+    }
+
+    // Apply peer's answer SDP on Caller side
+    LaunchedEffect(callSession.answerSdp, isCaller) {
+        if (isCaller && callSession.answerSdp.isNotBlank()) {
+            webrtcManager.handleRemoteAnswer(callSession.answerSdp)
+        }
+    }
+
+    // Apply incoming ICE candidates
+    LaunchedEffect(remoteIceCandidates) {
+        if (remoteIceCandidates.isNotEmpty()) {
+            webrtcManager.addRemoteIceCandidates(remoteIceCandidates)
+        }
+    }
+
+    // Caller ringback tone while ringing
+    LaunchedEffect(isCaller, callSession.status) {
+        if (isCaller && callSession.status == "ringing") {
+            SoundEffectsEngine.startRingbackTone()
+        } else if (isCaller) {
+            SoundEffectsEngine.stopRingtone()
+        }
+    }
+
+    // Android AudioManager call routing
     DisposableEffect(speakerOn) {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val previousMode = audioManager?.mode ?: AudioManager.MODE_NORMAL
@@ -112,7 +180,7 @@ fun CallOverlayDialog(
         }
     }
 
-    // Live call timer once active
+    // Live call timer & auto-close on end
     LaunchedEffect(callSession.status) {
         if (callSession.status == "active") {
             while (true) {
@@ -120,6 +188,7 @@ fun CallOverlayDialog(
                 elapsedSec++
             }
         } else if (callSession.status == "ended" || callSession.status == "declined" || callSession.status == "missed") {
+            SoundEffectsEngine.stopRingtone()
             delay(900)
             onDismiss()
         }
@@ -149,14 +218,17 @@ fun CallOverlayDialog(
         "active" -> {
             val mins = elapsedSec / 60
             val secs = elapsedSec % 60
-            "${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}"
+            val timerStr = "${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}"
+            if (connectionStage == WebRtcConnectionStage.CONNECTED) timerStr else "$timerStr • ${connectionStage.label}"
         }
         "declined" -> "Call Declined"
         "missed" -> "No Answer"
         else -> "Call Ended"
     }
 
-    val showLiveCamera = isVideoCall && videoEnabled && hasCameraPerm &&
+    val peerVideoOn = if (isCaller) callSession.calleeVideoOn else callSession.callerVideoOn
+    val showRemoteVideo = isVideoCall && hasRemoteVideo && peerVideoOn && callSession.status == "active"
+    val showLocalVideo = isVideoCall && videoEnabled && hasCameraPerm &&
         (callSession.status == "active" || isCaller)
 
     Dialog(
@@ -180,12 +252,26 @@ fun CallOverlayDialog(
                     )
                 )
         ) {
-            if (showLiveCamera) {
-                CameraXLivePreview(
-                    useFrontCamera = useFrontCamera,
-                    lifecycleOwner = lifecycleOwner,
-                    modifier = Modifier.fillMaxSize()
+            // Remote Fullscreen Video Renderer (always mounted for video calls so sink binds cleanly)
+            if (isVideoCall) {
+                AndroidView(
+                    factory = { ctx ->
+                        SurfaceViewRenderer(ctx).also { webrtcManager.attachRemoteRenderer(it) }
+                    },
+                    modifier = if (showRemoteVideo) Modifier.fillMaxSize() else Modifier.size(1.dp)
                 )
+            }
+
+            // Local Video Renderer (fullscreen while ringing/peer video off; compact PiP once peer video arrives)
+            if (showLocalVideo) {
+                if (!showRemoteVideo) {
+                    AndroidView(
+                        factory = { ctx ->
+                            SurfaceViewRenderer(ctx).also { webrtcManager.attachLocalRenderer(it) }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -210,15 +296,15 @@ fun CallOverlayDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Top Call Header Badge
+                // Top Call Header + Optional Local PiP Card
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.Top
                 ) {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
-                        color = Color.White.copy(alpha = 0.14f)
+                        color = Color.Black.copy(alpha = 0.42f)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -232,19 +318,46 @@ fun CallOverlayDialog(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (isVideoCall) "HD Video • Encrypted" else "HD Audio • Encrypted",
+                                text = when (connectionStage) {
+                                    WebRtcConnectionStage.CONNECTED -> if (isVideoCall) "HD Video • Live" else "HD Voice • Live"
+                                    else -> connectionStage.label
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = Color.White
                             )
                         }
                     }
 
-                    if (isVideoCall && hasCameraPerm && callSession.status != "ended") {
-                        IconButton(
-                            onClick = { useFrontCamera = !useFrontCamera },
-                            colors = IconButtonDefaults.iconButtonColors(containerColor = Color.White.copy(alpha = 0.16f))
-                        ) {
-                            Icon(Icons.Default.Cameraswitch, contentDescription = "Switch Camera", tint = Color.White)
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (isVideoCall && hasCameraPerm && callSession.status != "ended") {
+                            IconButton(
+                                onClick = { webrtcManager.switchCamera() },
+                                colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.45f))
+                            ) {
+                                Icon(Icons.Default.Cameraswitch, contentDescription = "Switch Camera", tint = Color.White)
+                            }
+                        }
+
+                        if (showRemoteVideo && showLocalVideo) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.45f)),
+                                shadowElevation = 8.dp,
+                                modifier = Modifier
+                                    .width(104.dp)
+                                    .height(144.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                            ) {
+                                AndroidView(
+                                    factory = { ctx ->
+                                        SurfaceViewRenderer(ctx).also { webrtcManager.attachLocalRenderer(it) }
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         }
                     }
                 }
@@ -254,7 +367,7 @@ fun CallOverlayDialog(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    if (!showLiveCamera || callSession.status == "ringing") {
+                    if (!showRemoteVideo && (!showLocalVideo || callSession.status == "ringing")) {
                         Box(contentAlignment = Alignment.Center) {
                             if (callSession.status == "ringing" || callSession.status == "active") {
                                 Box(
@@ -277,12 +390,12 @@ fun CallOverlayDialog(
                                 size = 112.dp
                             )
                         }
-                    } else if (callSession.status == "active") {
-                        // Connected Video Call Remote Participant PiP Card
+                    } else if (callSession.status == "active" && !showRemoteVideo) {
+                        val peerMuted = if (isCaller) callSession.calleeMicMuted else callSession.callerMicMuted
                         Surface(
                             shape = RoundedCornerShape(20.dp),
                             color = Color.Black.copy(alpha = 0.45f),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -302,9 +415,8 @@ fun CallOverlayDialog(
                                         fontWeight = FontWeight.Bold,
                                         style = MaterialTheme.typography.titleMedium
                                     )
-                                    val peerMuted = if (isCaller) callSession.calleeMicMuted else callSession.callerMicMuted
                                     Text(
-                                        text = if (peerMuted) "Muted • Live Feed" else "Connected • Live",
+                                        text = if (peerMuted) "Peer muted mic" else connectionStage.label,
                                         color = Color(0xFF34D399),
                                         style = MaterialTheme.typography.labelSmall
                                     )
@@ -313,35 +425,42 @@ fun CallOverlayDialog(
                         }
                     }
 
-                    Text(
-                        text = peerName.ifBlank { "ChatWave User" },
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (!showRemoteVideo) {
+                        Text(
+                            text = peerName.ifBlank { "ChatWave User" },
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
 
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = Color.Black.copy(alpha = 0.35f)
+                        color = Color.Black.copy(alpha = 0.42f)
                     ) {
                         Text(
                             text = statusText,
                             style = MaterialTheme.typography.titleMedium,
-                            color = if (callSession.status == "active") Color(0xFF34D399) else Color.White.copy(alpha = 0.9f),
+                            color = if (callSession.status == "active") Color(0xFF34D399) else Color.White.copy(alpha = 0.92f),
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                         )
                     }
 
-                    if (!hasCameraPerm && isVideoCall) {
-                        TextButton(
-                            onClick = { permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)) }
+                    if (!hasAudioPerm || (isVideoCall && !hasCameraPerm)) {
+                        Button(
+                            onClick = {
+                                val req = mutableListOf(Manifest.permission.RECORD_AUDIO)
+                                if (isVideoCall) req.add(Manifest.permission.CAMERA)
+                                permLauncher.launch(req.toTypedArray())
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                         ) {
-                            Icon(Icons.Default.Videocam, contentDescription = null, tint = Color.White)
+                            Icon(Icons.Default.Mic, contentDescription = null)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Enable Camera Permission", color = Color.White)
+                            Text("Grant Call Permissions")
                         }
                     }
                 }
@@ -371,7 +490,14 @@ fun CallOverlayDialog(
 
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             FloatingActionButton(
-                                onClick = { scope.launch { onAccept() } },
+                                onClick = {
+                                    if (!hasAudioPerm) {
+                                        val req = mutableListOf(Manifest.permission.RECORD_AUDIO)
+                                        if (isVideoCall) req.add(Manifest.permission.CAMERA)
+                                        permLauncher.launch(req.toTypedArray())
+                                    }
+                                    scope.launch { onAccept() }
+                                },
                                 containerColor = Color(0xFF10B981),
                                 contentColor = Color.White,
                                 shape = CircleShape,
@@ -412,6 +538,7 @@ fun CallOverlayDialog(
                                 active = micMuted,
                                 onClick = {
                                     micMuted = !micMuted
+                                    webrtcManager.setMicMuted(micMuted)
                                     scope.launch { onToggleMediaState(isCaller, micMuted, videoEnabled) }
                                 }
                             )
@@ -422,6 +549,7 @@ fun CallOverlayDialog(
                                     active = !videoEnabled,
                                     onClick = {
                                         videoEnabled = !videoEnabled
+                                        webrtcManager.setVideoEnabled(videoEnabled)
                                         scope.launch { onToggleMediaState(isCaller, micMuted, videoEnabled) }
                                     }
                                 )
@@ -464,53 +592,4 @@ private fun CallControlPill(
         Spacer(modifier = Modifier.height(4.dp))
         Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.9f))
     }
-}
-
-@Composable
-private fun CameraXLivePreview(
-    useFrontCamera: Boolean,
-    lifecycleOwner: androidx.lifecycle.LifecycleOwner,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    val previewView = remember {
-        PreviewView(context).apply {
-            scaleType = PreviewView.ScaleType.FILL_CENTER
-            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-        }
-    }
-
-    LaunchedEffect(useFrontCamera) {
-        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
-        cameraProviderFuture.addListener({
-            try {
-                val cameraProvider = cameraProviderFuture.get()
-                val preview = Preview.Builder().build().also {
-                    it.surfaceProvider = previewView.surfaceProvider
-                }
-                val preferred = if (useFrontCamera) {
-                    CameraSelector.DEFAULT_FRONT_CAMERA
-                } else {
-                    CameraSelector.DEFAULT_BACK_CAMERA
-                }
-                val selector = if (cameraProvider.hasCamera(preferred)) preferred else CameraSelector.DEFAULT_BACK_CAMERA
-                cameraProvider.unbindAll()
-                cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview)
-            } catch (_: Exception) {
-            }
-        }, ContextCompat.getMainExecutor(context))
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            try {
-                ProcessCameraProvider.getInstance(context).get().unbindAll()
-            } catch (_: Exception) {}
-        }
-    }
-
-    AndroidView(
-        factory = { previewView },
-        modifier = modifier
-    )
 }

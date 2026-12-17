@@ -15,6 +15,7 @@ import com.example.R
 import com.example.model.CallSession
 import com.example.model.ChatMessage
 import com.example.model.ChatThread
+import com.example.model.IceCandidateData
 import com.example.model.StatusStory
 import com.example.model.UserProfile
 import com.google.firebase.Firebase
@@ -204,7 +205,8 @@ class ChatRepository(context: Context) {
             "archivedBy" to emptyList<String>(),
             "pinnedMessageId" to "",
             "pinnedMessageText" to "",
-            "disappearSeconds" to 0L
+            "disappearSeconds" to 0L,
+            "lastMessageReadBy" to listOf(currentUser.uid)
         )
         newChatRef.set(data).await()
         return newChatRef.id
@@ -240,7 +242,8 @@ class ChatRepository(context: Context) {
             "archivedBy" to emptyList<String>(),
             "pinnedMessageId" to "",
             "pinnedMessageText" to "",
-            "disappearSeconds" to 0L
+            "disappearSeconds" to 0L,
+            "lastMessageReadBy" to listOf(creator.uid)
         )
         newChatRef.set(data).await()
         return newChatRef.id
@@ -279,7 +282,8 @@ class ChatRepository(context: Context) {
             "archivedBy" to emptyList<String>(),
             "pinnedMessageId" to "",
             "pinnedMessageText" to "",
-            "disappearSeconds" to 0L
+            "disappearSeconds" to 0L,
+            "lastMessageReadBy" to listOf("chatwave_ai", currentUser.uid)
         )
         newChatRef.set(data).await()
         return newChatRef.id
@@ -366,29 +370,59 @@ class ChatRepository(context: Context) {
 
             if (!sendReadReceipt) return
 
-            val unreadMsgs = messages.filter { it.senderId != userId && userId !in it.readBy }
+            firestore.collection("chats").document(chatId)
+                .update("lastMessageReadBy", FieldValue.arrayUnion(userId))
+                .await()
+
+            val unreadMsgs = messages.filter {
+                it.senderId != userId &&
+                    it.senderId != "chatwave_ai" &&
+                    userId !in it.readBy
+            }
             if (unreadMsgs.isNotEmpty()) {
-                val batch = firestore.batch()
-                unreadMsgs.takeLast(20).forEach { msg ->
-                    val ref = firestore.collection("chats").document(chatId)
-                        .collection("messages").document(msg.id)
-                    batch.update(ref, "readBy", FieldValue.arrayUnion(userId))
+                unreadMsgs.chunked(400).forEach { chunk ->
+                    val batch = firestore.batch()
+                    chunk.forEach { msg ->
+                        val ref = firestore.collection("chats").document(chatId)
+                            .collection("messages").document(msg.id)
+                        batch.update(ref, "readBy", FieldValue.arrayUnion(userId))
+                    }
+                    batch.commit().await()
                 }
-                batch.commit().await()
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.w("ChatRepo", "markChatAsRead warning: ${e.message}")
+        }
     }
 
     suspend fun markChatAsUnread(chatId: String, userId: String) {
         try {
             firestore.collection("chats").document(chatId)
-                .update("unreadCounts.$userId", 1)
+                .update(
+                    mapOf(
+                        "unreadCounts.$userId" to 1,
+                        "lastMessageReadBy" to FieldValue.arrayRemove(userId)
+                    )
+                )
                 .await()
+
+            val latest = firestore.collection("chats").document(chatId)
+                .collection("messages")
+                .orderBy("timestamp", Query.Direction.DESCENDING)
+                .limit(1)
+                .get()
+                .await()
+            val lastDoc = latest.documents.firstOrNull()
+            if (lastDoc != null && lastDoc.getString("senderId") != userId) {
+                lastDoc.reference.update("readBy", FieldValue.arrayRemove(userId)).await()
+            }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            Log.w("ChatRepo", "markChatAsUnread warning: ${e.message}")
+        }
     }
 
     suspend fun startCallSession(
@@ -414,6 +448,8 @@ class ChatRepository(context: Context) {
             "callerVideoOn" to (cleanType == "video"),
             "calleeVideoOn" to (cleanType == "video"),
             "durationSec" to 0L,
+            "offerSdp" to "",
+            "answerSdp" to "",
             "createdAt" to FieldValue.serverTimestamp()
         )
         ref.set(payload).await()
@@ -441,10 +477,10 @@ class ChatRepository(context: Context) {
         }
         val listener = firestore.collection("calls")
             .whereEqualTo("calleeId", userId)
-            .whereEqualTo("status", "ringing")
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
-                    close(error)
+                    Log.w("ChatRepo", "observeIncomingCalls listener error: ${error.message}")
+                    trySend(emptyList())
                     return@addSnapshotListener
                 }
                 val cutoffMs = System.currentTimeMillis() - 90_000L
@@ -452,8 +488,8 @@ class ChatRepository(context: Context) {
                     doc.toObject(CallSession::class.java)?.copy(id = doc.id)
                 }?.filter { call ->
                     val ts = call.createdAt?.toDate()?.time ?: System.currentTimeMillis()
-                    ts >= cutoffMs
-                } ?: emptyList()
+                    call.status == "ringing" && ts >= cutoffMs
+                }?.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L } ?: emptyList()
                 trySend(calls)
             }
         awaitClose { listener.remove() }
@@ -463,13 +499,81 @@ class ChatRepository(context: Context) {
         val listener = firestore.collection("calls").document(callId)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
-                    close(error)
+                    Log.w("ChatRepo", "observeCallSession error: ${error.message}")
                     return@addSnapshotListener
                 }
                 val call = snapshot?.takeIf { it.exists() }?.let { doc ->
                     doc.toObject(CallSession::class.java)?.copy(id = doc.id)
                 }
                 trySend(call)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun saveCallOffer(callId: String, sdp: String) {
+        if (callId.isBlank() || sdp.isBlank()) return
+        try {
+            firestore.collection("calls").document(callId)
+                .update("offerSdp", sdp)
+                .await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("ChatRepo", "saveCallOffer failed: ${e.message}")
+        }
+    }
+
+    suspend fun saveCallAnswer(callId: String, sdp: String) {
+        if (callId.isBlank() || sdp.isBlank()) return
+        try {
+            firestore.collection("calls").document(callId)
+                .update("answerSdp", sdp)
+                .await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("ChatRepo", "saveCallAnswer failed: ${e.message}")
+        }
+    }
+
+    suspend fun addIceCandidate(callId: String, candidate: IceCandidateData) {
+        if (callId.isBlank() || candidate.sdp.isBlank()) return
+        try {
+            firestore.collection("calls").document(callId)
+                .collection("iceCandidates")
+                .add(
+                    mapOf(
+                        "senderId" to candidate.senderId,
+                        "sdpMid" to candidate.sdpMid,
+                        "sdpMLineIndex" to candidate.sdpMLineIndex,
+                        "sdp" to candidate.sdp
+                    )
+                )
+                .await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("ChatRepo", "addIceCandidate failed: ${e.message}")
+        }
+    }
+
+    fun observeIceCandidates(callId: String): Flow<List<IceCandidateData>> = callbackFlow {
+        if (callId.isBlank()) {
+            trySend(emptyList())
+            awaitClose { }
+            return@callbackFlow
+        }
+        val listener = firestore.collection("calls").document(callId)
+            .collection("iceCandidates")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    Log.w("ChatRepo", "observeIceCandidates error: ${error.message}")
+                    return@addSnapshotListener
+                }
+                val list = snapshot?.documents?.mapNotNull { doc ->
+                    doc.toObject(IceCandidateData::class.java)?.copy(id = doc.id)
+                } ?: emptyList()
+                trySend(list)
             }
         awaitClose { listener.remove() }
     }
@@ -593,6 +697,7 @@ class ChatRepository(context: Context) {
         val chatUpdates = mutableMapOf<String, Any>(
             "lastMessage" to summary,
             "lastSenderId" to senderId,
+            "lastMessageReadBy" to listOf(senderId),
             "updatedAt" to FieldValue.serverTimestamp(),
             "typingUsers.$senderId" to false
         )
@@ -639,6 +744,7 @@ class ChatRepository(context: Context) {
                     mapOf(
                         "lastMessage" to aiReplyText,
                         "lastSenderId" to "chatwave_ai",
+                        "lastMessageReadBy" to listOf("chatwave_ai", senderId),
                         "updatedAt" to FieldValue.serverTimestamp(),
                         "typingUsers.chatwave_ai" to false
                     )
@@ -694,6 +800,7 @@ class ChatRepository(context: Context) {
         val chatUpdates = mutableMapOf<String, Any>(
             "lastMessage" to "📊 Poll: ${question.trim()}",
             "lastSenderId" to senderId,
+            "lastMessageReadBy" to listOf(senderId),
             "updatedAt" to FieldValue.serverTimestamp()
         )
         for (uid in participants) {

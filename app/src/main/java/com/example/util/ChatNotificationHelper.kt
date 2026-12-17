@@ -175,4 +175,39 @@ object ChatNotificationHelper {
         } catch (_: Exception) {
         }
     }
+
+    fun showAppUpdateNotification(
+        context: Context,
+        versionName: String,
+        releaseNotes: String,
+        downloadUrl: String
+    ) {
+        if (!hasNotificationPermission(context) || downloadUrl.isBlank()) return
+        ensureChannels(context)
+
+        val browserIntent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(downloadUrl)).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            8801,
+            browserIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+            .setSmallIcon(R.mipmap.ic_launcher_round)
+            .setContentTitle("ChatWave Update v$versionName Ready")
+            .setContentText(releaseNotes.ifBlank { "Tap to download the latest APK update" })
+            .setStyle(NotificationCompat.BigTextStyle().bigText(releaseNotes))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        try {
+            NotificationManagerCompat.from(context).notify(8801, notification)
+        } catch (_: SecurityException) {
+        }
+    }
 }

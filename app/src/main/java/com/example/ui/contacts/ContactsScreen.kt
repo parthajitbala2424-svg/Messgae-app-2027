@@ -170,7 +170,10 @@ fun ContactsScreen(
                                     FilledTonalButton(
                                         onClick = { scope.launch { onStartChat(user) } },
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.weight(1f).height(36.dp)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .height(38.dp)
                                     ) {
                                         Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(14.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
@@ -185,7 +188,10 @@ fun ContactsScreen(
                                             contentColor = Color(0xFF128C7E)
                                         ),
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                        modifier = Modifier.weight(1f).height(36.dp)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .height(38.dp)
                                     ) {
                                         Text("WhatsApp", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                     }
@@ -198,7 +204,10 @@ fun ContactsScreen(
                                             contentColor = Color(0xFFC13584)
                                         ),
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                        modifier = Modifier.weight(1f).height(36.dp)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .height(38.dp)
                                     ) {
                                         Text("Instagram", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                     }
@@ -211,7 +220,10 @@ fun ContactsScreen(
                                             contentColor = Color(0xFF0284C7)
                                         ),
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                        modifier = Modifier.weight(0.85f).height(36.dp)
+                                        modifier = Modifier
+                                            .weight(0.85f)
+                                            .minimumInteractiveComponentSize()
+                                            .height(38.dp)
                                     ) {
                                         Text("SMS", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                     }

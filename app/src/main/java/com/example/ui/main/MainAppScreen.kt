@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.AppUpdatePreferences
 import com.example.data.ChatRepository
 import com.example.data.NotificationSoundPreferences
 import com.example.data.QuickTemplatesPreferences
@@ -26,12 +27,14 @@ import com.example.data.WebBookmarksPreferences
 import com.example.model.CallSession
 import com.example.model.ChatMessage
 import com.example.model.ChatThread
+import com.example.model.IceCandidateData
 import com.example.model.StatusStory
 import com.example.model.UserProfile
 import com.example.service.ChatBackgroundService
 import com.example.ui.call.CallOverlayDialog
 import com.example.ui.chat.ChatListScreen
 import com.example.ui.chat.ChatRoomScreen
+import com.example.ui.components.AppUpdateSheet
 import com.example.ui.components.CrossAppBridgeSheet
 import com.example.ui.components.DynamicInAppNotificationBanner
 import com.example.ui.components.ExternalChannel
@@ -44,9 +47,11 @@ import com.example.ui.profile.ProfileScreen
 import com.example.ui.status.StatusScreen
 import com.example.ui.theme.AppAppearanceConfig
 import com.example.ui.theme.ThemeStudioSheet
+import com.example.util.AppUpdateChecker
 import com.example.util.ChatNotificationHelper
 import com.example.util.SocialBridge
 import com.example.util.SoundEffectsEngine
+import com.example.util.UpdateCheckResult
 import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -72,12 +77,15 @@ fun MainAppScreen(
     onUpdateAppearance: (AppAppearanceConfig) -> Unit,
     deepLinkChat: Pair<String, String>? = null,
     onConsumeDeepLinkChat: () -> Unit = {},
+    deepLinkCallId: String? = null,
+    onConsumeDeepLinkCall: () -> Unit = {},
     onSignOut: () -> Unit
 ) {
     var currentScreen by remember { mutableStateOf<Screen>(Screen.MainNav) }
     var selectedTab by remember { mutableStateOf(0) }
     var showThemeStudio by remember { mutableStateOf(false) }
     var showNotificationStudio by remember { mutableStateOf(false) }
+    var showUpdateSheet by remember { mutableStateOf(false) }
     var omniBridgeState by remember { mutableStateOf<OmniBridgeState?>(null) }
     var activeBrowserUrl by remember { mutableStateOf<String?>(null) }
     var showWebLinkTools by remember { mutableStateOf(false) }
@@ -91,11 +99,13 @@ fun MainAppScreen(
 
     var activeCallId by remember { mutableStateOf<String?>(null) }
     var activeCallSession by remember { mutableStateOf<CallSession?>(null) }
+    var activeIceCandidates by remember { mutableStateOf<List<IceCandidateData>>(emptyList()) }
     var floatingBanner by remember { mutableStateOf<InAppNotificationBannerData?>(null) }
 
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val snackbarHostState = remember { SnackbarHostState() }
 
     val quickTemplatesPrefs = remember { QuickTemplatesPreferences(context) }
     var quickTemplates by remember { mutableStateOf(quickTemplatesPrefs.loadTemplates()) }
@@ -103,6 +113,10 @@ fun MainAppScreen(
     var webBookmarks by remember { mutableStateOf(webBookmarksPrefs.loadBookmarks()) }
     val notifPrefs = remember { NotificationSoundPreferences(context) }
     var notifConfig by remember { mutableStateOf(notifPrefs.load()) }
+    val updatePrefs = remember { AppUpdatePreferences(context) }
+    var updateSettings by remember { mutableStateOf(updatePrefs.load()) }
+    var latestUpdateResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
+    var isCheckingUpdates by remember { mutableStateOf(false) }
 
     val currentUserId = user.uid
     val currentUserName = userProfile?.name?.ifBlank { user.displayName ?: "User" } ?: (user.displayName ?: "User")
@@ -121,10 +135,41 @@ fun MainAppScreen(
         }
     }
 
+    val performUpdateCheck: suspend () -> Unit = {
+        val repo = updateSettings.githubRepo
+        if (repo.isNotBlank()) {
+            isCheckingUpdates = true
+            val res = AppUpdateChecker.checkForUpdates(repo)
+            latestUpdateResult = res
+            isCheckingUpdates = false
+            if (res is UpdateCheckResult.UpdateAvailable && res.release.versionCode > updateSettings.dismissedVersionCode) {
+                ChatNotificationHelper.showAppUpdateNotification(
+                    context = context,
+                    versionName = res.release.versionName,
+                    releaseNotes = res.release.releaseNotes,
+                    downloadUrl = res.release.apkDownloadUrl
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(updateSettings.autoCheckEnabled, updateSettings.githubRepo) {
+        if (updateSettings.autoCheckEnabled && updateSettings.githubRepo.isNotBlank()) {
+            performUpdateCheck()
+        }
+    }
+
     LaunchedEffect(deepLinkChat) {
         if (deepLinkChat != null) {
             currentScreen = Screen.Room(deepLinkChat.first, deepLinkChat.second)
             onConsumeDeepLinkChat()
+        }
+    }
+
+    LaunchedEffect(deepLinkCallId) {
+        if (!deepLinkCallId.isNullOrBlank()) {
+            activeCallId = deepLinkCallId
+            onConsumeDeepLinkCall()
         }
     }
 
@@ -261,22 +306,32 @@ fun MainAppScreen(
         }
     }
 
-    // Observe currently active CallSession live status
+    // Observe currently active CallSession + WebRTC ICE candidates live
     LaunchedEffect(activeCallId) {
-        val cid = activeCallId ?: return@LaunchedEffect
-        chatRepository.observeCallSession(cid).collectLatest { session ->
-            if (session != null) {
-                activeCallSession = session
-                if (session.status != "ringing") {
-                    SoundEffectsEngine.stopRingtone()
-                    ChatNotificationHelper.cancelCallNotification(context, session.id)
+        val cid = activeCallId ?: run {
+            activeIceCandidates = emptyList()
+            return@LaunchedEffect
+        }
+        launch {
+            chatRepository.observeCallSession(cid).collectLatest { session ->
+                if (session != null) {
+                    activeCallSession = session
+                    if (session.status != "ringing") {
+                        SoundEffectsEngine.stopRingtone()
+                        ChatNotificationHelper.cancelCallNotification(context, session.id)
+                    }
                 }
+            }
+        }
+        launch {
+            chatRepository.observeIceCandidates(cid).collectLatest { candidates ->
+                activeIceCandidates = candidates
             }
         }
     }
 
     val activeRoom = currentScreen as? Screen.Room
-    LaunchedEffect(activeRoom?.chatId, readReceiptsEnabled) {
+    LaunchedEffect(activeRoom?.chatId) {
         if (activeRoom != null) {
             launch {
                 chatRepository.observeChat(activeRoom.chatId).collectLatest { activeChatThread = it }
@@ -284,17 +339,35 @@ fun MainAppScreen(
             launch {
                 chatRepository.observeMessages(activeRoom.chatId).collectLatest { list ->
                     messages = list
-                    chatRepository.markChatAsRead(
-                        chatId = activeRoom.chatId,
-                        userId = currentUserId,
-                        messages = list,
-                        sendReadReceipt = readReceiptsEnabled
-                    )
                 }
             }
         } else {
             activeChatThread = null
             messages = emptyList()
+        }
+    }
+
+    // Non-cancelling Seen/Unseen read receipt sync whenever messages or receipt toggle changes
+    LaunchedEffect(activeRoom?.chatId, messages, activeChatThread?.unreadCounts?.get(currentUserId), readReceiptsEnabled) {
+        val roomId = activeRoom?.chatId ?: return@LaunchedEffect
+        val unreadCount = activeChatThread?.unreadCounts?.get(currentUserId) ?: 0
+        val hasUnreadMsg = messages.any {
+            it.senderId != currentUserId &&
+                it.senderId != "chatwave_ai" &&
+                currentUserId !in it.readBy
+        }
+        val missingLastRead = activeChatThread != null &&
+            activeChatThread?.lastSenderId != currentUserId &&
+            activeChatThread?.aiChat != true &&
+            currentUserId !in (activeChatThread?.lastMessageReadBy ?: emptyList())
+
+        if (unreadCount > 0 || (readReceiptsEnabled && (hasUnreadMsg || missingLastRead))) {
+            chatRepository.markChatAsRead(
+                chatId = roomId,
+                userId = currentUserId,
+                messages = messages,
+                sendReadReceipt = readReceiptsEnabled
+            )
         }
     }
 
@@ -308,18 +381,44 @@ fun MainAppScreen(
         showOnlineStatus = onlineVisibilityEnabled
     )
 
-    val initiateCall: suspend (UserProfile, String, String?) -> Unit = { peer, callType, existingChatId ->
-        val resolvedChatId = existingChatId ?: chatRepository.getOrCreateChat(fallbackProfile, peer)
-        val created = chatRepository.startCallSession(
-            caller = fallbackProfile,
-            callee = peer,
-            chatId = resolvedChatId,
-            callType = callType
-        )
-        activeCallSession = created
-        activeCallId = created.id
-        SoundEffectsEngine.vibrateTap(context)
+    val toggleReadReceiptsQuick: (Boolean) -> Unit = { enabled ->
+        val updated = fallbackProfile.copy(showReadReceipts = enabled)
+        userProfile = updated
+        scope.launch {
+            try {
+                chatRepository.saveOrUpdateUser(updated)
+                snackbarHostState.showSnackbar(
+                    if (enabled) "Read Receipts ON (Seen ticks enabled)"
+                    else "Stealth Unseen Mode ON (Your Seen ticks hidden)"
+                )
+            } catch (e: Exception) {
+                snackbarHostState.showSnackbar("Could not update privacy setting: ${e.localizedMessage}")
+            }
+        }
     }
+
+    val initiateCall: suspend (UserProfile, String, String?) -> Unit = { peer, callType, existingChatId ->
+        try {
+            if (peer.uid.isBlank() || peer.uid == currentUserId || peer.uid == "chatwave_ai") {
+                snackbarHostState.showSnackbar("Calls are available for ChatWave user contacts.")
+            } else {
+                val resolvedChatId = existingChatId ?: chatRepository.getOrCreateChat(fallbackProfile, peer)
+                val created = chatRepository.startCallSession(
+                    caller = fallbackProfile,
+                    callee = peer,
+                    chatId = resolvedChatId,
+                    callType = callType
+                )
+                activeCallSession = created
+                activeCallId = created.id
+                SoundEffectsEngine.vibrateTap(context)
+            }
+        } catch (e: Exception) {
+            snackbarHostState.showSnackbar("Call failed: ${e.localizedMessage ?: "Network error"}")
+        }
+    }
+
+    val availableUpdate = (latestUpdateResult as? UpdateCheckResult.UpdateAvailable)?.release
 
     Box(modifier = Modifier.fillMaxSize()) {
         when (val screen = currentScreen) {
@@ -394,6 +493,7 @@ fun MainAppScreen(
                     onSummarizeChat = { msgs -> chatRepository.summarizeChatWithAi(msgs) },
                     onGenerateSmartReplies = { txt -> chatRepository.generateSmartReplies(txt) },
                     readReceiptsEnabled = readReceiptsEnabled,
+                    onToggleReadReceipts = toggleReadReceiptsQuick,
                     onOpenThemeStudio = { showThemeStudio = true },
                     onOpenNotificationStudio = { showNotificationStudio = true },
                     onOpenSocialBridge = { ch, msg, ph, ig ->
@@ -452,7 +552,11 @@ fun MainAppScreen(
                                     onOpenThemeStudio = { showThemeStudio = true },
                                     onOpenNotificationStudio = { showNotificationStudio = true },
                                     onOpenSocialBridge = { ch -> omniBridgeState = OmniBridgeState(channel = ch) },
-                                    onOpenWebLinks = { showWebLinkTools = true }
+                                    onOpenWebLinks = { showWebLinkTools = true },
+                                    availableUpdate = availableUpdate,
+                                    onOpenUpdateSheet = { showUpdateSheet = true },
+                                    onDownloadUpdate = { url -> AppUpdateChecker.openUpdateInBrowser(context, url) },
+                                    onToggleReadReceipts = { toggleReadReceiptsQuick(!readReceiptsEnabled) }
                                 )
                                 1 -> StatusScreen(
                                     currentUser = fallbackProfile,
@@ -485,6 +589,8 @@ fun MainAppScreen(
                                     onOpenThemeStudio = { showThemeStudio = true },
                                     onOpenNotificationStudio = { showNotificationStudio = true },
                                     onOpenWebLinks = { showWebLinkTools = true },
+                                    hasUpdateAvailable = availableUpdate != null,
+                                    onOpenUpdateSheet = { showUpdateSheet = true },
                                     onUpdateProfile = { newName, newUsername, newPhone, newInstagram, newBio, online, receipts, showOnline ->
                                         val updated = fallbackProfile.copy(
                                             name = newName.trim().ifBlank { fallbackProfile.name },
@@ -613,6 +719,14 @@ fun MainAppScreen(
             onDismiss = { floatingBanner = null },
             modifier = Modifier.align(Alignment.TopCenter)
         )
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 72.dp)
+        )
     }
 
     // Active Voice / Video Call Screen Overlay
@@ -620,6 +734,10 @@ fun MainAppScreen(
         CallOverlayDialog(
             callSession = call,
             currentUserId = currentUserId,
+            remoteIceCandidates = activeIceCandidates,
+            onSendOffer = { sdp -> chatRepository.saveCallOffer(call.id, sdp) },
+            onSendAnswer = { sdp -> chatRepository.saveCallAnswer(call.id, sdp) },
+            onSendIceCandidate = { cand -> chatRepository.addIceCandidate(call.id, cand) },
             onAccept = {
                 SoundEffectsEngine.stopRingtone()
                 ChatNotificationHelper.cancelCallNotification(context, call.id)
@@ -661,7 +779,27 @@ fun MainAppScreen(
                 SoundEffectsEngine.stopRingtone()
                 activeCallSession = null
                 activeCallId = null
+                activeIceCandidates = emptyList()
             }
+        )
+    }
+
+    if (showUpdateSheet) {
+        AppUpdateSheet(
+            settings = updateSettings,
+            latestResult = latestUpdateResult,
+            isChecking = isCheckingUpdates,
+            onUpdateSettings = { updated ->
+                val repoChanged = updated.githubRepo != updateSettings.githubRepo
+                updatePrefs.saveRepo(updated.githubRepo)
+                updatePrefs.setAutoCheck(updated.autoCheckEnabled)
+                updateSettings = updated
+                if (repoChanged && updated.githubRepo.isBlank()) {
+                    latestUpdateResult = UpdateCheckResult.RepoNotConfigured
+                }
+            },
+            onCheckNow = { performUpdateCheck() },
+            onDismiss = { showUpdateSheet = false }
         )
     }
 

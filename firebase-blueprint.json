@@ -40,7 +40,8 @@
         "archivedBy": { "type": "array" },
         "pinnedMessageId": { "type": "string" },
         "pinnedMessageText": { "type": "string" },
-        "disappearSeconds": { "type": "integer" }
+        "disappearSeconds": { "type": "integer" },
+        "lastMessageReadBy": { "type": "array" }
       }
     },
     "ChatMessage": {
@@ -105,7 +106,20 @@
         "callerVideoOn": { "type": "boolean" },
         "calleeVideoOn": { "type": "boolean" },
         "durationSec": { "type": "integer" },
+        "offerSdp": { "type": "string" },
+        "answerSdp": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "IceCandidateData": {
+      "title": "IceCandidateData",
+      "description": "WebRTC ICE candidate for call signaling",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string" },
+        "sdpMid": { "type": "string" },
+        "sdpMLineIndex": { "type": "integer" },
+        "sdp": { "type": "string" }
       }
     }
   },
@@ -129,6 +143,10 @@
     "/calls/{callId}": {
       "schema": { "$ref": "#/entities/CallSession" },
       "description": "Audio and video call sessions"
+    },
+    "/calls/{callId}/iceCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/IceCandidateData" },
+      "description": "WebRTC ICE candidates for call setup"
     }
   }
 }
