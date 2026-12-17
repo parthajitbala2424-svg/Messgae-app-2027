@@ -44,6 +44,8 @@ import com.example.call.WebRtcCallManager
 import com.example.call.WebRtcConnectionStage
 import com.example.model.CallSession
 import com.example.model.IceCandidateData
+import com.example.model.SketchStroke
+import com.example.ui.components.CallSketchboardOverlay
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.LocalChatWaveColors
 import com.example.util.SoundEffectsEngine
@@ -65,6 +67,10 @@ fun CallOverlayDialog(
     onToggleMediaState: suspend (isCaller: Boolean, micMuted: Boolean, videoOn: Boolean) -> Unit,
     onUpdateSnapshot: (suspend (String) -> Unit)? = null,
     onSendReaction: (suspend (String) -> Unit)? = null,
+    strokes: List<SketchStroke> = emptyList(),
+    onAddStroke: suspend (colorArgb: Long, strokeWidth: Float, points: List<String>) -> Unit = { _, _, _ -> },
+    onClearStrokes: suspend () -> Unit = {},
+    onToggleRaiseHand: suspend (currentlyRaised: Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -72,15 +78,19 @@ fun CallOverlayDialog(
     val chatColors = LocalChatWaveColors.current
 
     val isCaller = callSession.callerId == currentUserId
+    val peerUid = if (isCaller) callSession.calleeId else callSession.callerId
     val peerName = if (isCaller) callSession.calleeName else callSession.callerName
     val peerPhoto = if (isCaller) callSession.calleePhoto else callSession.callerPhoto
     val isVideoCall = callSession.callType == "video"
     val peerSnapshot = if (isCaller) callSession.calleeVideoSnapshot else callSession.callerVideoSnapshot
     val peerCandidates = if (isCaller) callSession.calleeCandidates else callSession.callerCandidates
+    val isSelfHandRaised = currentUserId in callSession.raisedHands
+    val isPeerHandRaised = peerUid in callSession.raisedHands
 
     var micMuted by remember(callSession.id) { mutableStateOf(false) }
     var videoEnabled by remember(callSession.id) { mutableStateOf(isVideoCall) }
     var speakerOn by remember(callSession.id) { mutableStateOf(isVideoCall) }
+    var showSketchboard by remember(callSession.id) { mutableStateOf(false) }
     var elapsedSec by remember(callSession.id) { mutableStateOf(0L) }
 
     var hasAudioPerm by remember {
@@ -455,6 +465,27 @@ fun CallOverlayDialog(
                         )
                     }
 
+                    // Raise Hand live alert pill
+                    AnimatedVisibility(visible = isPeerHandRaised || isSelfHandRaised) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = Color(0xFFF59E0B).copy(alpha = 0.90f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                text = when {
+                                    isPeerHandRaised && isSelfHandRaised -> "✋ Both hands raised"
+                                    isPeerHandRaised -> "✋ $peerName raised hand"
+                                    else -> "✋ Your hand is raised"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF0F172A),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
                     // Floating Reaction Animation
                     AnimatedVisibility(
                         visible = callSession.activeReaction.isNotBlank(),
@@ -496,30 +527,95 @@ fun CallOverlayDialog(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // Quick In-Call Reactions Bar (only when active)
-                    if (callSession.status == "active" && onSendReaction != null) {
-                        Surface(
-                            shape = RoundedCornerShape(24.dp),
-                            color = Color.Black.copy(alpha = 0.45f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+                    // Quick In-Call Pro Tools (Raise Hand + Sketchboard) & Reactions Bar (only when active)
+                    if (callSession.status == "active") {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = if (isSelfHandRaised) Color(0xFFF59E0B) else Color.Black.copy(alpha = 0.52f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .clickable { scope.launch { onToggleRaiseHand(isSelfHandRaised) } }
                             ) {
-                                listOf("❤️", "👍", "😂", "😮", "🔥", "👏").forEach { emoji ->
-                                    Box(
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(CircleShape)
-                                            .clickable {
-                                                scope.launch { onSendReaction(emoji) }
-                                            }
-                                            .padding(6.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(text = emoji, fontSize = 22.sp)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.PanTool,
+                                        contentDescription = "Raise Hand",
+                                        tint = if (isSelfHandRaised) Color(0xFF0F172A) else Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = if (isSelfHandRaised) "Hand Up" else "Raise Hand",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSelfHandRaised) Color(0xFF0F172A) else Color.White
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = if (showSketchboard || strokes.isNotEmpty()) Color(0xFF34D399) else Color.Black.copy(alpha = 0.52f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .clickable { showSketchboard = !showSketchboard }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Brush,
+                                        contentDescription = "Sketchboard",
+                                        tint = if (showSketchboard || strokes.isNotEmpty()) Color(0xFF0F172A) else Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = if (strokes.isNotEmpty()) "Sketch (${strokes.size})" else "Sketch",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (showSketchboard || strokes.isNotEmpty()) Color(0xFF0F172A) else Color.White
+                                    )
+                                }
+                            }
+                        }
+
+                        if (onSendReaction != null) {
+                            Surface(
+                                shape = RoundedCornerShape(24.dp),
+                                color = Color.Black.copy(alpha = 0.45f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    listOf("❤️", "👍", "😂", "😮", "🔥", "👏").forEach { emoji ->
+                                        Box(
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    scope.launch { onSendReaction(emoji) }
+                                                }
+                                                .padding(6.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(text = emoji, fontSize = 22.sp)
+                                        }
                                     }
                                 }
                             }
@@ -628,6 +724,17 @@ fun CallOverlayDialog(
                         }
                     }
                 }
+            }
+
+            if (showSketchboard && callSession.status == "active") {
+                CallSketchboardOverlay(
+                    strokes = strokes,
+                    onStrokeCompleted = { colorArgb, strokeWidth, points ->
+                        scope.launch { onAddStroke(colorArgb, strokeWidth, points) }
+                    },
+                    onClearAll = { scope.launch { onClearStrokes() } },
+                    onClose = { showSketchboard = false }
+                )
             }
         }
     }

@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AutoAwesomeMotion
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.*
@@ -23,19 +24,25 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.AppLockPreferences
 import com.example.data.AppUpdatePreferences
 import com.example.data.ChatRepository
+import com.example.data.CustomFoldersPreferences
 import com.example.data.NotificationSoundPreferences
 import com.example.data.QuickTemplatesPreferences
+import com.example.data.ScheduledMessagesPreferences
 import com.example.data.WebBookmarksPreferences
+import com.example.model.BroadcastChannel
 import com.example.model.CallSession
+import com.example.model.ChannelPost
 import com.example.model.ChatMessage
 import com.example.model.ChatThread
 import com.example.model.IceCandidateData
 import com.example.model.MeetingChatMessage
 import com.example.model.MeetingSession
+import com.example.model.SketchStroke
 import com.example.model.StatusStory
 import com.example.model.UserProfile
 import com.example.service.ChatBackgroundService
 import com.example.ui.call.CallOverlayDialog
+import com.example.ui.channels.ChannelsScreen
 import com.example.ui.chat.ChatListScreen
 import com.example.ui.chat.ChatRoomScreen
 import com.example.ui.components.AiCommandCenterSheet
@@ -57,6 +64,7 @@ import com.example.ui.theme.AppAppearanceConfig
 import com.example.ui.theme.ThemeStudioSheet
 import com.example.util.AppUpdateChecker
 import com.example.util.ChatNotificationHelper
+import com.example.util.LocationTrackerHelper
 import com.example.util.SocialBridge
 import com.example.util.SoundEffectsEngine
 import com.example.util.UpdateCheckResult
@@ -111,12 +119,19 @@ fun MainAppScreen(
     var activeCallId by remember { mutableStateOf<String?>(null) }
     var activeCallSession by remember { mutableStateOf<CallSession?>(null) }
     var activeIceCandidates by remember { mutableStateOf<List<IceCandidateData>>(emptyList()) }
+    var callStrokes by remember { mutableStateOf<List<SketchStroke>>(emptyList()) }
     var floatingBanner by remember { mutableStateOf<InAppNotificationBannerData?>(null) }
 
     var showNewMeetingSheet by remember { mutableStateOf(false) }
     var activeMeetingId by remember { mutableStateOf<String?>(null) }
     var activeMeetingSession by remember { mutableStateOf<MeetingSession?>(null) }
     var inMeetingMessages by remember { mutableStateOf<List<MeetingChatMessage>>(emptyList()) }
+    var meetingStrokes by remember { mutableStateOf<List<SketchStroke>>(emptyList()) }
+
+    var channels by remember { mutableStateOf<List<BroadcastChannel>>(emptyList()) }
+    var selectedChannel by remember { mutableStateOf<BroadcastChannel?>(null) }
+    var channelPosts by remember { mutableStateOf<List<ChannelPost>>(emptyList()) }
+    var activeLiveLocMsg by remember { mutableStateOf<Triple<String, String, Long>?>(null) }
 
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -129,6 +144,10 @@ fun MainAppScreen(
 
     val quickTemplatesPrefs = remember { QuickTemplatesPreferences(context) }
     var quickTemplates by remember { mutableStateOf(quickTemplatesPrefs.loadTemplates()) }
+    val customFoldersPrefs = remember { CustomFoldersPreferences(context) }
+    var customFolders by remember { mutableStateOf(customFoldersPrefs.loadFolders()) }
+    val scheduledPrefs = remember { ScheduledMessagesPreferences(context) }
+    var scheduledMessages by remember { mutableStateOf(scheduledPrefs.loadAll()) }
     val webBookmarksPrefs = remember { WebBookmarksPreferences(context) }
     var webBookmarks by remember { mutableStateOf(webBookmarksPrefs.loadBookmarks()) }
     val notifPrefs = remember { NotificationSoundPreferences(context) }
@@ -319,6 +338,72 @@ fun MainAppScreen(
         chatRepository.observeActiveMeetings().collectLatest { activeMeetings = it }
     }
 
+    LaunchedEffect(currentUserId) {
+        chatRepository.observeChannels().collectLatest { channels = it }
+    }
+
+    val resolvedSelectedChannel = remember(channels, selectedChannel?.id) {
+        selectedChannel?.let { sel -> channels.firstOrNull { it.id == sel.id } ?: sel }
+    }
+
+    LaunchedEffect(selectedChannel?.id) {
+        val chId = selectedChannel?.id
+        if (chId != null) {
+            chatRepository.observeChannelPosts(chId).collectLatest { channelPosts = it }
+        } else {
+            channelPosts = emptyList()
+        }
+    }
+
+    // Scheduled Messages Queue Dispatcher
+    LaunchedEffect(currentUserId, scheduledMessages) {
+        while (scheduledMessages.isNotEmpty()) {
+            val now = System.currentTimeMillis()
+            val due = scheduledMessages.filter { it.deliverAtMs <= now }
+            if (due.isNotEmpty()) {
+                due.forEach { item ->
+                    try {
+                        chatRepository.sendMessage(
+                            chatId = item.chatId,
+                            senderId = currentUserId,
+                            senderName = currentUserName,
+                            text = item.text,
+                            fileData = "",
+                            fileName = "",
+                            fileType = "text",
+                            fileSize = 0L,
+                            audioDurationSec = 0,
+                            replyTo = null,
+                            forwarded = false,
+                            spoiler = item.spoiler,
+                            silent = item.silent
+                        )
+                        if (!item.silent) SoundEffectsEngine.playMessageSent(notifConfig.sendReceiveSfxEnabled)
+                        scheduledMessages = scheduledPrefs.remove(item.id)
+                    } catch (_: Exception) {}
+                }
+            }
+            delay(8_000)
+        }
+    }
+
+    // Foreground Live GPS Location Periodic Updater
+    LaunchedEffect(activeLiveLocMsg) {
+        val active = activeLiveLocMsg ?: return@LaunchedEffect
+        val (cId, mId, untilMs) = active
+        while (System.currentTimeMillis() < untilMs && activeLiveLocMsg == active) {
+            delay(20_000)
+            if (System.currentTimeMillis() >= untilMs) break
+            val loc = LocationTrackerHelper.getCurrentLocation(context)
+            if (loc != null) {
+                try {
+                    chatRepository.updateLiveLocationMessage(cId, mId, loc.latitude, loc.longitude, loc.label)
+                } catch (_: Exception) {}
+            }
+        }
+        if (activeLiveLocMsg == active) activeLiveLocMsg = null
+    }
+
     // Observe Incoming Voice/Video Calls
     LaunchedEffect(currentUserId) {
         chatRepository.observeIncomingCalls(currentUserId).collectLatest { incoming ->
@@ -335,10 +420,11 @@ fun MainAppScreen(
         }
     }
 
-    // Observe currently active CallSession + WebRTC ICE candidates live
+    // Observe currently active CallSession + WebRTC ICE candidates + live sketch strokes
     LaunchedEffect(activeCallId) {
         val cid = activeCallId ?: run {
             activeIceCandidates = emptyList()
+            callStrokes = emptyList()
             return@LaunchedEffect
         }
         launch {
@@ -357,9 +443,14 @@ fun MainAppScreen(
                 activeIceCandidates = candidates
             }
         }
+        launch {
+            chatRepository.observeCallStrokes(cid).collectLatest { strokes ->
+                callStrokes = strokes
+            }
+        }
     }
 
-    // Observe active Meeting session and in-meeting messages
+    // Observe active Meeting session, in-meeting messages, and sketch strokes
     LaunchedEffect(activeMeetingId) {
         val mid = activeMeetingId
         if (!mid.isNullOrBlank()) {
@@ -377,9 +468,15 @@ fun MainAppScreen(
                     inMeetingMessages = msgs
                 }
             }
+            launch {
+                chatRepository.observeMeetingStrokes(mid).collectLatest { strokes ->
+                    meetingStrokes = strokes
+                }
+            }
         } else {
             activeMeetingSession = null
             inMeetingMessages = emptyList()
+            meetingStrokes = emptyList()
         }
     }
 
@@ -599,6 +696,70 @@ fun MainAppScreen(
                     onOpenUrl = { url -> activeBrowserUrl = url },
                     onOpenWebLinks = { showWebLinkTools = true },
                     onAnalyzeWebLink = { url, title, desc -> chatRepository.analyzeWebLinkWithAi(url, title, desc) },
+                    scheduledMessages = scheduledMessages.filter { it.chatId == screen.chatId },
+                    onScheduleMessage = { text, deliverAtMs, spoiler, silent ->
+                        scheduledMessages = scheduledPrefs.enqueue(
+                            chatId = screen.chatId,
+                            chatTitle = screen.title,
+                            text = text,
+                            deliverAtMs = deliverAtMs,
+                            spoiler = spoiler,
+                            silent = silent
+                        )
+                    },
+                    onCancelScheduled = { schedId ->
+                        scheduledMessages = scheduledPrefs.remove(schedId)
+                    },
+                    onSendNowScheduled = { item ->
+                        scope.launch {
+                            chatRepository.sendMessage(
+                                chatId = item.chatId,
+                                senderId = currentUserId,
+                                senderName = currentUserName,
+                                text = item.text,
+                                fileData = "",
+                                fileName = "",
+                                fileType = "text",
+                                fileSize = 0L,
+                                audioDurationSec = 0,
+                                replyTo = null,
+                                forwarded = false,
+                                spoiler = item.spoiler,
+                                silent = item.silent
+                            )
+                            scheduledMessages = scheduledPrefs.remove(item.id)
+                        }
+                    },
+                    onSendTaskList = { title, items ->
+                        SoundEffectsEngine.playMessageSent(notifConfig.sendReceiveSfxEnabled)
+                        chatRepository.sendTaskChecklistMessage(screen.chatId, currentUserId, currentUserName, title, items)
+                    },
+                    onToggleTaskItem = { msgId, itemId, currentlyDone ->
+                        chatRepository.toggleTaskItemCompletion(screen.chatId, msgId, itemId, currentUserId, currentlyDone)
+                    },
+                    onShareLocation = { lat, lng, label, liveMinutes ->
+                        SoundEffectsEngine.playMessageSent(notifConfig.sendReceiveSfxEnabled)
+                        val msgId = chatRepository.sendLocationMessage(
+                            chatId = screen.chatId,
+                            senderId = currentUserId,
+                            senderName = currentUserName,
+                            latitude = lat,
+                            longitude = lng,
+                            label = label,
+                            liveDurationMinutes = liveMinutes
+                        )
+                        if (liveMinutes > 0) {
+                            activeLiveLocMsg = Triple(
+                                screen.chatId,
+                                msgId,
+                                System.currentTimeMillis() + liveMinutes * 60_000L
+                            )
+                        }
+                    },
+                    onStopLiveLocation = { msgId ->
+                        chatRepository.stopLiveLocationMessage(screen.chatId, msgId)
+                        if (activeLiveLocMsg?.second == msgId) activeLiveLocMsg = null
+                    },
                     onBack = { currentScreen = Screen.MainNav },
                     compressImage = { uri -> chatRepository.compressImageToBase64(context, uri) },
                     readAttachment = { uri -> chatRepository.readFileWithMetadata(context, uri) },
@@ -644,7 +805,7 @@ fun MainAppScreen(
                                     onMarkChatUnread = { chatId -> chatRepository.markChatAsUnread(chatId, currentUserId) },
                                     onMarkChatRead = { chatId -> chatRepository.markChatAsRead(chatId, currentUserId, emptyList(), sendReadReceipt = readReceiptsEnabled) },
                                     onStartCall = { peer, callType -> initiateCall(peer, callType, null) },
-                                    onOpenStatusTab = { selectedTab = 1 },
+                                    onOpenStatusTab = { selectedTab = 2 },
                                     onOpenThemeStudio = { showThemeStudio = true },
                                     onOpenNotificationStudio = { showNotificationStudio = true },
                                     onOpenSocialBridge = { ch -> omniBridgeState = OmniBridgeState(channel = ch) },
@@ -655,9 +816,47 @@ fun MainAppScreen(
                                     onToggleReadReceipts = { toggleReadReceiptsQuick(!readReceiptsEnabled) },
                                     onOpenMeetings = { showNewMeetingSheet = true },
                                     onOpenAiStudio = { showAiStudio = true },
-                                    onOpenSavedVault = handleOpenSavedVault
+                                    onOpenSavedVault = handleOpenSavedVault,
+                                    customFolders = customFolders,
+                                    onSaveCustomFolder = { id, name, ids ->
+                                        customFolders = customFoldersPrefs.upsertFolder(id, name, ids)
+                                    },
+                                    onDeleteCustomFolder = { id ->
+                                        customFolders = customFoldersPrefs.deleteFolder(id)
+                                    },
+                                    onOpenChannels = { selectedTab = 1 }
                                 )
-                                1 -> StatusScreen(
+                                1 -> ChannelsScreen(
+                                    currentUser = fallbackProfile,
+                                    channels = channels,
+                                    selectedChannel = resolvedSelectedChannel,
+                                    channelPosts = channelPosts,
+                                    onSelectChannel = { selectedChannel = it },
+                                    onCreateChannel = { name, handle, desc, cat ->
+                                        val createdId = chatRepository.createChannel(fallbackProfile, name, handle, desc, cat)
+                                        createdId
+                                    },
+                                    onToggleSubscribe = { chId, sub ->
+                                        chatRepository.toggleSubscribeChannel(chId, currentUserId, sub)
+                                    },
+                                    onPublishPost = { chId, txt, img, q, opts ->
+                                        chatRepository.publishChannelPost(chId, fallbackProfile, txt, img, q, opts)
+                                    },
+                                    onToggleReaction = { chId, postId, emoji, curr ->
+                                        chatRepository.toggleChannelPostReaction(chId, postId, currentUserId, emoji, curr)
+                                    },
+                                    onVotePoll = { chId, postId, optIdx ->
+                                        chatRepository.voteChannelPostPoll(chId, postId, currentUserId, optIdx)
+                                    },
+                                    onMarkPostViewed = { chId, postId ->
+                                        chatRepository.markChannelPostViewed(chId, postId, currentUserId)
+                                    },
+                                    onGenerateAiDraft = { chName, topic ->
+                                        chatRepository.generateChannelDraftWithAi(chName, topic)
+                                    },
+                                    compressImage = { uri -> chatRepository.compressImageToBase64(context, uri) }
+                                )
+                                2 -> StatusScreen(
                                     currentUser = fallbackProfile,
                                     statuses = statuses,
                                     onPostStatus = { text, img, colorHex ->
@@ -667,7 +866,7 @@ fun MainAppScreen(
                                     onDeleteStatus = { statusId -> chatRepository.deleteStatusStory(statusId) },
                                     compressImage = { uri -> chatRepository.compressImageToBase64(context, uri) }
                                 )
-                                2 -> ContactsScreen(
+                                3 -> ContactsScreen(
                                     allUsers = allUsers,
                                     currentUserId = currentUserId,
                                     recentCalls = recentCalls,
@@ -760,18 +959,24 @@ fun MainAppScreen(
                                 NavigationRailItem(
                                     selected = selectedTab == 1,
                                     onClick = { selectedTab = 1 },
-                                    icon = { Icon(Icons.Default.AutoAwesomeMotion, contentDescription = "Status") },
-                                    label = { Text("Status") }
+                                    icon = { Icon(Icons.Default.Campaign, contentDescription = "Channels") },
+                                    label = { Text("Channels") }
                                 )
                                 NavigationRailItem(
                                     selected = selectedTab == 2,
                                     onClick = { selectedTab = 2 },
-                                    icon = { Icon(Icons.Default.Contacts, contentDescription = "People") },
-                                    label = { Text("People") }
+                                    icon = { Icon(Icons.Default.AutoAwesomeMotion, contentDescription = "Status") },
+                                    label = { Text("Status") }
                                 )
                                 NavigationRailItem(
                                     selected = selectedTab == 3,
                                     onClick = { selectedTab = 3 },
+                                    icon = { Icon(Icons.Default.Contacts, contentDescription = "People") },
+                                    label = { Text("People") }
+                                )
+                                NavigationRailItem(
+                                    selected = selectedTab == 4,
+                                    onClick = { selectedTab = 4 },
                                     icon = { Icon(Icons.Default.Person, contentDescription = "Profile") },
                                     label = { Text("Profile") }
                                 )
@@ -807,18 +1012,24 @@ fun MainAppScreen(
                                         NavigationBarItem(
                                             selected = selectedTab == 1,
                                             onClick = { selectedTab = 1 },
-                                            icon = { Icon(Icons.Default.AutoAwesomeMotion, contentDescription = "Status") },
-                                            label = { Text("Status") }
+                                            icon = { Icon(Icons.Default.Campaign, contentDescription = "Channels") },
+                                            label = { Text("Channels") }
                                         )
                                         NavigationBarItem(
                                             selected = selectedTab == 2,
                                             onClick = { selectedTab = 2 },
-                                            icon = { Icon(Icons.Default.Contacts, contentDescription = "People") },
-                                            label = { Text("People") }
+                                            icon = { Icon(Icons.Default.AutoAwesomeMotion, contentDescription = "Status") },
+                                            label = { Text("Status") }
                                         )
                                         NavigationBarItem(
                                             selected = selectedTab == 3,
                                             onClick = { selectedTab = 3 },
+                                            icon = { Icon(Icons.Default.Contacts, contentDescription = "People") },
+                                            label = { Text("People") }
+                                        )
+                                        NavigationBarItem(
+                                            selected = selectedTab == 4,
+                                            onClick = { selectedTab = 4 },
                                             icon = { Icon(Icons.Default.Person, contentDescription = "Profile") },
                                             label = { Text("Profile") }
                                         )
@@ -901,11 +1112,22 @@ fun MainAppScreen(
             onToggleMediaState = { isCaller, micMuted, videoOn ->
                 chatRepository.updateCallMediaState(call.id, isCaller, micMuted, videoOn)
             },
+            strokes = callStrokes,
+            onAddStroke = { colorArgb, strokeWidth, points ->
+                chatRepository.addCallStroke(call.id, currentUserId, colorArgb, strokeWidth, points)
+            },
+            onClearStrokes = {
+                chatRepository.clearCallStrokes(call.id, callStrokes.map { it.id })
+            },
+            onToggleRaiseHand = { currentlyRaised ->
+                chatRepository.toggleCallRaiseHand(call.id, currentUserId, currentlyRaised)
+            },
             onDismiss = {
                 SoundEffectsEngine.stopRingtone()
                 activeCallSession = null
                 activeCallId = null
                 activeIceCandidates = emptyList()
+                callStrokes = emptyList()
             }
         )
     }
@@ -1043,6 +1265,16 @@ fun MainAppScreen(
             },
             onGenerateAiRecap = { title, participants, msgs ->
                 chatRepository.generateMeetingRecapWithAi(title, participants, msgs)
+            },
+            strokes = meetingStrokes,
+            onAddStroke = { colorArgb, strokeWidth, points ->
+                chatRepository.addMeetingStroke(meeting.id, currentUserId, colorArgb, strokeWidth, points)
+            },
+            onClearStrokes = {
+                chatRepository.clearMeetingStrokes(meeting.id, meetingStrokes.map { it.id })
+            },
+            onToggleRaiseHand = { currentlyRaised ->
+                chatRepository.toggleMeetingRaiseHand(meeting.id, currentUserId, currentlyRaised)
             },
             onLeaveMeeting = {
                 chatRepository.leaveMeeting(meeting.id, currentUserId, meeting.hostId == currentUserId)

@@ -16,12 +16,14 @@ import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -49,6 +51,8 @@ import androidx.core.content.ContextCompat
 import com.example.call.MeetingMediaStreamer
 import com.example.model.MeetingChatMessage
 import com.example.model.MeetingSession
+import com.example.model.SketchStroke
+import com.example.ui.components.CallSketchboardOverlay
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.LocalChatWaveColors
 import kotlinx.coroutines.delay
@@ -67,6 +71,10 @@ fun MeetingRoomDialog(
     onUpdateSnapshot: suspend (snapshotBase64: String) -> Unit,
     onSendMessage: suspend (text: String) -> Unit,
     onGenerateAiRecap: (suspend (title: String, participants: List<String>, messages: List<MeetingChatMessage>) -> String)? = null,
+    strokes: List<SketchStroke> = emptyList(),
+    onAddStroke: suspend (colorArgb: Long, strokeWidth: Float, points: List<String>) -> Unit = { _, _, _ -> },
+    onClearStrokes: suspend () -> Unit = {},
+    onToggleRaiseHand: suspend (currentlyRaised: Boolean) -> Unit = {},
     onLeaveMeeting: suspend () -> Unit,
     onEndMeeting: suspend () -> Unit,
     onDismiss: () -> Unit
@@ -75,11 +83,13 @@ fun MeetingRoomDialog(
     val scope = rememberCoroutineScope()
     val chatColors = LocalChatWaveColors.current
     val isHost = meeting.hostId == currentUserId
+    val isSelfHandRaised = currentUserId in meeting.raisedHands
 
     var micMuted by remember { mutableStateOf(false) }
     var videoOff by remember { mutableStateOf(false) }
     var speakerOn by remember { mutableStateOf(true) }
     var showChatSheet by remember { mutableStateOf(false) }
+    var showSketchboard by remember { mutableStateOf(false) }
     var chatInput by remember { mutableStateOf("") }
     var elapsedSec by remember { mutableLongStateOf(0L) }
     var aiRecapText by remember { mutableStateOf<String?>(null) }
@@ -288,7 +298,30 @@ fun MeetingRoomDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
+
+                if (meeting.raisedHands.isNotEmpty()) {
+                    val raisedNames = meeting.raisedHands.map { uid ->
+                        if (uid == currentUserId) "You" else meeting.participantNames[uid] ?: "Participant"
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xFFF59E0B).copy(alpha = 0.90f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                    ) {
+                        Text(
+                            text = "✋ Hand Raised: ${raisedNames.joinToString(", ")}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF0F172A),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
+                    }
+                }
 
                 // Participants Live Grid
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -308,6 +341,7 @@ fun MeetingRoomDialog(
                             mediaStreamer = mediaStreamer,
                             isMuted = meeting.participantMuted[uid] ?: micMuted,
                             isVideoOff = meeting.participantVideoOff[uid] ?: videoOff,
+                            isHandRaised = uid in meeting.raisedHands,
                             snapshotBase64 = meeting.participantSnapshots[uid] ?: "",
                             modifier = Modifier.fillMaxSize()
                         )
@@ -329,6 +363,7 @@ fun MeetingRoomDialog(
                                     mediaStreamer = mediaStreamer,
                                     isMuted = meeting.participantMuted[uid] ?: (uid == currentUserId && micMuted),
                                     isVideoOff = meeting.participantVideoOff[uid] ?: (uid == currentUserId && videoOff),
+                                    isHandRaised = uid in meeting.raisedHands,
                                     snapshotBase64 = meeting.participantSnapshots[uid] ?: "",
                                     modifier = Modifier.height(tileHeight)
                                 )
@@ -349,8 +384,9 @@ fun MeetingRoomDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         ConferenceControlPill(
@@ -374,6 +410,23 @@ fun MeetingRoomDialog(
                                 mediaStreamer.setVideoEnabled(!videoOff)
                                 scope.launch { onToggleMedia(micMuted, videoOff) }
                             }
+                        )
+
+                        ConferenceControlPill(
+                            icon = Icons.Default.PanTool,
+                            label = if (isSelfHandRaised) "Lower" else "Hand",
+                            active = isSelfHandRaised,
+                            activeColor = Color(0xFFF59E0B),
+                            onClick = { scope.launch { onToggleRaiseHand(isSelfHandRaised) } }
+                        )
+
+                        ConferenceControlPill(
+                            icon = Icons.Default.Brush,
+                            label = "Sketch",
+                            active = showSketchboard || strokes.isNotEmpty(),
+                            badgeCount = strokes.size,
+                            activeColor = Color(0xFF34D399),
+                            onClick = { showSketchboard = !showSketchboard }
                         )
 
                         ConferenceControlPill(
@@ -567,6 +620,17 @@ fun MeetingRoomDialog(
                     }
                 )
             }
+
+            if (showSketchboard) {
+                CallSketchboardOverlay(
+                    strokes = strokes,
+                    onStrokeCompleted = { colorArgb, strokeWidth, points ->
+                        scope.launch { onAddStroke(colorArgb, strokeWidth, points) }
+                    },
+                    onClearAll = { scope.launch { onClearStrokes() } },
+                    onClose = { showSketchboard = false }
+                )
+            }
         }
     }
 }
@@ -581,6 +645,7 @@ private fun ParticipantTile(
     mediaStreamer: MeetingMediaStreamer,
     isMuted: Boolean,
     isVideoOff: Boolean,
+    isHandRaised: Boolean = false,
     snapshotBase64: String,
     modifier: Modifier = Modifier
 ) {
@@ -598,7 +663,14 @@ private fun ParticipantTile(
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = Color(0xFF132230),
-        border = BorderStroke(1.5.dp, if (!isMuted) Color(0xFF10B981).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.15f)),
+        border = BorderStroke(
+            width = if (isHandRaised) 2.5.dp else 1.5.dp,
+            color = when {
+                isHandRaised -> Color(0xFFF59E0B)
+                !isMuted -> Color(0xFF10B981).copy(alpha = 0.65f)
+                else -> Color.White.copy(alpha = 0.15f)
+            }
+        ),
         modifier = modifier.clip(RoundedCornerShape(18.dp))
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -667,6 +739,24 @@ private fun ParticipantTile(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (isHandRaised) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFFF59E0B),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = "✋ Raised",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF0F172A),
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
             }

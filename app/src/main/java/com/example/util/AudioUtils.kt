@@ -15,6 +15,8 @@ class VoiceNoteManager(private val context: Context) {
 
     private var player: MediaPlayer? = null
     private var playingMessageId: String? = null
+    var playbackSpeed: Float = 1.0f
+        private set
 
     fun startRecording(): Boolean {
         return try {
@@ -82,6 +84,52 @@ class VoiceNoteManager(private val context: Context) {
         outputFile = null
     }
 
+    fun cycleSpeed(): Float {
+        val next = when {
+            playbackSpeed < 1.25f -> 1.5f
+            playbackSpeed < 1.75f -> 2.0f
+            else -> 1.0f
+        }
+        playbackSpeed = next
+        player?.let { mp ->
+            try {
+                if (mp.isPlaying) {
+                    mp.playbackParams = mp.playbackParams.setSpeed(next)
+                }
+            } catch (_: Exception) {}
+        }
+        return next
+    }
+
+    fun getProgressFraction(): Float {
+        val mp = player ?: return 0f
+        return try {
+            val dur = mp.duration
+            if (dur > 0) (mp.currentPosition.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+        } catch (_: Exception) {
+            0f
+        }
+    }
+
+    fun getCurrentPositionSec(): Int {
+        val mp = player ?: return 0
+        return try {
+            (mp.currentPosition / 1000).coerceAtLeast(0)
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    fun seekToFraction(fraction: Float) {
+        val mp = player ?: return
+        try {
+            val dur = mp.duration
+            if (dur > 0) {
+                mp.seekTo((dur * fraction.coerceIn(0f, 1f)).toInt())
+            }
+        } catch (_: Exception) {}
+    }
+
     fun togglePlay(
         messageId: String,
         base64Audio: String,
@@ -100,6 +148,11 @@ class VoiceNoteManager(private val context: Context) {
             val mp = MediaPlayer().apply {
                 setDataSource(tempFile.absolutePath)
                 prepare()
+                try {
+                    if (playbackSpeed != 1.0f) {
+                        playbackParams = playbackParams.setSpeed(playbackSpeed)
+                    }
+                } catch (_: Exception) {}
                 setOnCompletionListener {
                     stopPlayback()
                     onStateChanged(null)

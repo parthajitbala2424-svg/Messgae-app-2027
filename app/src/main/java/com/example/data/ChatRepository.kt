@@ -12,17 +12,27 @@ import android.provider.OpenableColumns
 import android.util.Base64
 import android.util.Log
 import com.example.R
+import com.example.model.BroadcastChannel
 import com.example.model.CallSession
+import com.example.model.ChannelPost
 import com.example.model.ChatMessage
 import com.example.model.ChatThread
 import com.example.model.IceCandidateData
 import com.example.model.MeetingChatMessage
 import com.example.model.MeetingSession
+import com.example.model.SketchStroke
 import com.example.model.StatusStory
 import com.example.model.UserProfile
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -30,11 +40,15 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 
@@ -47,7 +61,56 @@ data class FileAttachmentPayload(
 class ChatRepository(context: Context) {
     private val dbId = context.getString(R.string.firestore_database_id)
     private val firestore = FirebaseFirestore.getInstance(dbId)
-    private val generativeModel = Firebase.ai.generativeModel("gemini-2.5-flash")
+
+    private val primaryAiModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.LOW }
+            }
+        )
+    }
+
+    private val fallbackAiModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+            }
+        )
+    }
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) return true
+        if (e is ServerException) {
+            val msg = e.message.orEmpty().lowercase()
+            if ("app check" in msg || Regex("\\b(?:400|401|403)\\b").containsMatchIn(msg)) return false
+            return Regex("\\b(?:429|503|504)\\b").containsMatchIn(msg) ||
+                listOf("unavailable", "overloaded", "high demand", "quota", "rate limit", "too many requests").any { it in msg }
+        }
+        return false
+    }
+
+    private suspend fun runAiText(prompt: String): String {
+        return try {
+            withTimeout(25_000L) {
+                primaryAiModel.generateContent(prompt).text?.trim().orEmpty()
+            }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            withTimeout(35_000L) {
+                fallbackAiModel.generateContent(prompt).text?.trim().orEmpty()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) throw e
+            currentCoroutineContext().ensureActive()
+            withTimeout(35_000L) {
+                fallbackAiModel.generateContent(prompt).text?.trim().orEmpty()
+            }
+        }
+    }
 
     suspend fun saveOrUpdateUser(user: UserProfile) {
         val data = mapOf(
@@ -920,11 +983,93 @@ class ChatRepository(context: Context) {
             Keep it clear and concise.
         """.trimIndent()
         return try {
-            generativeModel.generateContent(prompt).text?.trim() ?: "No recap generated."
+            runAiText(prompt).ifBlank { "No recap generated." }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             "Recap unavailable: ${e.localizedMessage}"
+        }
+    }
+
+    // --- Real-Time Raise Hand & Shared Sketchboard (Calls + Meetings) ---
+
+    suspend fun toggleCallRaiseHand(callId: String, userId: String, currentlyRaised: Boolean) {
+        val op = if (currentlyRaised) FieldValue.arrayRemove(userId) else FieldValue.arrayUnion(userId)
+        firestore.collection("calls").document(callId).update("raisedHands", op).await()
+    }
+
+    suspend fun toggleMeetingRaiseHand(meetingId: String, userId: String, currentlyRaised: Boolean) {
+        val op = if (currentlyRaised) FieldValue.arrayRemove(userId) else FieldValue.arrayUnion(userId)
+        firestore.collection("meetings").document(meetingId).update("raisedHands", op).await()
+    }
+
+    fun observeCallStrokes(callId: String): Flow<List<SketchStroke>> = callbackFlow {
+        val listener = firestore.collection("calls").document(callId)
+            .collection("strokes")
+            .orderBy("createdAt", Query.Direction.ASCENDING)
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    close(err)
+                    return@addSnapshotListener
+                }
+                val strokes = snap?.documents?.mapNotNull { it.toObject(SketchStroke::class.java)?.copy(id = it.id) } ?: emptyList()
+                trySend(strokes)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun addCallStroke(callId: String, senderId: String, colorArgb: Long, strokeWidth: Float, points: List<String>) {
+        if (points.size < 2) return
+        val data = mapOf(
+            "senderId" to senderId,
+            "colorArgb" to colorArgb,
+            "strokeWidth" to strokeWidth,
+            "points" to points,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        firestore.collection("calls").document(callId).collection("strokes").add(data).await()
+    }
+
+    suspend fun clearCallStrokes(callId: String, strokeIds: List<String>) {
+        strokeIds.forEach { sid ->
+            try {
+                firestore.collection("calls").document(callId).collection("strokes").document(sid).delete().await()
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun observeMeetingStrokes(meetingId: String): Flow<List<SketchStroke>> = callbackFlow {
+        val listener = firestore.collection("meetings").document(meetingId)
+            .collection("strokes")
+            .orderBy("createdAt", Query.Direction.ASCENDING)
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    close(err)
+                    return@addSnapshotListener
+                }
+                val strokes = snap?.documents?.mapNotNull { it.toObject(SketchStroke::class.java)?.copy(id = it.id) } ?: emptyList()
+                trySend(strokes)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun addMeetingStroke(meetingId: String, senderId: String, colorArgb: Long, strokeWidth: Float, points: List<String>) {
+        if (points.size < 2) return
+        val data = mapOf(
+            "senderId" to senderId,
+            "colorArgb" to colorArgb,
+            "strokeWidth" to strokeWidth,
+            "points" to points,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        firestore.collection("meetings").document(meetingId).collection("strokes").add(data).await()
+    }
+
+    suspend fun clearMeetingStrokes(meetingId: String, strokeIds: List<String>) {
+        strokeIds.forEach { sid ->
+            try {
+                firestore.collection("meetings").document(meetingId).collection("strokes").document(sid).delete().await()
+            } catch (_: Exception) {}
         }
     }
 
@@ -1039,8 +1184,7 @@ class ChatRepository(context: Context) {
             try {
                 firestore.collection("chats").document(chatId)
                     .update("typingUsers.chatwave_ai", true).await()
-                val aiResponse = generativeModel.generateContent(text)
-                val aiReplyText = aiResponse.text ?: "I am here to help!"
+                val aiReplyText = runAiText(text).ifBlank { "I am here to help!" }
                 val aiMsgRef = firestore.collection("chats").document(chatId).collection("messages").document()
                 val aiMsgMap = mapOf(
                     "senderId" to "chatwave_ai",
@@ -1162,6 +1306,319 @@ class ChatRepository(context: Context) {
         }
     }
 
+    // --- Interactive Shared Task Checklists ---
+
+    suspend fun sendTaskChecklistMessage(
+        chatId: String,
+        senderId: String,
+        senderName: String,
+        title: String,
+        items: List<String>
+    ) {
+        val cleanItems = items.mapIndexedNotNull { idx, label ->
+            val trimmed = label.trim()
+            if (trimmed.isBlank()) null else "${idx + 1}|$trimmed"
+        }
+        if (cleanItems.isEmpty()) return
+
+        val messageRef = firestore.collection("chats").document(chatId).collection("messages").document()
+        val msgMap = mapOf(
+            "senderId" to senderId,
+            "senderName" to senderName,
+            "text" to "",
+            "fileData" to "",
+            "fileName" to "",
+            "fileType" to "task",
+            "fileSize" to 0L,
+            "audioDurationSec" to 0,
+            "replyToId" to "",
+            "replyToSender" to "",
+            "replyToText" to "",
+            "reactions" to emptyMap<String, String>(),
+            "readBy" to listOf(senderId),
+            "starredBy" to emptyList<String>(),
+            "taskTitle" to title.trim().ifBlank { "Shared Checklist" },
+            "taskItems" to cleanItems,
+            "taskDoneBy" to emptyMap<String, List<String>>(),
+            "edited" to false,
+            "deleted" to false,
+            "forwarded" to false,
+            "spoiler" to false,
+            "silent" to false,
+            "timestamp" to FieldValue.serverTimestamp()
+        )
+        messageRef.set(msgMap).await()
+
+        val chatDoc = firestore.collection("chats").document(chatId).get().await()
+        val participants = (chatDoc.get("participants") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+        val chatUpdates = mutableMapOf<String, Any>(
+            "lastMessage" to "✅ Checklist: ${title.trim().ifBlank { "Shared Tasks" }}",
+            "lastSenderId" to senderId,
+            "lastMessageReadBy" to listOf(senderId),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        for (uid in participants) {
+            if (uid != senderId && uid != "chatwave_ai") {
+                chatUpdates["unreadCounts.$uid"] = FieldValue.increment(1)
+            }
+        }
+        firestore.collection("chats").document(chatId).update(chatUpdates).await()
+    }
+
+    suspend fun toggleTaskItemCompletion(
+        chatId: String,
+        messageId: String,
+        itemId: String,
+        userId: String,
+        currentlyDone: Boolean
+    ) {
+        val op = if (currentlyDone) FieldValue.arrayRemove(userId) else FieldValue.arrayUnion(userId)
+        firestore.collection("chats").document(chatId)
+            .collection("messages").document(messageId)
+            .update("taskDoneBy.$itemId", op)
+            .await()
+    }
+
+    // --- Live GPS Location Sharing ---
+
+    suspend fun sendLocationMessage(
+        chatId: String,
+        senderId: String,
+        senderName: String,
+        latitude: Double,
+        longitude: Double,
+        label: String,
+        liveDurationMinutes: Int = 0
+    ): String {
+        val untilMs = if (liveDurationMinutes > 0) {
+            System.currentTimeMillis() + liveDurationMinutes * 60_000L
+        } else 0L
+
+        val messageRef = firestore.collection("chats").document(chatId).collection("messages").document()
+        val msgMap = mapOf(
+            "senderId" to senderId,
+            "senderName" to senderName,
+            "text" to "",
+            "fileData" to "",
+            "fileName" to "",
+            "fileType" to "location",
+            "fileSize" to 0L,
+            "audioDurationSec" to 0,
+            "replyToId" to "",
+            "replyToSender" to "",
+            "replyToText" to "",
+            "reactions" to emptyMap<String, String>(),
+            "readBy" to listOf(senderId),
+            "starredBy" to emptyList<String>(),
+            "latitude" to latitude,
+            "longitude" to longitude,
+            "locationLabel" to label,
+            "liveLocationUntilMs" to untilMs,
+            "edited" to false,
+            "deleted" to false,
+            "forwarded" to false,
+            "spoiler" to false,
+            "silent" to false,
+            "timestamp" to FieldValue.serverTimestamp()
+        )
+        messageRef.set(msgMap).await()
+
+        val chatDoc = firestore.collection("chats").document(chatId).get().await()
+        val participants = (chatDoc.get("participants") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+        val summary = if (liveDurationMinutes > 0) "📍 Live Location (${liveDurationMinutes}m)" else "📍 Location: $label"
+        val chatUpdates = mutableMapOf<String, Any>(
+            "lastMessage" to summary,
+            "lastSenderId" to senderId,
+            "lastMessageReadBy" to listOf(senderId),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        for (uid in participants) {
+            if (uid != senderId && uid != "chatwave_ai") {
+                chatUpdates["unreadCounts.$uid"] = FieldValue.increment(1)
+            }
+        }
+        firestore.collection("chats").document(chatId).update(chatUpdates).await()
+        return messageRef.id
+    }
+
+    suspend fun updateLiveLocationMessage(
+        chatId: String,
+        messageId: String,
+        latitude: Double,
+        longitude: Double,
+        label: String
+    ) {
+        try {
+            firestore.collection("chats").document(chatId)
+                .collection("messages").document(messageId)
+                .update(
+                    mapOf(
+                        "latitude" to latitude,
+                        "longitude" to longitude,
+                        "locationLabel" to label
+                    )
+                ).await()
+        } catch (_: Exception) {}
+    }
+
+    suspend fun stopLiveLocationMessage(chatId: String, messageId: String) {
+        try {
+            firestore.collection("chats").document(chatId)
+                .collection("messages").document(messageId)
+                .update("liveLocationUntilMs", 0L)
+                .await()
+        } catch (_: Exception) {}
+    }
+
+    // --- Telegram-Style Broadcast Channels ---
+
+    fun observeChannels(): Flow<List<BroadcastChannel>> = callbackFlow {
+        val listener = firestore.collection("channels")
+            .orderBy("updatedAt", Query.Direction.DESCENDING)
+            .limit(60)
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    close(err)
+                    return@addSnapshotListener
+                }
+                val channels = snap?.documents?.mapNotNull { doc ->
+                    doc.toObject(BroadcastChannel::class.java)?.copy(id = doc.id)
+                } ?: emptyList()
+                trySend(channels)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    fun observeChannelPosts(channelId: String): Flow<List<ChannelPost>> = callbackFlow {
+        val listener = firestore.collection("channels").document(channelId)
+            .collection("posts")
+            .orderBy("timestamp", Query.Direction.ASCENDING)
+            .limit(100)
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    close(err)
+                    return@addSnapshotListener
+                }
+                val posts = snap?.documents?.mapNotNull { doc ->
+                    doc.toObject(ChannelPost::class.java)?.copy(id = doc.id)
+                } ?: emptyList()
+                trySend(posts)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun createChannel(
+        owner: UserProfile,
+        name: String,
+        handle: String,
+        description: String,
+        category: String
+    ): String {
+        val cleanHandle = handle.lowercase().removePrefix("@").replace(Regex("[^a-z0-9_]"), "").ifBlank {
+            name.lowercase().replace(Regex("[^a-z0-9]"), "").take(12).ifBlank { "channel_${System.currentTimeMillis() % 10000}" }
+        }
+        val ref = firestore.collection("channels").document()
+        val data = mapOf(
+            "name" to name.trim(),
+            "handle" to cleanHandle,
+            "description" to description.trim(),
+            "category" to category.trim().ifBlank { "Community" },
+            "ownerId" to owner.uid,
+            "adminIds" to listOf(owner.uid),
+            "subscriberIds" to listOf(owner.uid),
+            "verified" to false,
+            "lastPostText" to "Channel created by ${owner.name.ifBlank { owner.username }}",
+            "updatedAt" to FieldValue.serverTimestamp(),
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        ref.set(data).await()
+        return ref.id
+    }
+
+    suspend fun toggleSubscribeChannel(channelId: String, userId: String, currentlySubscribed: Boolean) {
+        val op = if (currentlySubscribed) FieldValue.arrayRemove(userId) else FieldValue.arrayUnion(userId)
+        firestore.collection("channels").document(channelId).update("subscriberIds", op).await()
+    }
+
+    suspend fun publishChannelPost(
+        channelId: String,
+        author: UserProfile,
+        text: String,
+        imageData: String = "",
+        pollQuestion: String = "",
+        pollOptions: List<String> = emptyList()
+    ) {
+        val postRef = firestore.collection("channels").document(channelId).collection("posts").document()
+        val postMap = mapOf(
+            "authorId" to author.uid,
+            "authorName" to author.name.ifBlank { author.username },
+            "text" to text.trim(),
+            "imageData" to imageData,
+            "pollQuestion" to pollQuestion.trim(),
+            "pollOptions" to pollOptions.map { it.trim() }.filter { it.isNotBlank() },
+            "pollVotes" to emptyMap<String, Long>(),
+            "reactions" to emptyMap<String, String>(),
+            "viewedBy" to listOf(author.uid),
+            "pinned" to false,
+            "timestamp" to FieldValue.serverTimestamp()
+        )
+        postRef.set(postMap).await()
+        val preview = when {
+            pollQuestion.isNotBlank() -> "📊 Poll: ${pollQuestion.trim()}"
+            text.isNotBlank() -> text.trim()
+            else -> "📷 Photo Broadcast"
+        }
+        firestore.collection("channels").document(channelId).update(
+            mapOf(
+                "lastPostText" to preview,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+    }
+
+    suspend fun toggleChannelPostReaction(
+        channelId: String,
+        postId: String,
+        userId: String,
+        emoji: String,
+        currentEmoji: String?
+    ) {
+        val ref = firestore.collection("channels").document(channelId).collection("posts").document(postId)
+        if (currentEmoji == emoji) {
+            ref.update("reactions.$userId", FieldValue.delete()).await()
+        } else {
+            ref.update("reactions.$userId", emoji).await()
+        }
+    }
+
+    suspend fun voteChannelPostPoll(channelId: String, postId: String, userId: String, optionIndex: Long) {
+        firestore.collection("channels").document(channelId)
+            .collection("posts").document(postId)
+            .update("pollVotes.$userId", optionIndex)
+            .await()
+    }
+
+    suspend fun markChannelPostViewed(channelId: String, postId: String, userId: String) {
+        try {
+            firestore.collection("channels").document(channelId)
+                .collection("posts").document(postId)
+                .update("viewedBy", FieldValue.arrayUnion(userId))
+                .await()
+        } catch (_: Exception) {}
+    }
+
+    suspend fun generateChannelDraftWithAi(channelName: String, topic: String): String {
+        if (topic.isBlank()) return ""
+        return try {
+            val prompt = "Write an engaging Telegram-style broadcast announcement for a channel named \"$channelName\" about: \"$topic\". Match the language (Bengali or English) of the topic and return ONLY the post text."
+            runAiText(prompt).ifBlank { topic }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            topic
+        }
+    }
+
     suspend fun editMessage(chatId: String, messageId: String, newText: String) {
         firestore.collection("chats").document(chatId)
             .collection("messages").document(messageId)
@@ -1189,7 +1646,7 @@ class ChatRepository(context: Context) {
     suspend fun translateMessageWithAi(text: String): String {
         return try {
             val prompt = "If the following message is in Bengali, translate it cleanly into English. Otherwise translate it cleanly into natural Bengali. Return only the translation:\n\n$text"
-            generativeModel.generateContent(prompt).text?.trim() ?: text
+            runAiText(prompt).ifBlank { text }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1201,7 +1658,7 @@ class ChatRepository(context: Context) {
         if (text.isBlank()) return ""
         return try {
             val prompt = "Translate the following text cleanly and naturally into $targetLanguage. Return ONLY the translated text:\n\n$text"
-            generativeModel.generateContent(prompt).text?.trim() ?: text
+            runAiText(prompt).ifBlank { text }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1213,7 +1670,7 @@ class ChatRepository(context: Context) {
         if (draft.isBlank()) return draft
         return try {
             val prompt = "Rewrite the following chat message in a $tone tone. Keep it natural, concise, and return ONLY the rewritten message:\n\n$draft"
-            generativeModel.generateContent(prompt).text?.trim() ?: draft
+            runAiText(prompt).ifBlank { draft }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -1228,7 +1685,7 @@ class ChatRepository(context: Context) {
         if (snippet.isBlank()) return "No recent text messages to summarize."
         return try {
             val prompt = "Summarize this conversation in 3-5 short, clear bullet points highlighting key decisions or topics. Reply in the dominant language used (Bengali or English):\n\n$snippet"
-            generativeModel.generateContent(prompt).text?.trim() ?: "Could not generate summary."
+            runAiText(prompt).ifBlank { "Could not generate summary." }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1240,7 +1697,8 @@ class ChatRepository(context: Context) {
         if (lastIncomingText.isBlank()) return emptyList()
         return try {
             val prompt = "Generate 3 very short, natural chat quick-reply options (max 5 words each, separated by |) for this message in the same language: \"$lastIncomingText\""
-            val raw = generativeModel.generateContent(prompt).text ?: return emptyList()
+            val raw = runAiText(prompt)
+            if (raw.isBlank()) return emptyList()
             raw.split("|").map { it.trim().removeSurrounding("\"") }.filter { it.isNotBlank() }.take(3)
         } catch (e: CancellationException) {
             throw e
@@ -1253,7 +1711,7 @@ class ChatRepository(context: Context) {
         if (topic.isBlank()) return ""
         return try {
             val prompt = "Write a ready-to-send $channel message about: \"$topic\". Match the language of the topic (Bengali or English). Keep it crisp, engaging, and return ONLY the message text."
-            generativeModel.generateContent(prompt).text?.trim() ?: topic
+            runAiText(prompt).ifBlank { topic }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -1271,7 +1729,7 @@ class ChatRepository(context: Context) {
                 
                 Provide a short, helpful 3-bullet overview in simple Bengali & English explaining what this website/link is for, plus 1 quick safety tip (e.g., HTTPS check or phishing awareness).
             """.trimIndent()
-            generativeModel.generateContent(prompt).text?.trim() ?: "Could not analyze link."
+            runAiText(prompt).ifBlank { "Could not analyze link." }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

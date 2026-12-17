@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.CustomChatFolder
 import com.example.model.ChatThread
 import com.example.model.StatusStory
 import com.example.model.UserProfile
@@ -77,11 +78,20 @@ fun ChatListScreen(
     onToggleReadReceipts: () -> Unit = {},
     onOpenMeetings: () -> Unit = {},
     onOpenAiStudio: () -> Unit = {},
-    onOpenSavedVault: () -> Unit = {}
+    onOpenSavedVault: () -> Unit = {},
+    customFolders: List<CustomChatFolder> = emptyList(),
+    onSaveCustomFolder: (id: String?, name: String, chatIds: List<String>) -> Unit = { _, _, _ -> },
+    onDeleteCustomFolder: (String) -> Unit = {},
+    onOpenChannels: () -> Unit = {}
 ) {
     var searchFilter by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
     var selectedFolder by remember { mutableStateOf(ChatFolder.ALL) }
+    var selectedCustomFolderId by remember { mutableStateOf<String?>(null) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+    var newFolderChatIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
     var showNewChatDialog by remember { mutableStateOf(false) }
     var showGroupDialog by remember { mutableStateOf(false) }
     var actionTargetChat by remember { mutableStateOf<Pair<ChatThread, String>?>(null) }
@@ -101,15 +111,23 @@ fun ChatListScreen(
         chats.count { currentUserId !in it.archivedBy && (it.unreadCounts[currentUserId] ?: 0) > 0 }
     }
 
-    val filteredChats = remember(chats, searchFilter, selectedFolder, currentUserId) {
+    val activeCustomFolder = remember(customFolders, selectedCustomFolderId) {
+        customFolders.firstOrNull { it.id == selectedCustomFolderId }
+    }
+
+    val filteredChats = remember(chats, searchFilter, selectedFolder, activeCustomFolder, currentUserId) {
         chats.filter { chat ->
             val isArchived = currentUserId in chat.archivedBy
-            val folderMatch = when (selectedFolder) {
-                ChatFolder.ALL -> !isArchived
-                ChatFolder.UNREAD -> !isArchived && (chat.unreadCounts[currentUserId] ?: 0) > 0
-                ChatFolder.GROUPS -> !isArchived && chat.group
-                ChatFolder.PINNED -> !isArchived && currentUserId in chat.pinnedBy
-                ChatFolder.ARCHIVED -> isArchived
+            val folderMatch = if (activeCustomFolder != null) {
+                !isArchived && chat.id in activeCustomFolder.chatIds
+            } else {
+                when (selectedFolder) {
+                    ChatFolder.ALL -> !isArchived
+                    ChatFolder.UNREAD -> !isArchived && (chat.unreadCounts[currentUserId] ?: 0) > 0
+                    ChatFolder.GROUPS -> !isArchived && chat.group
+                    ChatFolder.PINNED -> !isArchived && currentUserId in chat.pinnedBy
+                    ChatFolder.ARCHIVED -> isArchived
+                }
             }
             if (!folderMatch) return@filter false
 
@@ -373,20 +391,47 @@ fun ChatListScreen(
                             else -> folder.label
                         }
                         FilterChip(
-                            selected = selectedFolder == folder,
-                            onClick = { selectedFolder = folder },
+                            selected = selectedCustomFolderId == null && selectedFolder == folder,
+                            onClick = {
+                                selectedCustomFolderId = null
+                                selectedFolder = folder
+                            },
                             label = { Text(label) }
+                        )
+                    }
+                    items(customFolders, key = { "folder_${it.id}" }) { cf ->
+                        FilterChip(
+                            selected = selectedCustomFolderId == cf.id,
+                            onClick = { selectedCustomFolderId = cf.id },
+                            leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("${cf.name} (${cf.chatIds.size})") }
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = { showCreateFolderDialog = true },
+                            leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("Folders") }
                         )
                     }
                 }
             }
 
-            // Flagship Command Dock (Meetings, AI Studio, Saved Vault, WhatsApp, Instagram, Web Hub, SMS)
+            // Flagship Command Dock (Channels, Meetings, AI Studio, Saved Vault, WhatsApp, Instagram, Web Hub, SMS)
             item {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    item {
+                        CommandDockTile(
+                            label = "Channels",
+                            icon = Icons.Default.Campaign,
+                            tint = Color(0xFF0EA5E9),
+                            tag = "quick_channels_button",
+                            onClick = onOpenChannels
+                        )
+                    }
                     item {
                         CommandDockTile(
                             label = "Meeting",
@@ -975,6 +1020,86 @@ fun ChatListScreen(
                 TextButton(onClick = { showGroupDialog = false }) {
                     Text("Cancel")
                 }
+            }
+        )
+    }
+
+    if (showCreateFolderDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateFolderDialog = false },
+            title = { Text("Custom Chat Folders") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newFolderName,
+                        onValueChange = { newFolderName = it },
+                        label = { Text("New Folder Name (e.g. Work, VIP)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("Include Chats (${newFolderChatIds.size}):", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    LazyColumn(modifier = Modifier.heightIn(max = 170.dp)) {
+                        items(chats, key = { "cf_pick_${it.id}" }) { c ->
+                            val label = when {
+                                c.aiChat -> "ChatWave AI"
+                                c.savedVault -> "Saved Vault"
+                                c.group -> c.groupName.ifBlank { "Group Chat" }
+                                else -> c.participantNames.entries.firstOrNull { it.key != currentUserId }?.value ?: "Chat"
+                            }
+                            val checked = c.id in newFolderChatIds
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        newFolderChatIds = if (checked) newFolderChatIds - c.id else newFolderChatIds + c.id
+                                    }
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { isChecked ->
+                                        newFolderChatIds = if (isChecked) newFolderChatIds + c.id else newFolderChatIds - c.id
+                                    }
+                                )
+                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    if (customFolders.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text("Your Saved Folders", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        customFolders.forEach { cf ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("${cf.name} (${cf.chatIds.size})", style = MaterialTheme.typography.bodySmall)
+                                IconButton(onClick = {
+                                    if (selectedCustomFolderId == cf.id) selectedCustomFolderId = null
+                                    onDeleteCustomFolder(cf.id)
+                                }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete Folder", tint = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = newFolderName.trim().length >= 2 && newFolderChatIds.isNotEmpty(),
+                    onClick = {
+                        onSaveCustomFolder(null, newFolderName.trim(), newFolderChatIds.toList())
+                        newFolderName = ""
+                        newFolderChatIds = emptySet()
+                        showCreateFolderDialog = false
+                    }
+                ) { Text("Save Folder") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateFolderDialog = false }) { Text("Close") }
             }
         )
     }

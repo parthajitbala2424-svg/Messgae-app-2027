@@ -74,6 +74,13 @@ data class ChatMessage(
     val forwarded: Boolean = false,
     val spoiler: Boolean = false,
     val silent: Boolean = false,
+    val taskTitle: String = "",
+    val taskItems: List<String> = emptyList(),
+    val taskDoneBy: Map<String, List<String>> = emptyMap(),
+    val latitude: Double = 0.0,
+    val longitude: Double = 0.0,
+    val locationLabel: String = "",
+    val liveLocationUntilMs: Long = 0L,
     val timestamp: Timestamp? = null
 )
 
@@ -117,6 +124,7 @@ data class CallSession(
     val calleeVideoSnapshot: String = "",
     val activeReaction: String = "",
     val reactionSenderId: String = "",
+    val raisedHands: List<String> = emptyList(),
     val createdAt: Timestamp? = null
 )
 
@@ -147,6 +155,7 @@ data class MeetingSession(
     val participantVideoOff: Map<String, Boolean> = emptyMap(),
     val participantSnapshots: Map<String, String> = emptyMap(),
     val offerSdp: String = "",
+    val raisedHands: List<String> = emptyList(),
     val createdAt: Timestamp? = null
 )
 
@@ -159,3 +168,49 @@ data class MeetingChatMessage(
     val text: String = "",
     val timestamp: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class SketchStroke(
+    @DocumentId val id: String = "",
+    val senderId: String = "",
+    val colorArgb: Long = 0xFF34D399,
+    val strokeWidth: Float = 6f,
+    val points: List<String> = emptyList(),
+    val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class BroadcastChannel(
+    @DocumentId val id: String = "",
+    val name: String = "",
+    val handle: String = "",
+    val description: String = "",
+    val category: String = "Community",
+    val ownerId: String = "",
+    val adminIds: List<String> = emptyList(),
+    val subscriberIds: List<String> = emptyList(),
+    val verified: Boolean = false,
+    val lastPostText: String = "",
+    val updatedAt: Timestamp? = null,
+    val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ChannelPost(
+    @DocumentId val id: String = "",
+    val authorId: String = "",
+    val authorName: String = "",
+    val text: String = "",
+    val imageData: String = "",
+    val pollQuestion: String = "",
+    val pollOptions: List<String> = emptyList(),
+    val pollVotes: Map<String, Long> = emptyMap(),
+    val reactions: Map<String, String> = emptyMap(),
+    val viewedBy: List<String> = emptyList(),
+    val pinned: Boolean = false,
+    val timestamp: Timestamp? = null
+)
+

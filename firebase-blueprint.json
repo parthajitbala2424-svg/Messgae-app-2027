@@ -20,7 +20,7 @@
     },
     "ChatThread": {
       "title": "ChatThread",
-      "description": "Direct, group, or AI chat thread",
+      "description": "Direct, group, Saved Vault, or AI chat thread",
       "type": "object",
       "properties": {
         "participants": { "type": "array" },
@@ -30,6 +30,7 @@
         "groupName": { "type": "string" },
         "adminId": { "type": "string" },
         "aiChat": { "type": "boolean" },
+        "savedVault": { "type": "boolean" },
         "lastMessage": { "type": "string" },
         "lastSenderId": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" },
@@ -46,7 +47,7 @@
     },
     "ChatMessage": {
       "title": "ChatMessage",
-      "description": "Message inside a chat thread",
+      "description": "Message inside a chat thread including polls, checklists, and live locations",
       "type": "object",
       "properties": {
         "senderId": { "type": "string" },
@@ -66,9 +67,54 @@
         "pollQuestion": { "type": "string" },
         "pollOptions": { "type": "array" },
         "pollVotes": { "type": "object" },
+        "taskTitle": { "type": "string" },
+        "taskItems": { "type": "array" },
+        "taskDoneBy": { "type": "object" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "locationLabel": { "type": "string" },
+        "liveLocationUntilMs": { "type": "integer" },
         "edited": { "type": "boolean" },
         "deleted": { "type": "boolean" },
         "forwarded": { "type": "boolean" },
+        "spoiler": { "type": "boolean" },
+        "silent": { "type": "boolean" },
+        "timestamp": { "type": "string", "format": "date-time" }
+      }
+    },
+    "BroadcastChannel": {
+      "title": "BroadcastChannel",
+      "description": "Telegram-style broadcast channel",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "handle": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "adminIds": { "type": "array" },
+        "subscriberIds": { "type": "array" },
+        "verified": { "type": "boolean" },
+        "lastPostText": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "ChannelPost": {
+      "title": "ChannelPost",
+      "description": "Broadcast message or poll inside a channel",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "text": { "type": "string" },
+        "imageData": { "type": "string" },
+        "pollQuestion": { "type": "string" },
+        "pollOptions": { "type": "array" },
+        "pollVotes": { "type": "object" },
+        "reactions": { "type": "object" },
+        "viewedBy": { "type": "array" },
+        "pinned": { "type": "boolean" },
         "timestamp": { "type": "string", "format": "date-time" }
       }
     },
@@ -108,6 +154,7 @@
         "durationSec": { "type": "integer" },
         "offerSdp": { "type": "string" },
         "answerSdp": { "type": "string" },
+        "raisedHands": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" }
       }
     },
@@ -120,6 +167,33 @@
         "sdpMid": { "type": "string" },
         "sdpMLineIndex": { "type": "integer" },
         "sdp": { "type": "string" }
+      }
+    },
+    "SketchStroke": {
+      "title": "SketchStroke",
+      "description": "Synchronized drawing stroke during active call or meeting",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string" },
+        "colorArgb": { "type": "integer" },
+        "strokeWidth": { "type": "number" },
+        "points": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "MeetingSession": {
+      "title": "MeetingSession",
+      "description": "Conference meeting room for multi-user fail-safe video/voice",
+      "type": "object",
+      "properties": {
+        "meetingCode": { "type": "string" },
+        "title": { "type": "string" },
+        "hostId": { "type": "string" },
+        "hostName": { "type": "string" },
+        "status": { "type": "string" },
+        "participants": { "type": "array" },
+        "raisedHands": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
       }
     }
   },
@@ -136,6 +210,14 @@
       "schema": { "$ref": "#/entities/ChatMessage" },
       "description": "Messages in a chat"
     },
+    "/channels/{channelId}": {
+      "schema": { "$ref": "#/entities/BroadcastChannel" },
+      "description": "Public/private broadcast channels"
+    },
+    "/channels/{channelId}/posts/{postId}": {
+      "schema": { "$ref": "#/entities/ChannelPost" },
+      "description": "Broadcast posts and polls inside a channel"
+    },
     "/statuses/{statusId}": {
       "schema": { "$ref": "#/entities/StatusStory" },
       "description": "User status updates"
@@ -148,25 +230,17 @@
       "schema": { "$ref": "#/entities/IceCandidateData" },
       "description": "WebRTC ICE candidates for call setup"
     },
+    "/calls/{callId}/strokes/{strokeId}": {
+      "schema": { "$ref": "#/entities/SketchStroke" },
+      "description": "Real-time shared sketchboard strokes in a call"
+    },
     "/meetings/{meetingId}": {
       "schema": { "$ref": "#/entities/MeetingSession" },
       "description": "Virtual meeting and video conference rooms"
+    },
+    "/meetings/{meetingId}/strokes/{strokeId}": {
+      "schema": { "$ref": "#/entities/SketchStroke" },
+      "description": "Real-time shared sketchboard strokes in a meeting"
     }
-  },
-  "entities": {
-    "MeetingSession": {
-      "title": "MeetingSession",
-      "description": "Conference meeting room for multi-user fail-safe video/voice",
-      "type": "object",
-      "properties": {
-        "meetingCode": { "type": "string" },
-        "title": { "type": "string" },
-        "hostId": { "type": "string" },
-        "hostName": { "type": "string" },
-        "status": { "type": "string" },
-        "participants": { "type": "array" },
-        "participantDetails": { "type": "object" },
-        "createdAt": { "type": "string", "format": "date-time" }
-      }
-    }
+  }
 }
