@@ -147,6 +147,26 @@
     "/calls/{callId}/iceCandidates/{candidateId}": {
       "schema": { "$ref": "#/entities/IceCandidateData" },
       "description": "WebRTC ICE candidates for call setup"
+    },
+    "/meetings/{meetingId}": {
+      "schema": { "$ref": "#/entities/MeetingSession" },
+      "description": "Virtual meeting and video conference rooms"
     }
-  }
+  },
+  "entities": {
+    "MeetingSession": {
+      "title": "MeetingSession",
+      "description": "Conference meeting room for multi-user fail-safe video/voice",
+      "type": "object",
+      "properties": {
+        "meetingCode": { "type": "string" },
+        "title": { "type": "string" },
+        "hostId": { "type": "string" },
+        "hostName": { "type": "string" },
+        "status": { "type": "string" },
+        "participants": { "type": "array" },
+        "participantDetails": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      }
+    }
 }

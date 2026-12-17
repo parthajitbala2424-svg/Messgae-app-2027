@@ -3,13 +3,18 @@ package com.example.ui.call
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.media.AudioManager
+import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,11 +28,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -55,6 +63,8 @@ fun CallOverlayDialog(
     onDecline: suspend () -> Unit,
     onEndCall: suspend (durationSec: Long) -> Unit,
     onToggleMediaState: suspend (isCaller: Boolean, micMuted: Boolean, videoOn: Boolean) -> Unit,
+    onUpdateSnapshot: (suspend (String) -> Unit)? = null,
+    onSendReaction: (suspend (String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -65,6 +75,8 @@ fun CallOverlayDialog(
     val peerName = if (isCaller) callSession.calleeName else callSession.callerName
     val peerPhoto = if (isCaller) callSession.calleePhoto else callSession.callerPhoto
     val isVideoCall = callSession.callType == "video"
+    val peerSnapshot = if (isCaller) callSession.calleeVideoSnapshot else callSession.callerVideoSnapshot
+    val peerCandidates = if (isCaller) callSession.calleeCandidates else callSession.callerCandidates
 
     var micMuted by remember(callSession.id) { mutableStateOf(false) }
     var videoEnabled by remember(callSession.id) { mutableStateOf(isVideoCall) }
@@ -111,6 +123,11 @@ fun CallOverlayDialog(
             },
             onIceCandidateGenerated = { candidate ->
                 scope.launch { onSendIceCandidate(candidate) }
+            },
+            onLocalSnapshotReady = { base64 ->
+                if (onUpdateSnapshot != null) {
+                    scope.launch { onUpdateSnapshot(base64) }
+                }
             }
         )
     }
@@ -147,10 +164,17 @@ fun CallOverlayDialog(
         }
     }
 
-    // Apply incoming ICE candidates
+    // Apply incoming ICE candidates from subcollection
     LaunchedEffect(remoteIceCandidates) {
         if (remoteIceCandidates.isNotEmpty()) {
             webrtcManager.addRemoteIceCandidates(remoteIceCandidates)
+        }
+    }
+
+    // Apply incoming ICE candidates from CallSession document array (fail-safe sync)
+    LaunchedEffect(peerCandidates) {
+        peerCandidates.forEach { raw ->
+            webrtcManager.addCandidateFromRaw(raw, if (isCaller) callSession.calleeId else callSession.callerId)
         }
     }
 
@@ -227,9 +251,20 @@ fun CallOverlayDialog(
     }
 
     val peerVideoOn = if (isCaller) callSession.calleeVideoOn else callSession.callerVideoOn
-    val showRemoteVideo = isVideoCall && hasRemoteVideo && peerVideoOn && callSession.status == "active"
-    val showLocalVideo = isVideoCall && videoEnabled && hasCameraPerm &&
-        (callSession.status == "active" || isCaller)
+    val showLocalVideo = isVideoCall && videoEnabled && hasCameraPerm && (callSession.status == "active" || isCaller)
+    val hasValidPeerSnapshot = peerSnapshot.isNotBlank() && peerVideoOn
+
+    // Decode peer live video snapshot for fail-safe fallback
+    val peerSnapshotBitmap = remember(peerSnapshot) {
+        if (peerSnapshot.isNotBlank()) {
+            try {
+                val bytes = Base64.decode(peerSnapshot, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            } catch (_: Exception) {
+                null
+            }
+        } else null
+    }
 
     Dialog(
         onDismissRequest = {},
@@ -252,35 +287,35 @@ fun CallOverlayDialog(
                     )
                 )
         ) {
-            // Remote Fullscreen Video Renderer (always mounted for video calls so sink binds cleanly)
+            // Fullscreen Remote Video Track (always mounted for video calls so native surface stays active)
             if (isVideoCall) {
                 AndroidView(
                     factory = { ctx ->
                         SurfaceViewRenderer(ctx).also { webrtcManager.attachRemoteRenderer(it) }
                     },
-                    modifier = if (showRemoteVideo) Modifier.fillMaxSize() else Modifier.size(1.dp)
+                    modifier = Modifier.fillMaxSize()
                 )
-            }
 
-            // Local Video Renderer (fullscreen while ringing/peer video off; compact PiP once peer video arrives)
-            if (showLocalVideo) {
-                if (!showRemoteVideo) {
-                    AndroidView(
-                        factory = { ctx ->
-                            SurfaceViewRenderer(ctx).also { webrtcManager.attachLocalRenderer(it) }
-                        },
-                        modifier = Modifier.fillMaxSize()
+                // Fail-Safe Video Layer: If WebRTC track hasn't rendered yet but peer sent live frame snapshots, display peer camera
+                if (!hasRemoteVideo && peerSnapshotBitmap != null && callSession.status == "active") {
+                    Image(
+                        bitmap = peerSnapshotBitmap.asImageBitmap(),
+                        contentDescription = "Peer live camera feed",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
                     )
                 }
+
+                // Semi-transparent gradient scrim over video for legibility of controls
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
                                 listOf(
-                                    Color.Black.copy(alpha = 0.52f),
+                                    Color.Black.copy(alpha = 0.55f),
                                     Color.Transparent,
-                                    Color.Black.copy(alpha = 0.68f)
+                                    Color.Black.copy(alpha = 0.72f)
                                 )
                             )
                         )
@@ -292,19 +327,21 @@ fun CallOverlayDialog(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Top Call Header + Optional Local PiP Card
+                // Top Header Row + Local Camera PiP Tile
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.Top
                 ) {
+                    // Call Status Pill
                     Surface(
                         shape = RoundedCornerShape(20.dp),
-                        color = Color.Black.copy(alpha = 0.42f)
+                        color = Color.Black.copy(alpha = 0.50f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f))
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -318,8 +355,9 @@ fun CallOverlayDialog(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = when (connectionStage) {
-                                    WebRtcConnectionStage.CONNECTED -> if (isVideoCall) "HD Video • Live" else "HD Voice • Live"
+                                text = when {
+                                    connectionStage == WebRtcConnectionStage.CONNECTED -> "HD WebRTC • Live"
+                                    hasValidPeerSnapshot -> "Fail-Safe Video • Live"
                                     else -> connectionStage.label
                                 },
                                 style = MaterialTheme.typography.labelMedium,
@@ -328,6 +366,7 @@ fun CallOverlayDialog(
                         }
                     }
 
+                    // Camera Controls & Local PiP Window
                     Column(
                         horizontalAlignment = Alignment.End,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -335,20 +374,22 @@ fun CallOverlayDialog(
                         if (isVideoCall && hasCameraPerm && callSession.status != "ended") {
                             IconButton(
                                 onClick = { webrtcManager.switchCamera() },
-                                colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.45f))
+                                colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.50f)),
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(Icons.Default.Cameraswitch, contentDescription = "Switch Camera", tint = Color.White)
                             }
                         }
 
-                        if (showRemoteVideo && showLocalVideo) {
+                        // Local User Video PiP (stays mounted and never recycled improperly)
+                        if (showLocalVideo) {
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.45f)),
-                                shadowElevation = 8.dp,
+                                border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.55f)),
+                                shadowElevation = 10.dp,
                                 modifier = Modifier
-                                    .width(104.dp)
-                                    .height(144.dp)
+                                    .width(108.dp)
+                                    .height(148.dp)
                                     .clip(RoundedCornerShape(16.dp))
                             ) {
                                 AndroidView(
@@ -362,12 +403,12 @@ fun CallOverlayDialog(
                     }
                 }
 
-                // Center Caller Profile Stage
+                // Center Stage: Caller Profile & Audio Details
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    if (!showRemoteVideo && (!showLocalVideo || callSession.status == "ringing")) {
+                    if (!hasRemoteVideo && !hasValidPeerSnapshot) {
                         Box(contentAlignment = Alignment.Center) {
                             if (callSession.status == "ringing" || callSession.status == "active") {
                                 Box(
@@ -390,55 +431,20 @@ fun CallOverlayDialog(
                                 size = 112.dp
                             )
                         }
-                    } else if (callSession.status == "active" && !showRemoteVideo) {
-                        val peerMuted = if (isCaller) callSession.calleeMicMuted else callSession.callerMicMuted
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = Color.Black.copy(alpha = 0.45f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                UserAvatar(
-                                    name = peerName.ifBlank { "ChatWave User" },
-                                    photoUrl = peerPhoto,
-                                    size = 44.dp,
-                                    isOnline = true
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column {
-                                    Text(
-                                        text = peerName.ifBlank { "ChatWave User" },
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        style = MaterialTheme.typography.titleMedium
-                                    )
-                                    Text(
-                                        text = if (peerMuted) "Peer muted mic" else connectionStage.label,
-                                        color = Color(0xFF34D399),
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                }
-                            }
-                        }
                     }
 
-                    if (!showRemoteVideo) {
-                        Text(
-                            text = peerName.ifBlank { "ChatWave User" },
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = peerName.ifBlank { "ChatWave User" },
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
 
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = Color.Black.copy(alpha = 0.42f)
+                        color = Color.Black.copy(alpha = 0.45f)
                     ) {
                         Text(
                             text = statusText,
@@ -447,6 +453,25 @@ fun CallOverlayDialog(
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                         )
+                    }
+
+                    // Floating Reaction Animation
+                    AnimatedVisibility(
+                        visible = callSession.activeReaction.isNotBlank(),
+                        enter = scaleIn(tween(250)) + fadeIn(),
+                        exit = scaleOut(tween(400)) + fadeOut()
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.70f),
+                            border = BorderStroke(2.dp, Color(0xFF34D399))
+                        ) {
+                            Text(
+                                text = callSession.activeReaction,
+                                fontSize = 38.sp,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
                     }
 
                     if (!hasAudioPerm || (isVideoCall && !hasCameraPerm)) {
@@ -465,103 +490,140 @@ fun CallOverlayDialog(
                     }
                 }
 
-                // Bottom Call Controls Dock
-                if (!isCaller && callSession.status == "ringing") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            FloatingActionButton(
-                                onClick = { scope.launch { onDecline() } },
-                                containerColor = Color(0xFFEF4444),
-                                contentColor = Color.White,
-                                shape = CircleShape,
-                                modifier = Modifier.size(68.dp).testTag("decline_call_button")
+                // In-Call Quick Reaction Bar & Bottom Call Controls Dock
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // Quick In-Call Reactions Bar (only when active)
+                    if (callSession.status == "active" && onSendReaction != null) {
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = Color.Black.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.CallEnd, contentDescription = "Decline Call", modifier = Modifier.size(30.dp))
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text("Decline", color = Color.White, style = MaterialTheme.typography.labelMedium)
-                        }
-
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            FloatingActionButton(
-                                onClick = {
-                                    if (!hasAudioPerm) {
-                                        val req = mutableListOf(Manifest.permission.RECORD_AUDIO)
-                                        if (isVideoCall) req.add(Manifest.permission.CAMERA)
-                                        permLauncher.launch(req.toTypedArray())
+                                listOf("❤️", "👍", "😂", "😮", "🔥", "👏").forEach { emoji ->
+                                    Box(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                scope.launch { onSendReaction(emoji) }
+                                            }
+                                            .padding(6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(text = emoji, fontSize = 22.sp)
                                     }
-                                    scope.launch { onAccept() }
-                                },
-                                containerColor = Color(0xFF10B981),
-                                contentColor = Color.White,
-                                shape = CircleShape,
-                                modifier = Modifier.size(68.dp).testTag("accept_call_button")
-                            ) {
-                                Icon(
-                                    imageVector = if (isVideoCall) Icons.Default.Videocam else Icons.Default.Call,
-                                    contentDescription = "Accept Call",
-                                    modifier = Modifier.size(30.dp)
-                                )
+                                }
                             }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text("Accept", color = Color.White, style = MaterialTheme.typography.labelMedium)
                         }
                     }
-                } else {
-                    Surface(
-                        shape = RoundedCornerShape(30.dp),
-                        color = Color.Black.copy(alpha = 0.56f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+
+                    // Main Calling Action Buttons
+                    if (!isCaller && callSession.status == "ringing") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 14.dp),
+                                .padding(bottom = 12.dp),
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            CallControlPill(
-                                icon = if (speakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeDown,
-                                label = "Speaker",
-                                active = speakerOn,
-                                onClick = { speakerOn = !speakerOn }
-                            )
-                            CallControlPill(
-                                icon = if (micMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                                label = if (micMuted) "Unmute" else "Mute",
-                                active = micMuted,
-                                onClick = {
-                                    micMuted = !micMuted
-                                    webrtcManager.setMicMuted(micMuted)
-                                    scope.launch { onToggleMediaState(isCaller, micMuted, videoEnabled) }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                FloatingActionButton(
+                                    onClick = { scope.launch { onDecline() } },
+                                    containerColor = Color(0xFFEF4444),
+                                    contentColor = Color.White,
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(68.dp).testTag("decline_call_button")
+                                ) {
+                                    Icon(Icons.Default.CallEnd, contentDescription = "Decline Call", modifier = Modifier.size(30.dp))
                                 }
-                            )
-                            if (isVideoCall) {
-                                CallControlPill(
-                                    icon = if (videoEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
-                                    label = "Video",
-                                    active = !videoEnabled,
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text("Decline", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                            }
+
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                FloatingActionButton(
                                     onClick = {
-                                        videoEnabled = !videoEnabled
-                                        webrtcManager.setVideoEnabled(videoEnabled)
+                                        if (!hasAudioPerm) {
+                                            val req = mutableListOf(Manifest.permission.RECORD_AUDIO)
+                                            if (isVideoCall) req.add(Manifest.permission.CAMERA)
+                                            permLauncher.launch(req.toTypedArray())
+                                        }
+                                        scope.launch { onAccept() }
+                                    },
+                                    containerColor = Color(0xFF10B981),
+                                    contentColor = Color.White,
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(68.dp).testTag("accept_call_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isVideoCall) Icons.Default.Videocam else Icons.Default.Call,
+                                        contentDescription = "Accept Call",
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text("Accept", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(32.dp),
+                            color = Color.Black.copy(alpha = 0.58f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CallControlPill(
+                                    icon = if (speakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeDown,
+                                    label = "Speaker",
+                                    active = speakerOn,
+                                    onClick = { speakerOn = !speakerOn }
+                                )
+                                CallControlPill(
+                                    icon = if (micMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                                    label = if (micMuted) "Unmute" else "Mute",
+                                    active = micMuted,
+                                    onClick = {
+                                        micMuted = !micMuted
+                                        webrtcManager.setMicMuted(micMuted)
                                         scope.launch { onToggleMediaState(isCaller, micMuted, videoEnabled) }
                                     }
                                 )
-                            }
-                            FloatingActionButton(
-                                onClick = { scope.launch { onEndCall(elapsedSec) } },
-                                containerColor = Color(0xFFEF4444),
-                                contentColor = Color.White,
-                                shape = CircleShape,
-                                modifier = Modifier.size(58.dp).testTag("end_call_button")
-                            ) {
-                                Icon(Icons.Default.CallEnd, contentDescription = "End Call", modifier = Modifier.size(28.dp))
+                                if (isVideoCall) {
+                                    CallControlPill(
+                                        icon = if (videoEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
+                                        label = "Video",
+                                        active = !videoEnabled,
+                                        onClick = {
+                                            videoEnabled = !videoEnabled
+                                            webrtcManager.setVideoEnabled(videoEnabled)
+                                            scope.launch { onToggleMediaState(isCaller, micMuted, videoEnabled) }
+                                        }
+                                    )
+                                }
+                                FloatingActionButton(
+                                    onClick = { scope.launch { onEndCall(elapsedSec) } },
+                                    containerColor = Color(0xFFEF4444),
+                                    contentColor = Color.White,
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(58.dp).testTag("end_call_button")
+                                ) {
+                                    Icon(Icons.Default.CallEnd, contentDescription = "End Call", modifier = Modifier.size(28.dp))
+                                }
                             }
                         }
                     }

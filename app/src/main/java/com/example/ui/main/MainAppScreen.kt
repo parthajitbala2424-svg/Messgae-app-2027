@@ -28,6 +28,8 @@ import com.example.model.CallSession
 import com.example.model.ChatMessage
 import com.example.model.ChatThread
 import com.example.model.IceCandidateData
+import com.example.model.MeetingChatMessage
+import com.example.model.MeetingSession
 import com.example.model.StatusStory
 import com.example.model.UserProfile
 import com.example.service.ChatBackgroundService
@@ -43,6 +45,8 @@ import com.example.ui.components.InAppWebBrowserDialog
 import com.example.ui.components.NotificationSoundStudioSheet
 import com.example.ui.components.WebLinkToolsSheet
 import com.example.ui.contacts.ContactsScreen
+import com.example.ui.meeting.MeetingRoomDialog
+import com.example.ui.meeting.NewMeetingSheet
 import com.example.ui.profile.ProfileScreen
 import com.example.ui.status.StatusScreen
 import com.example.ui.theme.AppAppearanceConfig
@@ -101,6 +105,11 @@ fun MainAppScreen(
     var activeCallSession by remember { mutableStateOf<CallSession?>(null) }
     var activeIceCandidates by remember { mutableStateOf<List<IceCandidateData>>(emptyList()) }
     var floatingBanner by remember { mutableStateOf<InAppNotificationBannerData?>(null) }
+
+    var showNewMeetingSheet by remember { mutableStateOf(false) }
+    var activeMeetingId by remember { mutableStateOf<String?>(null) }
+    var activeMeetingSession by remember { mutableStateOf<MeetingSession?>(null) }
+    var inMeetingMessages by remember { mutableStateOf<List<MeetingChatMessage>>(emptyList()) }
 
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -330,6 +339,30 @@ fun MainAppScreen(
         }
     }
 
+    // Observe active Meeting session and in-meeting messages
+    LaunchedEffect(activeMeetingId) {
+        val mid = activeMeetingId
+        if (!mid.isNullOrBlank()) {
+            launch {
+                chatRepository.observeMeeting(mid).collectLatest { m ->
+                    activeMeetingSession = m
+                    if (m == null || m.status == "ended") {
+                        activeMeetingId = null
+                        activeMeetingSession = null
+                    }
+                }
+            }
+            launch {
+                chatRepository.observeMeetingMessages(mid).collectLatest { msgs ->
+                    inMeetingMessages = msgs
+                }
+            }
+        } else {
+            activeMeetingSession = null
+            inMeetingMessages = emptyList()
+        }
+    }
+
     val activeRoom = currentScreen as? Screen.Room
     LaunchedEffect(activeRoom?.chatId) {
         if (activeRoom != null) {
@@ -380,6 +413,34 @@ fun MainAppScreen(
         showReadReceipts = readReceiptsEnabled,
         showOnlineStatus = onlineVisibilityEnabled
     )
+
+    val handleCreateMeeting: (String) -> Unit = { title ->
+        scope.launch {
+            try {
+                val mid = chatRepository.createMeeting(fallbackProfile, title)
+                activeMeetingId = mid
+                snackbarHostState.showSnackbar("Meeting created! Tap share to invite others.")
+            } catch (e: Exception) {
+                snackbarHostState.showSnackbar("Could not create meeting: ${e.localizedMessage}")
+            }
+        }
+    }
+
+    val handleJoinMeeting: (String) -> Unit = { code ->
+        scope.launch {
+            try {
+                val m = chatRepository.joinMeeting(code, fallbackProfile)
+                if (m != null) {
+                    activeMeetingId = m.id
+                    activeMeetingSession = m
+                } else {
+                    snackbarHostState.showSnackbar("Meeting not found or already ended.")
+                }
+            } catch (e: Exception) {
+                snackbarHostState.showSnackbar("Failed to join meeting: ${e.localizedMessage}")
+            }
+        }
+    }
 
     val toggleReadReceiptsQuick: (Boolean) -> Unit = { enabled ->
         val updated = fallbackProfile.copy(showReadReceipts = enabled)
@@ -556,7 +617,8 @@ fun MainAppScreen(
                                     availableUpdate = availableUpdate,
                                     onOpenUpdateSheet = { showUpdateSheet = true },
                                     onDownloadUpdate = { url -> AppUpdateChecker.openUpdateInBrowser(context, url) },
-                                    onToggleReadReceipts = { toggleReadReceiptsQuick(!readReceiptsEnabled) }
+                                    onToggleReadReceipts = { toggleReadReceiptsQuick(!readReceiptsEnabled) },
+                                    onOpenMeetings = { showNewMeetingSheet = true }
                                 )
                                 1 -> StatusScreen(
                                     currentUser = fallbackProfile,
@@ -578,7 +640,8 @@ fun MainAppScreen(
                                     onStartCall = { peer, callType -> initiateCall(peer, callType, null) },
                                     onOpenSocialBridge = { ch, ph, ig ->
                                         omniBridgeState = OmniBridgeState(channel = ch, phone = ph, instagram = ig)
-                                    }
+                                    },
+                                    onOpenMeetings = { showNewMeetingSheet = true }
                                 )
                                 else -> ProfileScreen(
                                     user = user,
@@ -737,7 +800,9 @@ fun MainAppScreen(
             remoteIceCandidates = activeIceCandidates,
             onSendOffer = { sdp -> chatRepository.saveCallOffer(call.id, sdp) },
             onSendAnswer = { sdp -> chatRepository.saveCallAnswer(call.id, sdp) },
-            onSendIceCandidate = { cand -> chatRepository.addIceCandidate(call.id, cand) },
+            onSendIceCandidate = { cand -> chatRepository.addIceCandidate(call.id, call.callerId == currentUserId, cand) },
+            onUpdateSnapshot = { snapshot -> chatRepository.updateCallSnapshot(call.id, call.callerId == currentUserId, snapshot) },
+            onSendReaction = { emoji -> chatRepository.sendInCallReaction(call.id, currentUserId, emoji) },
             onAccept = {
                 SoundEffectsEngine.stopRingtone()
                 ChatNotificationHelper.cancelCallNotification(context, call.id)
@@ -888,6 +953,47 @@ fun MainAppScreen(
                 chatRepository.analyzeWebLinkWithAi(url, title, desc)
             },
             onDismiss = { activeBrowserUrl = null }
+        )
+    }
+
+    if (showNewMeetingSheet) {
+        NewMeetingSheet(
+            onDismiss = { showNewMeetingSheet = false },
+            onCreateInstantMeeting = handleCreateMeeting,
+            onJoinMeetingCode = handleJoinMeeting
+        )
+    }
+
+    activeMeetingSession?.let { meeting ->
+        MeetingRoomDialog(
+            meeting = meeting,
+            currentUserId = currentUserId,
+            currentUserName = currentUserName,
+            currentUserPhoto = fallbackProfile.photoUrl,
+            inMeetingMessages = inMeetingMessages,
+            onToggleMedia = { micMuted, videoOff ->
+                chatRepository.updateMeetingMedia(meeting.id, currentUserId, micMuted, videoOff)
+            },
+            onUpdateSnapshot = { snapshotBase64 ->
+                chatRepository.updateMeetingSnapshot(meeting.id, currentUserId, snapshotBase64)
+            },
+            onSendMessage = { text ->
+                chatRepository.sendMeetingMessage(meeting.id, currentUserId, currentUserName, text)
+            },
+            onLeaveMeeting = {
+                chatRepository.leaveMeeting(meeting.id, currentUserId, meeting.hostId == currentUserId)
+                activeMeetingId = null
+                activeMeetingSession = null
+            },
+            onEndMeeting = {
+                chatRepository.endMeeting(meeting.id)
+                activeMeetingId = null
+                activeMeetingSession = null
+            },
+            onDismiss = {
+                activeMeetingId = null
+                activeMeetingSession = null
+            }
         )
     }
 }

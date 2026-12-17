@@ -16,6 +16,8 @@ import com.example.model.CallSession
 import com.example.model.ChatMessage
 import com.example.model.ChatThread
 import com.example.model.IceCandidateData
+import com.example.model.MeetingChatMessage
+import com.example.model.MeetingSession
 import com.example.model.StatusStory
 import com.example.model.UserProfile
 import com.google.firebase.Firebase
@@ -536,8 +538,16 @@ class ChatRepository(context: Context) {
         }
     }
 
-    suspend fun addIceCandidate(callId: String, candidate: IceCandidateData) {
+    suspend fun addIceCandidate(callId: String, isCaller: Boolean, candidate: IceCandidateData) {
         if (callId.isBlank() || candidate.sdp.isBlank()) return
+        val rawCandidate = "${candidate.sdpMid}###${candidate.sdpMLineIndex}###${candidate.sdp}"
+        val field = if (isCaller) "callerCandidates" else "calleeCandidates"
+        try {
+            firestore.collection("calls").document(callId).update(
+                field, FieldValue.arrayUnion(rawCandidate)
+            ).await()
+        } catch (_: Exception) {}
+
         try {
             firestore.collection("calls").document(callId)
                 .collection("iceCandidates")
@@ -555,6 +565,10 @@ class ChatRepository(context: Context) {
         } catch (e: Exception) {
             Log.w("ChatRepo", "addIceCandidate failed: ${e.message}")
         }
+    }
+
+    suspend fun addIceCandidate(callId: String, candidate: IceCandidateData) {
+        addIceCandidate(callId, true, candidate)
     }
 
     fun observeIceCandidates(callId: String): Flow<List<IceCandidateData>> = callbackFlow {
@@ -576,6 +590,28 @@ class ChatRepository(context: Context) {
                 trySend(list)
             }
         awaitClose { listener.remove() }
+    }
+
+    suspend fun updateCallSnapshot(callId: String, isCaller: Boolean, snapshotBase64: String) {
+        if (callId.isBlank() || snapshotBase64.isBlank()) return
+        try {
+            val field = if (isCaller) "callerVideoSnapshot" else "calleeVideoSnapshot"
+            firestore.collection("calls").document(callId)
+                .update(field, snapshotBase64)
+                .await()
+        } catch (_: Exception) {}
+    }
+
+    suspend fun sendInCallReaction(callId: String, senderId: String, emoji: String) {
+        if (callId.isBlank() || emoji.isBlank()) return
+        try {
+            firestore.collection("calls").document(callId).update(
+                mapOf(
+                    "activeReaction" to emoji,
+                    "reactionSenderId" to senderId
+                )
+            ).await()
+        } catch (_: Exception) {}
     }
 
     suspend fun updateCallStatus(callId: String, status: String, durationSec: Long = 0L) {
@@ -606,6 +642,162 @@ class ChatRepository(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {}
+    }
+
+    // ==========================================
+    // MEETINGS & CONFERENCE ROOM OPERATIONS
+    // ==========================================
+
+    suspend fun createMeeting(hostUser: UserProfile, title: String): String {
+        val meetingId = firestore.collection("meetings").document().id
+        val randCode = "meet-" + (100..999).random() + "-" + (100..999).random()
+        val meeting = MeetingSession(
+            id = meetingId,
+            meetingCode = randCode,
+            title = title.ifBlank { "ChatWave Meeting" },
+            hostId = hostUser.uid,
+            hostName = hostUser.name,
+            hostPhoto = hostUser.photoUrl,
+            status = "active",
+            participants = listOf(hostUser.uid),
+            participantNames = mapOf(hostUser.uid to hostUser.name),
+            participantPhotos = mapOf(hostUser.uid to hostUser.photoUrl),
+            participantMuted = mapOf(hostUser.uid to false),
+            participantVideoOff = mapOf(hostUser.uid to false),
+            createdAt = Timestamp.now()
+        )
+        firestore.collection("meetings").document(meetingId).set(meeting).await()
+        return meetingId
+    }
+
+    suspend fun joinMeeting(codeOrId: String, user: UserProfile): MeetingSession? {
+        val clean = codeOrId.trim()
+        val query = if (clean.startsWith("meet-")) {
+            firestore.collection("meetings")
+                .whereEqualTo("meetingCode", clean)
+                .whereEqualTo("status", "active")
+                .limit(1)
+                .get().await()
+        } else {
+            firestore.collection("meetings")
+                .whereEqualTo("id", clean)
+                .whereEqualTo("status", "active")
+                .limit(1)
+                .get().await()
+        }
+
+        val doc = query.documents.firstOrNull() ?: return null
+        val meeting = doc.toObject(MeetingSession::class.java)?.copy(id = doc.id) ?: return null
+
+        firestore.collection("meetings").document(doc.id).update(
+            mapOf(
+                "participants" to FieldValue.arrayUnion(user.uid),
+                "participantNames.${user.uid}" to user.name,
+                "participantPhotos.${user.uid}" to user.photoUrl,
+                "participantMuted.${user.uid}" to false,
+                "participantVideoOff.${user.uid}" to false
+            )
+        ).await()
+
+        return meeting
+    }
+
+    suspend fun leaveMeeting(meetingId: String, userId: String, isHost: Boolean) {
+        if (meetingId.isBlank()) return
+        try {
+            val doc = firestore.collection("meetings").document(meetingId).get().await()
+            val meeting = doc.toObject(MeetingSession::class.java)
+            if (meeting != null && isHost && meeting.participants.size <= 1) {
+                firestore.collection("meetings").document(meetingId)
+                    .update("status", "ended").await()
+            } else {
+                firestore.collection("meetings").document(meetingId).update(
+                    mapOf(
+                        "participants" to FieldValue.arrayRemove(userId),
+                        "participantSnapshots.$userId" to FieldValue.delete()
+                    )
+                ).await()
+            }
+        } catch (_: Exception) {}
+    }
+
+    suspend fun endMeeting(meetingId: String) {
+        if (meetingId.isBlank()) return
+        try {
+            firestore.collection("meetings").document(meetingId)
+                .update("status", "ended").await()
+        } catch (_: Exception) {}
+    }
+
+    suspend fun updateMeetingMedia(meetingId: String, userId: String, micMuted: Boolean, videoOff: Boolean) {
+        if (meetingId.isBlank() || userId.isBlank()) return
+        try {
+            firestore.collection("meetings").document(meetingId).update(
+                mapOf(
+                    "participantMuted.$userId" to micMuted,
+                    "participantVideoOff.$userId" to videoOff
+                )
+            ).await()
+        } catch (_: Exception) {}
+    }
+
+    suspend fun updateMeetingSnapshot(meetingId: String, userId: String, snapshotBase64: String) {
+        if (meetingId.isBlank() || userId.isBlank() || snapshotBase64.isBlank()) return
+        try {
+            firestore.collection("meetings").document(meetingId).update(
+                "participantSnapshots.$userId", snapshotBase64
+            ).await()
+        } catch (_: Exception) {}
+    }
+
+    fun observeMeeting(meetingId: String): Flow<MeetingSession?> = callbackFlow {
+        if (meetingId.isBlank()) {
+            trySend(null)
+            awaitClose { }
+            return@callbackFlow
+        }
+        val listener = firestore.collection("meetings").document(meetingId)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    return@addSnapshotListener
+                }
+                val meeting = snapshot?.takeIf { it.exists() }?.let { doc ->
+                    doc.toObject(MeetingSession::class.java)?.copy(id = doc.id)
+                }
+                trySend(meeting)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun sendMeetingMessage(meetingId: String, senderId: String, senderName: String, text: String) {
+        if (meetingId.isBlank() || text.isBlank()) return
+        val msg = MeetingChatMessage(
+            senderId = senderId,
+            senderName = senderName,
+            text = text.trim(),
+            timestamp = Timestamp.now()
+        )
+        firestore.collection("meetings").document(meetingId)
+            .collection("messages").add(msg).await()
+    }
+
+    fun observeMeetingMessages(meetingId: String): Flow<List<MeetingChatMessage>> = callbackFlow {
+        if (meetingId.isBlank()) {
+            trySend(emptyList())
+            awaitClose { }
+            return@callbackFlow
+        }
+        val listener = firestore.collection("meetings").document(meetingId)
+            .collection("messages")
+            .orderBy("timestamp", Query.Direction.ASCENDING)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) return@addSnapshotListener
+                val messages = snapshot?.documents?.mapNotNull { doc ->
+                    doc.toObject(MeetingChatMessage::class.java)?.copy(id = doc.id)
+                } ?: emptyList()
+                trySend(messages)
+            }
+        awaitClose { listener.remove() }
     }
 
     suspend fun logCallHistoryMessage(

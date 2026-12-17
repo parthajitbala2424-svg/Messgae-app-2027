@@ -108,6 +108,12 @@ data class CallSession(
     val durationSec: Long = 0L,
     val offerSdp: String = "",
     val answerSdp: String = "",
+    val callerCandidates: List<String> = emptyList(),
+    val calleeCandidates: List<String> = emptyList(),
+    val callerVideoSnapshot: String = "",
+    val calleeVideoSnapshot: String = "",
+    val activeReaction: String = "",
+    val reactionSenderId: String = "",
     val createdAt: Timestamp? = null
 )
 
@@ -119,4 +125,34 @@ data class IceCandidateData(
     val sdpMid: String = "",
     val sdpMLineIndex: Int = 0,
     val sdp: String = ""
+)
+
+@Keep
+@IgnoreExtraProperties
+data class MeetingSession(
+    @DocumentId val id: String = "",
+    val meetingCode: String = "",
+    val title: String = "ChatWave Meeting",
+    val hostId: String = "",
+    val hostName: String = "",
+    val hostPhoto: String = "",
+    val status: String = "active", // "active", "ended"
+    val participants: List<String> = emptyList(),
+    val participantNames: Map<String, String> = emptyMap(),
+    val participantPhotos: Map<String, String> = emptyMap(),
+    val participantMuted: Map<String, Boolean> = emptyMap(),
+    val participantVideoOff: Map<String, Boolean> = emptyMap(),
+    val participantSnapshots: Map<String, String> = emptyMap(),
+    val offerSdp: String = "",
+    val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class MeetingChatMessage(
+    @DocumentId val id: String = "",
+    val senderId: String = "",
+    val senderName: String = "",
+    val text: String = "",
+    val timestamp: Timestamp? = null
 )

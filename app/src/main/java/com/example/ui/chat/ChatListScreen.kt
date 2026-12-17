@@ -72,7 +72,8 @@ fun ChatListScreen(
     availableUpdate: AppReleaseInfo? = null,
     onOpenUpdateSheet: () -> Unit = {},
     onDownloadUpdate: (String) -> Unit = {},
-    onToggleReadReceipts: () -> Unit = {}
+    onToggleReadReceipts: () -> Unit = {},
+    onOpenMeetings: () -> Unit = {}
 ) {
     var searchFilter by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
@@ -194,6 +195,13 @@ fun ChatListScreen(
                             modifier = Modifier.testTag("search_chats_button")
                         ) {
                             Icon(Icons.Default.Search, contentDescription = "Search Chats")
+                        }
+                        HeaderFrostedIconButton(
+                            onClick = onOpenMeetings,
+                            contentDescription = "Meetings & Conferences",
+                            modifier = Modifier.testTag("meetings_topbar_button")
+                        ) {
+                            Icon(Icons.Default.Groups, contentDescription = "Meetings & Conferences")
                         }
                         HeaderFrostedIconButton(
                             onClick = { showGroupDialog = true },
@@ -410,6 +418,24 @@ fun ChatListScreen(
                             Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = Color(0xFFC13584), modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Instagram", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = Color(0xFFC13584), maxLines = 1)
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFF6366F1).copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onOpenMeetings() }
+                            .testTag("quick_meetings_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.Default.Groups, contentDescription = null, tint = Color(0xFF6366F1), modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Meeting", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color(0xFF6366F1), maxLines = 1)
                         }
                     }
                     Surface(

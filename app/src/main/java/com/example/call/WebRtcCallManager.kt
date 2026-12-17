@@ -1,6 +1,10 @@
 package com.example.call
 
 import android.content.Context
+import android.graphics.ImageFormat
+import android.graphics.Rect
+import android.graphics.YuvImage
+import android.util.Base64
 import android.util.Log
 import com.example.model.IceCandidateData
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -8,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.webrtc.*
 import org.webrtc.audio.JavaAudioDeviceModule
+import java.io.ByteArrayOutputStream
 
 enum class WebRtcConnectionStage(val label: String) {
     INITIALIZING("Preparing media..."),
@@ -24,7 +29,8 @@ class WebRtcCallManager(
     private val currentUserId: String,
     private val onLocalOfferReady: (String) -> Unit,
     private val onLocalAnswerReady: (String) -> Unit,
-    private val onIceCandidateGenerated: (IceCandidateData) -> Unit
+    private val onIceCandidateGenerated: (IceCandidateData) -> Unit,
+    private val onLocalSnapshotReady: ((String) -> Unit)? = null
 ) {
     companion object {
         private const val TAG = "WebRtcCallManager"
@@ -63,6 +69,9 @@ class WebRtcCallManager(
     private var answerSent = false
     private var isFrontCamera = true
 
+    private var lastSnapshotTimestamp = 0L
+    private val snapshotIntervalMs = 2500L
+
     init {
         initFactory()
         createPeerConnection()
@@ -97,11 +106,24 @@ class WebRtcCallManager(
             PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
             PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
             PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer(),
-            PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer()
+            PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
+            PeerConnection.IceServer.builder("turn:openrelay.metered.ca:80")
+                .setUsername("openrelay")
+                .setPassword("openrelay")
+                .createIceServer(),
+            PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443")
+                .setUsername("openrelay")
+                .setPassword("openrelay")
+                .createIceServer(),
+            PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443?transport=tcp")
+                .setUsername("openrelay")
+                .setPassword("openrelay")
+                .createIceServer()
         )
         val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            iceTransportsType = PeerConnection.IceTransportsType.ALL
         }
 
         peerConnection = factory.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
@@ -204,7 +226,7 @@ class WebRtcCallManager(
                 videoSource = factory.createVideoSource(capturer.isScreencast)
                 capturer.initialize(surfaceTextureHelper, context.applicationContext, videoSource!!.capturerObserver)
                 try {
-                    capturer.startCapture(640, 480, 24)
+                    capturer.startCapture(480, 360, 24)
                 } catch (e: Exception) {
                     Log.w(TAG, "Camera startCapture failed: ${e.message}")
                 }
@@ -214,14 +236,91 @@ class WebRtcCallManager(
                 localRenderer?.let { renderer ->
                     localVideoTrack?.addSink(renderer)
                 }
+
+                // Add snapshot generator sink to periodically extract fail-safe camera frame
+                if (onLocalSnapshotReady != null) {
+                    localVideoTrack?.addSink(object : VideoSink {
+                        override fun onFrame(frame: VideoFrame) {
+                            val now = System.currentTimeMillis()
+                            if (now - lastSnapshotTimestamp > snapshotIntervalMs) {
+                                lastSnapshotTimestamp = now
+                                processFailSafeSnapshot(frame)
+                            }
+                        }
+                    })
+                }
+
                 pc.addTrack(localVideoTrack, listOf("ARDAMS"))
             }
         }
     }
 
+    private fun processFailSafeSnapshot(frame: VideoFrame) {
+        try {
+            val buffer = frame.buffer
+            val i420 = buffer.toI420() ?: return
+            try {
+                val nv21 = i420ToNv21(i420)
+                val yuvImage = YuvImage(nv21, ImageFormat.NV21, i420.width, i420.height, null)
+                val out = ByteArrayOutputStream()
+                yuvImage.compressToJpeg(Rect(0, 0, i420.width, i420.height), 45, out)
+                val bytes = out.toByteArray()
+                if (bytes.isNotEmpty() && bytes.size < 60_000) {
+                    val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    onLocalSnapshotReady?.invoke(base64)
+                }
+            } finally {
+                i420.release()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Fail-safe snapshot capture error: ${e.message}")
+        }
+    }
+
+    private fun i420ToNv21(i420: VideoFrame.I420Buffer): ByteArray {
+        val width = i420.width
+        val height = i420.height
+        val nv21 = ByteArray(width * height * 3 / 2)
+        val yBuffer = i420.dataY
+        val uBuffer = i420.dataU
+        val vBuffer = i420.dataV
+        val yStride = i420.strideY
+        val uStride = i420.strideU
+        val vStride = i420.strideV
+
+        var pos = 0
+        for (row in 0 until height) {
+            yBuffer.position(row * yStride)
+            yBuffer.get(nv21, pos, width)
+            pos += width
+        }
+
+        val chromaHeight = (height + 1) / 2
+        val chromaWidth = (width + 1) / 2
+        for (row in 0 until chromaHeight) {
+            for (col in 0 until chromaWidth) {
+                val vVal = vBuffer.get(row * vStride + col)
+                val uVal = uBuffer.get(row * uStride + col)
+                nv21[pos++] = vVal
+                nv21[pos++] = uVal
+            }
+        }
+        return nv21
+    }
+
     private fun createCameraCapturer(preferFront: Boolean): CameraVideoCapturer? {
-        val enumerator = Camera2Enumerator(context.applicationContext)
+        val enumerator: CameraEnumerator = try {
+            if (Camera2Enumerator.isSupported(context.applicationContext)) {
+                Camera2Enumerator(context.applicationContext)
+            } else {
+                Camera1Enumerator(true)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Camera2 check failed, falling back to Camera1: ${e.message}")
+            Camera1Enumerator(true)
+        }
         val devices = enumerator.deviceNames
+        if (devices.isEmpty()) return null
         val preferred = devices.firstOrNull {
             if (preferFront) enumerator.isFrontFacing(it) else enumerator.isBackFacing(it)
         } ?: devices.firstOrNull()
@@ -232,7 +331,15 @@ class WebRtcCallManager(
     }
 
     fun attachLocalRenderer(renderer: SurfaceViewRenderer) {
-        if (isDisposed || localRenderer === renderer) return
+        if (isDisposed) return
+        if (localRenderer === renderer) return
+        val old = localRenderer
+        if (old != null) {
+            try {
+                localVideoTrack?.removeSink(old)
+                old.release()
+            } catch (_: Exception) {}
+        }
         localRenderer = renderer
         try {
             renderer.init(eglBase.eglBaseContext, null)
@@ -247,7 +354,15 @@ class WebRtcCallManager(
     }
 
     fun attachRemoteRenderer(renderer: SurfaceViewRenderer) {
-        if (isDisposed || remoteRenderer === renderer) return
+        if (isDisposed) return
+        if (remoteRenderer === renderer) return
+        val old = remoteRenderer
+        if (old != null) {
+            try {
+                remoteVideoTrack?.removeSink(old)
+                old.release()
+            } catch (_: Exception) {}
+        }
         remoteRenderer = renderer
         try {
             renderer.init(eglBase.eglBaseContext, null)
@@ -339,6 +454,27 @@ class WebRtcCallManager(
             } else {
                 pendingIceCandidates.add(candidate)
             }
+        }
+    }
+
+    fun addCandidateFromRaw(raw: String, senderId: String) {
+        if (isDisposed || raw.isBlank() || senderId == currentUserId) return
+        val parts = raw.split("###", limit = 3)
+        if (parts.size == 3) {
+            val mid = parts[0]
+            val index = parts[1].toIntOrNull() ?: 0
+            val sdp = parts[2]
+            addRemoteIceCandidates(
+                listOf(
+                    IceCandidateData(
+                        id = "${mid}_${index}_${sdp.hashCode()}",
+                        senderId = senderId,
+                        sdpMid = mid,
+                        sdpMLineIndex = index,
+                        sdp = sdp
+                    )
+                )
+            )
         }
     }
 

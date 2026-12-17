@@ -30,7 +30,8 @@ fun ContactsScreen(
     onSearchUser: suspend (String) -> List<UserProfile>,
     onStartChat: suspend (UserProfile) -> Unit,
     onStartCall: suspend (UserProfile, String) -> Unit,
-    onOpenSocialBridge: (channel: ExternalChannel, phone: String, instagram: String) -> Unit
+    onOpenSocialBridge: (channel: ExternalChannel, phone: String, instagram: String) -> Unit,
+    onOpenMeetings: () -> Unit = {}
 ) {
     var query by remember { mutableStateOf("") }
     var remoteResults by remember { mutableStateOf<List<UserProfile>?>(null) }
@@ -56,8 +57,14 @@ fun ContactsScreen(
         topBar = {
             ChatWaveMainHeader(
                 title = "People & Calls",
-                subtitle = "${allUsers.size} contacts • Audio, Video & Omni-Chat",
+                subtitle = "${allUsers.size} contacts • Audio, Video & Meetings",
                 actions = {
+                    HeaderFrostedIconButton(
+                        onClick = onOpenMeetings,
+                        contentDescription = "New Meeting"
+                    ) {
+                        Icon(Icons.Default.Groups, contentDescription = "New Meeting")
+                    }
                     HeaderFrostedIconButton(
                         onClick = { onOpenSocialBridge(ExternalChannel.WHATSAPP, "", "") },
                         contentDescription = "Omni-Send Hub"
