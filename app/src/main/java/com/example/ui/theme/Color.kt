@@ -2,54 +2,340 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Light Palette - Emerald Teal & Crisp Slate (WhatsApp / Telegram fusion)
-val EmeraldPrimary = Color(0xFF008069)
-val OnEmeraldPrimary = Color(0xFFFFFFFF)
-val EmeraldPrimaryContainer = Color(0xFFD0F4EA)
-val OnEmeraldPrimaryContainer = Color(0xFF00211A)
+val ReadTickBlue = Color(0xFF38BDF8)
+val OnlineGreen = Color(0xFF22C55E)
+val ErrorRed = Color(0xFFEF4444)
 
-val SkySecondary = Color(0xFF2AABEE)
-val OnSkySecondary = Color(0xFFFFFFFF)
-val SkySecondaryContainer = Color(0xFFD7F0FF)
-val OnSkySecondaryContainer = Color(0xFF001E2E)
+enum class BubbleCornerStyle(
+    val id: String,
+    val label: String,
+    val radiusDp: Int
+) {
+    ROUNDED("rounded", "Modern Pill", 20),
+    TELEGRAM("telegram", "Telegram Flow", 16),
+    COMPACT("compact", "Sharp Card", 10);
 
-val IndigoTertiary = Color(0xFF5E5CE6)
-val OnIndigoTertiary = Color(0xFFFFFFFF)
-val IndigoTertiaryContainer = Color(0xFFE5E4FF)
-val OnIndigoTertiaryContainer = Color(0xFF14115C)
+    companion object {
+        fun fromId(id: String): BubbleCornerStyle = entries.firstOrNull { it.id == id } ?: TELEGRAM
+    }
+}
 
-val LightBackground = Color(0xFFF6F8FA)
-val LightSurface = Color(0xFFFFFFFF)
-val LightSurfaceVariant = Color(0xFFE9EEF2)
-val LightOnSurface = Color(0xFF0F172A)
-val LightOnSurfaceVariant = Color(0xFF54656F)
-val LightOutline = Color(0xFFCBD5E1)
+enum class ChatWallpaperStyle(
+    val id: String,
+    val label: String
+) {
+    DOODLE("doodle", "Doodle Dots"),
+    AURORA("aurora", "Aurora Glow"),
+    WAVES("waves", "Ocean Waves"),
+    STARS("stars", "Starlight"),
+    STRIPES("stripes", "Prism Grid"),
+    MINIMAL("minimal", "Clean Minimal");
 
-// Dark Palette - Midnight Slate & Electric Teal
-val DarkEmeraldPrimary = Color(0xFF00A884)
-val DarkOnEmeraldPrimary = Color(0xFF00382B)
-val DarkEmeraldPrimaryContainer = Color(0xFF005140)
-val DarkOnEmeraldPrimaryContainer = Color(0xFF9EF6DF)
+    companion object {
+        fun fromId(id: String): ChatWallpaperStyle = entries.firstOrNull { it.id == id } ?: AURORA
+    }
+}
 
-val DarkSkySecondary = Color(0xFF54C0F5)
-val DarkOnSkySecondary = Color(0xFF00344D)
-val DarkSkySecondaryContainer = Color(0xFF004C6E)
-val DarkOnSkySecondaryContainer = Color(0xFFD7F0FF)
+enum class DarkModeOption(val id: Int, val label: String) {
+    SYSTEM(0, "System"),
+    LIGHT(1, "Light"),
+    DARK(2, "Dark");
 
-val DarkBackground = Color(0xFF0B141A)
-val DarkSurface = Color(0xFF111B21)
-val DarkSurfaceVariant = Color(0xFF202C33)
-val DarkOnSurface = Color(0xFFE9EDEF)
-val DarkOnSurfaceVariant = Color(0xFF8696A0)
-val DarkOutline = Color(0xFF2A3942)
+    companion object {
+        fun fromId(id: Int): DarkModeOption = entries.firstOrNull { it.id == id } ?: SYSTEM
+    }
+}
 
-// Semantic Chat Bubble & Indicator Colors
-val OutgoingBubbleLight = Color(0xFFD9FDD3)
-val IncomingBubbleLight = Color(0xFFFFFFFF)
-val OutgoingBubbleDark = Color(0xFF005C4B)
-val IncomingBubbleDark = Color(0xFF202C33)
-val ChatWallpaperLight = Color(0xFFEFEAE2)
-val ChatWallpaperDark = Color(0xFF0B141A)
-val ReadTickBlue = Color(0xFF53BDEB)
-val OnlineGreen = Color(0xFF25D366)
-val ErrorRed = Color(0xFFDC2626)
+enum class ChatWaveThemePreset(
+    val id: String,
+    val title: String,
+    val tagline: String,
+    val swatchPrimary: Color,
+    val swatchSecondary: Color,
+    val lightPrimary: Color,
+    val lightOnPrimary: Color,
+    val lightPrimaryContainer: Color,
+    val lightOnPrimaryContainer: Color,
+    val lightSecondary: Color,
+    val lightSecondaryContainer: Color,
+    val lightBackground: Color,
+    val lightSurface: Color,
+    val lightSurfaceVariant: Color,
+    val lightOutgoingBubble: Color,
+    val lightOutgoingBubbleEnd: Color,
+    val lightWallpaper: Color,
+    val darkPrimary: Color,
+    val darkOnPrimary: Color,
+    val darkPrimaryContainer: Color,
+    val darkOnPrimaryContainer: Color,
+    val darkSecondary: Color,
+    val darkSecondaryContainer: Color,
+    val darkBackground: Color,
+    val darkSurface: Color,
+    val darkSurfaceVariant: Color,
+    val darkOutgoingBubble: Color,
+    val darkOutgoingBubbleEnd: Color,
+    val darkWallpaper: Color
+) {
+    EMERALD_PULSE(
+        id = "emerald",
+        title = "Emerald Pulse",
+        tagline = "Crisp teal & mint",
+        swatchPrimary = Color(0xFF008069),
+        swatchSecondary = Color(0xFF25D366),
+        lightPrimary = Color(0xFF008069),
+        lightOnPrimary = Color(0xFFFFFFFF),
+        lightPrimaryContainer = Color(0xFFD0F5EA),
+        lightOnPrimaryContainer = Color(0xFF00211A),
+        lightSecondary = Color(0xFF0EA5E9),
+        lightSecondaryContainer = Color(0xFFDDF3FF),
+        lightBackground = Color(0xFFF4F8F7),
+        lightSurface = Color(0xFFFFFFFF),
+        lightSurfaceVariant = Color(0xFFE7F0ED),
+        lightOutgoingBubble = Color(0xFFD9FDD3),
+        lightOutgoingBubbleEnd = Color(0xFFC7F6C5),
+        lightWallpaper = Color(0xFFEDE7DE),
+        darkPrimary = Color(0xFF00B894),
+        darkOnPrimary = Color(0xFF003328),
+        darkPrimaryContainer = Color(0xFF004D3D),
+        darkOnPrimaryContainer = Color(0xFFA7F7E1),
+        darkSecondary = Color(0xFF38BDF8),
+        darkSecondaryContainer = Color(0xFF083E59),
+        darkBackground = Color(0xFF0B141A),
+        darkSurface = Color(0xFF111B21),
+        darkSurfaceVariant = Color(0xFF1E2B33),
+        darkOutgoingBubble = Color(0xFF005C4B),
+        darkOutgoingBubbleEnd = Color(0xFF00483B),
+        darkWallpaper = Color(0xFF0A1217)
+    ),
+    TELEGRAM_SKY(
+        id = "sky",
+        title = "Telegram Sky",
+        tagline = "Electric ocean blue",
+        swatchPrimary = Color(0xFF0088CC),
+        swatchSecondary = Color(0xFF38BDF8),
+        lightPrimary = Color(0xFF0088CC),
+        lightOnPrimary = Color(0xFFFFFFFF),
+        lightPrimaryContainer = Color(0xFFD6EEFF),
+        lightOnPrimaryContainer = Color(0xFF002438),
+        lightSecondary = Color(0xFF6366F1),
+        lightSecondaryContainer = Color(0xFFE5E7FF),
+        lightBackground = Color(0xFFF3F7FB),
+        lightSurface = Color(0xFFFFFFFF),
+        lightSurfaceVariant = Color(0xFFE4EEF7),
+        lightOutgoingBubble = Color(0xFFD8F0FF),
+        lightOutgoingBubbleEnd = Color(0xFFC4E7FF),
+        lightWallpaper = Color(0xFFE5EFF8),
+        darkPrimary = Color(0xFF4FB6EC),
+        darkOnPrimary = Color(0xFF002B42),
+        darkPrimaryContainer = Color(0xFF0A3D5C),
+        darkOnPrimaryContainer = Color(0xFFCBEAFF),
+        darkSecondary = Color(0xFF818CF8),
+        darkSecondaryContainer = Color(0xFF242862),
+        darkBackground = Color(0xFF0E1621),
+        darkSurface = Color(0xFF17212B),
+        darkSurfaceVariant = Color(0xFF222E3C),
+        darkOutgoingBubble = Color(0xFF2B5278),
+        darkOutgoingBubbleEnd = Color(0xFF204060),
+        darkWallpaper = Color(0xFF0D1520)
+    ),
+    ROYAL_AMETHYST(
+        id = "amethyst",
+        title = "Royal Amethyst",
+        tagline = "Velvet violet & lilac",
+        swatchPrimary = Color(0xFF7C3AED),
+        swatchSecondary = Color(0xFFC084FC),
+        lightPrimary = Color(0xFF6D28D9),
+        lightOnPrimary = Color(0xFFFFFFFF),
+        lightPrimaryContainer = Color(0xFFEDE4FF),
+        lightOnPrimaryContainer = Color(0xFF24005A),
+        lightSecondary = Color(0xFFEC4899),
+        lightSecondaryContainer = Color(0xFFFFE2F0),
+        lightBackground = Color(0xFFF8F5FC),
+        lightSurface = Color(0xFFFFFFFF),
+        lightSurfaceVariant = Color(0xFFEDE8F6),
+        lightOutgoingBubble = Color(0xFFEBDDFF),
+        lightOutgoingBubbleEnd = Color(0xFFDFCCFF),
+        lightWallpaper = Color(0xFFF0EBF8),
+        darkPrimary = Color(0xFFA78BFA),
+        darkOnPrimary = Color(0xFF2B0D63),
+        darkPrimaryContainer = Color(0xFF3E1F78),
+        darkOnPrimaryContainer = Color(0xFFE9DEFF),
+        darkSecondary = Color(0xFFF472B6),
+        darkSecondaryContainer = Color(0xFF5A1846),
+        darkBackground = Color(0xFF100C1A),
+        darkSurface = Color(0xFF191426),
+        darkSurfaceVariant = Color(0xFF261F38),
+        darkOutgoingBubble = Color(0xFF4C2889),
+        darkOutgoingBubbleEnd = Color(0xFF3B1D6E),
+        darkWallpaper = Color(0xFF100B1B)
+    ),
+    SUNSET_CORAL(
+        id = "coral",
+        title = "Sunset Coral",
+        tagline = "Warm crimson & peach",
+        swatchPrimary = Color(0xFFE11D48),
+        swatchSecondary = Color(0xFFFB7185),
+        lightPrimary = Color(0xFFD6284F),
+        lightOnPrimary = Color(0xFFFFFFFF),
+        lightPrimaryContainer = Color(0xFFFFE0E6),
+        lightOnPrimaryContainer = Color(0xFF400011),
+        lightSecondary = Color(0xFFF97316),
+        lightSecondaryContainer = Color(0xFFFFEAD8),
+        lightBackground = Color(0xFFFDF6F6),
+        lightSurface = Color(0xFFFFFFFF),
+        lightSurfaceVariant = Color(0xFFF7E8EA),
+        lightOutgoingBubble = Color(0xFFFFE2E7),
+        lightOutgoingBubbleEnd = Color(0xFFFFD1DA),
+        lightWallpaper = Color(0xFFF9ECEE),
+        darkPrimary = Color(0xFFFB7185),
+        darkOnPrimary = Color(0xFF4C0519),
+        darkPrimaryContainer = Color(0xFF6E122C),
+        darkOnPrimaryContainer = Color(0xFFFFD9E0),
+        darkSecondary = Color(0xFFFB923C),
+        darkSecondaryContainer = Color(0xFF5E2B08),
+        darkBackground = Color(0xFF180D11),
+        darkSurface = Color(0xFF211318),
+        darkSurfaceVariant = Color(0xFF301D24),
+        darkOutgoingBubble = Color(0xFF7A1C37),
+        darkOutgoingBubbleEnd = Color(0xFF5E1329),
+        darkWallpaper = Color(0xFF160C10)
+    ),
+    CYBER_NEON(
+        id = "cyber",
+        title = "Cyber Neon",
+        tagline = "Electric cyan & matrix",
+        swatchPrimary = Color(0xFF0891B2),
+        swatchSecondary = Color(0xFF22D3EE),
+        lightPrimary = Color(0xFF0891B2),
+        lightOnPrimary = Color(0xFFFFFFFF),
+        lightPrimaryContainer = Color(0xFFCFFAFE),
+        lightOnPrimaryContainer = Color(0xFF002833),
+        lightSecondary = Color(0xFF10B981),
+        lightSecondaryContainer = Color(0xFFD1FAE5),
+        lightBackground = Color(0xFFF2FAFC),
+        lightSurface = Color(0xFFFFFFFF),
+        lightSurfaceVariant = Color(0xFFE0F2F6),
+        lightOutgoingBubble = Color(0xFFD1F8FF),
+        lightOutgoingBubbleEnd = Color(0xFFB8F0FA),
+        lightWallpaper = Color(0xFFE4F4F7),
+        darkPrimary = Color(0xFF22D3EE),
+        darkOnPrimary = Color(0xFF00323B),
+        darkPrimaryContainer = Color(0xFF064C5C),
+        darkOnPrimaryContainer = Color(0xFFC4F7FF),
+        darkSecondary = Color(0xFF34D399),
+        darkSecondaryContainer = Color(0xFF064E3B),
+        darkBackground = Color(0xFF071318),
+        darkSurface = Color(0xFF0D1D24),
+        darkSurfaceVariant = Color(0xFF162C36),
+        darkOutgoingBubble = Color(0xFF0A5466),
+        darkOutgoingBubbleEnd = Color(0xFF073E4C),
+        darkWallpaper = Color(0xFF061015)
+    ),
+    MIDNIGHT_GOLD(
+        id = "gold",
+        title = "Midnight Gold",
+        tagline = "Luxury amber & obsidian",
+        swatchPrimary = Color(0xFFD97706),
+        swatchSecondary = Color(0xFFFBBF24),
+        lightPrimary = Color(0xFFB45309),
+        lightOnPrimary = Color(0xFFFFFFFF),
+        lightPrimaryContainer = Color(0xFFFEF0D1),
+        lightOnPrimaryContainer = Color(0xFF361900),
+        lightSecondary = Color(0xFF0F766E),
+        lightSecondaryContainer = Color(0xFFCCFBF1),
+        lightBackground = Color(0xFFFCF9F2),
+        lightSurface = Color(0xFFFFFFFF),
+        lightSurfaceVariant = Color(0xFFF4ECDB),
+        lightOutgoingBubble = Color(0xFFFEF0CE),
+        lightOutgoingBubbleEnd = Color(0xFFFCE3AC),
+        lightWallpaper = Color(0xFFF6EFE0),
+        darkPrimary = Color(0xFFFBBF24),
+        darkOnPrimary = Color(0xFF3B2400),
+        darkPrimaryContainer = Color(0xFF573800),
+        darkOnPrimaryContainer = Color(0xFFFFE7AD),
+        darkSecondary = Color(0xFF2DD4BF),
+        darkSecondaryContainer = Color(0xFF114440),
+        darkBackground = Color(0xFF12100C),
+        darkSurface = Color(0xFF1B1812),
+        darkSurfaceVariant = Color(0xFF28231B),
+        darkOutgoingBubble = Color(0xFF6B490A),
+        darkOutgoingBubbleEnd = Color(0xFF4F3405),
+        darkWallpaper = Color(0xFF100E0A)
+    ),
+    SAKURA_BLOSSOM(
+        id = "sakura",
+        title = "Sakura Blossom",
+        tagline = "Soft rose & berry",
+        swatchPrimary = Color(0xFFDB2777),
+        swatchSecondary = Color(0xFFF472B6),
+        lightPrimary = Color(0xFFBE185D),
+        lightOnPrimary = Color(0xFFFFFFFF),
+        lightPrimaryContainer = Color(0xFFFCE7F3),
+        lightOnPrimaryContainer = Color(0xFF3D001C),
+        lightSecondary = Color(0xFF9333EA),
+        lightSecondaryContainer = Color(0xFFF3E8FF),
+        lightBackground = Color(0xFFFDF5F9),
+        lightSurface = Color(0xFFFFFFFF),
+        lightSurfaceVariant = Color(0xFFF8E7F0),
+        lightOutgoingBubble = Color(0xFFFCE2F0),
+        lightOutgoingBubbleEnd = Color(0xFFF9CFE5),
+        lightWallpaper = Color(0xFFF7EBF2),
+        darkPrimary = Color(0xFFF472B6),
+        darkOnPrimary = Color(0xFF4A0627),
+        darkPrimaryContainer = Color(0xFF6B113C),
+        darkOnPrimaryContainer = Color(0xFFFFD8EC),
+        darkSecondary = Color(0xFFC084FC),
+        darkSecondaryContainer = Color(0xFF45196E),
+        darkBackground = Color(0xFF170D14),
+        darkSurface = Color(0xFF20131C),
+        darkSurfaceVariant = Color(0xFF2E1C28),
+        darkOutgoingBubble = Color(0xFF741D49),
+        darkOutgoingBubbleEnd = Color(0xFF571235),
+        darkWallpaper = Color(0xFF140B11)
+    ),
+    FOREST_SAGE(
+        id = "sage",
+        title = "Forest Sage",
+        tagline = "Botanical olive & moss",
+        swatchPrimary = Color(0xFF15803D),
+        swatchSecondary = Color(0xFF84CC16),
+        lightPrimary = Color(0xFF166534),
+        lightOnPrimary = Color(0xFFFFFFFF),
+        lightPrimaryContainer = Color(0xFFDCFCE7),
+        lightOnPrimaryContainer = Color(0xFF00210B),
+        lightSecondary = Color(0xFF65A30D),
+        lightSecondaryContainer = Color(0xFFECFCCB),
+        lightBackground = Color(0xFFF5F8F4),
+        lightSurface = Color(0xFFFFFFFF),
+        lightSurfaceVariant = Color(0xFFE7EFE5),
+        lightOutgoingBubble = Color(0xFFDCFCE4),
+        lightOutgoingBubbleEnd = Color(0xFFC7F7D3),
+        lightWallpaper = Color(0xFFEBF2E8),
+        darkPrimary = Color(0xFF4ADE80),
+        darkOnPrimary = Color(0xFF003816),
+        darkPrimaryContainer = Color(0xFF0D4D23),
+        darkOnPrimaryContainer = Color(0xFFBBF7D0),
+        darkSecondary = Color(0xFFA3E635),
+        darkSecondaryContainer = Color(0xFF2B4208),
+        darkBackground = Color(0xFF0C140E),
+        darkSurface = Color(0xFF131E16),
+        darkSurfaceVariant = Color(0xFF1D2D21),
+        darkOutgoingBubble = Color(0xFF14532D),
+        darkOutgoingBubbleEnd = Color(0xFF0D3D20),
+        darkWallpaper = Color(0xFF0A110C)
+    );
+
+    companion object {
+        fun fromId(id: String): ChatWaveThemePreset = entries.firstOrNull { it.id == id } ?: EMERALD_PULSE
+    }
+}
+
+data class AppAppearanceConfig(
+    val themePreset: ChatWaveThemePreset = ChatWaveThemePreset.EMERALD_PULSE,
+    val darkMode: DarkModeOption = DarkModeOption.SYSTEM,
+    val amoledBlack: Boolean = false,
+    val wallpaperStyle: ChatWallpaperStyle = ChatWallpaperStyle.AURORA,
+    val bubbleStyle: BubbleCornerStyle = BubbleCornerStyle.TELEGRAM,
+    val messageFontScale: Float = 1.0f
+)

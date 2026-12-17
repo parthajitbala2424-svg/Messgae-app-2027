@@ -51,6 +51,7 @@ class ChatRepository(context: Context) {
             "email" to user.email.lowercase(),
             "username" to user.username.lowercase().removePrefix("@").trim(),
             "phoneNumber" to user.phoneNumber.trim(),
+            "instagramHandle" to user.instagramHandle.lowercase().removePrefix("@").trim(),
             "photoUrl" to user.photoUrl,
             "status" to user.status,
             "online" to user.online,
@@ -195,7 +196,12 @@ class ChatRepository(context: Context) {
             "updatedAt" to FieldValue.serverTimestamp(),
             "unreadCounts" to mapOf(currentUser.uid to 0, otherUser.uid to 0),
             "typingUsers" to emptyMap<String, Boolean>(),
-            "pinnedBy" to emptyList<String>()
+            "pinnedBy" to emptyList<String>(),
+            "mutedBy" to emptyList<String>(),
+            "archivedBy" to emptyList<String>(),
+            "pinnedMessageId" to "",
+            "pinnedMessageText" to "",
+            "disappearSeconds" to 0L
         )
         newChatRef.set(data).await()
         return newChatRef.id
@@ -226,7 +232,12 @@ class ChatRepository(context: Context) {
             "updatedAt" to FieldValue.serverTimestamp(),
             "unreadCounts" to unread,
             "typingUsers" to emptyMap<String, Boolean>(),
-            "pinnedBy" to emptyList<String>()
+            "pinnedBy" to emptyList<String>(),
+            "mutedBy" to emptyList<String>(),
+            "archivedBy" to emptyList<String>(),
+            "pinnedMessageId" to "",
+            "pinnedMessageText" to "",
+            "disappearSeconds" to 0L
         )
         newChatRef.set(data).await()
         return newChatRef.id
@@ -260,7 +271,12 @@ class ChatRepository(context: Context) {
             "updatedAt" to FieldValue.serverTimestamp(),
             "unreadCounts" to mapOf(currentUser.uid to 0),
             "typingUsers" to emptyMap<String, Boolean>(),
-            "pinnedBy" to listOf(currentUser.uid)
+            "pinnedBy" to listOf(currentUser.uid),
+            "mutedBy" to emptyList<String>(),
+            "archivedBy" to emptyList<String>(),
+            "pinnedMessageId" to "",
+            "pinnedMessageText" to "",
+            "disappearSeconds" to 0L
         )
         newChatRef.set(data).await()
         return newChatRef.id
@@ -279,6 +295,59 @@ class ChatRepository(context: Context) {
     suspend fun togglePinChat(chatId: String, userId: String, currentlyPinned: Boolean) {
         val op = if (currentlyPinned) FieldValue.arrayRemove(userId) else FieldValue.arrayUnion(userId)
         firestore.collection("chats").document(chatId).update("pinnedBy", op).await()
+    }
+
+    suspend fun toggleMuteChat(chatId: String, userId: String, currentlyMuted: Boolean) {
+        val op = if (currentlyMuted) FieldValue.arrayRemove(userId) else FieldValue.arrayUnion(userId)
+        firestore.collection("chats").document(chatId).update("mutedBy", op).await()
+    }
+
+    suspend fun toggleArchiveChat(chatId: String, userId: String, currentlyArchived: Boolean) {
+        val op = if (currentlyArchived) FieldValue.arrayRemove(userId) else FieldValue.arrayUnion(userId)
+        firestore.collection("chats").document(chatId).update("archivedBy", op).await()
+    }
+
+    suspend fun pinMessageInChat(chatId: String, messageId: String, previewText: String) {
+        firestore.collection("chats").document(chatId).update(
+            mapOf(
+                "pinnedMessageId" to messageId,
+                "pinnedMessageText" to previewText.take(120)
+            )
+        ).await()
+    }
+
+    suspend fun unpinMessageInChat(chatId: String) {
+        firestore.collection("chats").document(chatId).update(
+            mapOf(
+                "pinnedMessageId" to "",
+                "pinnedMessageText" to ""
+            )
+        ).await()
+    }
+
+    suspend fun addMemberToGroup(chatId: String, newUser: UserProfile) {
+        val ref = firestore.collection("chats").document(chatId)
+        ref.update(
+            mapOf(
+                "participants" to FieldValue.arrayUnion(newUser.uid),
+                "participantNames.${newUser.uid}" to newUser.name.ifBlank { newUser.username },
+                "participantPhotos.${newUser.uid}" to newUser.photoUrl,
+                "unreadCounts.${newUser.uid}" to 0
+            )
+        ).await()
+    }
+
+    suspend fun renameGroupChat(chatId: String, newName: String) {
+        if (newName.isBlank()) return
+        firestore.collection("chats").document(chatId)
+            .update("groupName", newName.trim())
+            .await()
+    }
+
+    suspend fun setDisappearingTimer(chatId: String, seconds: Long) {
+        firestore.collection("chats").document(chatId)
+            .update("disappearSeconds", seconds)
+            .await()
     }
 
     suspend fun markChatAsRead(chatId: String, userId: String, messages: List<ChatMessage>) {
@@ -338,6 +407,10 @@ class ChatRepository(context: Context) {
             } ?: ""),
             "reactions" to emptyMap<String, String>(),
             "readBy" to listOf(senderId),
+            "starredBy" to emptyList<String>(),
+            "pollQuestion" to "",
+            "pollOptions" to emptyList<String>(),
+            "pollVotes" to emptyMap<String, Long>(),
             "edited" to false,
             "deleted" to false,
             "forwarded" to forwarded,
@@ -390,6 +463,10 @@ class ChatRepository(context: Context) {
                     "replyToText" to "",
                     "reactions" to emptyMap<String, String>(),
                     "readBy" to listOf("chatwave_ai", senderId),
+                    "starredBy" to emptyList<String>(),
+                    "pollQuestion" to "",
+                    "pollOptions" to emptyList<String>(),
+                    "pollVotes" to emptyMap<String, Long>(),
                     "edited" to false,
                     "deleted" to false,
                     "forwarded" to false,
@@ -413,6 +490,71 @@ class ChatRepository(context: Context) {
                 } catch (_: Exception) {}
             }
         }
+    }
+
+    suspend fun sendPollMessage(
+        chatId: String,
+        senderId: String,
+        senderName: String,
+        question: String,
+        options: List<String>
+    ) {
+        val cleanOptions = options.map { it.trim() }.filter { it.isNotBlank() }.take(4)
+        if (question.isBlank() || cleanOptions.size < 2) return
+        val messageRef = firestore.collection("chats").document(chatId).collection("messages").document()
+        val msgMap = mapOf(
+            "senderId" to senderId,
+            "senderName" to senderName,
+            "text" to "",
+            "fileData" to "",
+            "fileName" to "",
+            "fileType" to "poll",
+            "fileSize" to 0L,
+            "audioDurationSec" to 0,
+            "replyToId" to "",
+            "replyToSender" to "",
+            "replyToText" to "",
+            "reactions" to emptyMap<String, String>(),
+            "readBy" to listOf(senderId),
+            "starredBy" to emptyList<String>(),
+            "pollQuestion" to question.trim(),
+            "pollOptions" to cleanOptions,
+            "pollVotes" to emptyMap<String, Long>(),
+            "edited" to false,
+            "deleted" to false,
+            "forwarded" to false,
+            "timestamp" to FieldValue.serverTimestamp()
+        )
+        messageRef.set(msgMap).await()
+
+        val chatDoc = firestore.collection("chats").document(chatId).get().await()
+        val participants = (chatDoc.get("participants") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+        val chatUpdates = mutableMapOf<String, Any>(
+            "lastMessage" to "📊 Poll: ${question.trim()}",
+            "lastSenderId" to senderId,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        for (uid in participants) {
+            if (uid != senderId && uid != "chatwave_ai") {
+                chatUpdates["unreadCounts.$uid"] = FieldValue.increment(1)
+            }
+        }
+        firestore.collection("chats").document(chatId).update(chatUpdates).await()
+    }
+
+    suspend fun voteInPoll(chatId: String, messageId: String, userId: String, optionIndex: Long) {
+        firestore.collection("chats").document(chatId)
+            .collection("messages").document(messageId)
+            .update("pollVotes.$userId", optionIndex)
+            .await()
+    }
+
+    suspend fun toggleStarMessage(chatId: String, messageId: String, userId: String, currentlyStarred: Boolean) {
+        val op = if (currentlyStarred) FieldValue.arrayRemove(userId) else FieldValue.arrayUnion(userId)
+        firestore.collection("chats").document(chatId)
+            .collection("messages").document(messageId)
+            .update("starredBy", op)
+            .await()
     }
 
     suspend fun toggleReaction(chatId: String, messageId: String, userId: String, emoji: String, currentEmoji: String?) {
@@ -460,6 +602,33 @@ class ChatRepository(context: Context) {
         }
     }
 
+    suspend fun rewriteMessageToneWithAi(draft: String, tone: String): String {
+        if (draft.isBlank()) return draft
+        return try {
+            val prompt = "Rewrite the following chat message in a $tone tone. Keep it natural, concise, and return ONLY the rewritten message:\n\n$draft"
+            generativeModel.generateContent(prompt).text?.trim() ?: draft
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            draft
+        }
+    }
+
+    suspend fun summarizeChatWithAi(messages: List<ChatMessage>): String {
+        val snippet = messages.filter { !it.deleted && it.text.isNotBlank() }
+            .takeLast(25)
+            .joinToString("\n") { "${it.senderName}: ${it.text}" }
+        if (snippet.isBlank()) return "No recent text messages to summarize."
+        return try {
+            val prompt = "Summarize this conversation in 3-5 short, clear bullet points highlighting key decisions or topics. Reply in the dominant language used (Bengali or English):\n\n$snippet"
+            generativeModel.generateContent(prompt).text?.trim() ?: "Could not generate summary."
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            "Summary unavailable: ${e.localizedMessage}"
+        }
+    }
+
     suspend fun generateSmartReplies(lastIncomingText: String): List<String> {
         if (lastIncomingText.isBlank()) return emptyList()
         return try {
@@ -470,6 +639,36 @@ class ChatRepository(context: Context) {
             throw e
         } catch (_: Exception) {
             emptyList()
+        }
+    }
+
+    suspend fun generateSocialMessageDraft(channel: String, topic: String): String {
+        if (topic.isBlank()) return ""
+        return try {
+            val prompt = "Write a ready-to-send $channel message about: \"$topic\". Match the language of the topic (Bengali or English). Keep it crisp, engaging, and return ONLY the message text."
+            generativeModel.generateContent(prompt).text?.trim() ?: topic
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            topic
+        }
+    }
+
+    suspend fun analyzeWebLinkWithAi(url: String, title: String, description: String): String {
+        return try {
+            val prompt = """
+                A user received this web link in chat:
+                URL: $url
+                Title: $title
+                Description: $description
+                
+                Provide a short, helpful 3-bullet overview in simple Bengali & English explaining what this website/link is for, plus 1 quick safety tip (e.g., HTTPS check or phishing awareness).
+            """.trimIndent()
+            generativeModel.generateContent(prompt).text?.trim() ?: "Could not analyze link."
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            "Link analysis unavailable: ${e.localizedMessage}"
         }
     }
 

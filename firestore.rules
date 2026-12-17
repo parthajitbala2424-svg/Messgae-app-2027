@@ -39,7 +39,7 @@ service cloud.firestore {
           request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants &&
           (
             resource.data.senderId == request.auth.uid ||
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy', 'reactions'])
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy', 'reactions', 'starredBy', 'pollVotes'])
           );
         allow delete: if isSignedIn() && resource.data.senderId == request.auth.uid;
       }

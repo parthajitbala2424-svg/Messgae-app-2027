@@ -2,35 +2,45 @@ package com.example.ui.chat
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddComment
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.GroupAdd
-import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.ChatThread
+import com.example.model.StatusStory
 import com.example.model.UserProfile
+import com.example.ui.components.ExternalChannel
 import com.example.ui.components.UserAvatar
+import com.example.ui.theme.LocalChatWaveColors
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
+
+private enum class ChatFolder(val label: String) {
+    ALL("All"),
+    UNREAD("Unread"),
+    GROUPS("Groups"),
+    PINNED("Pinned"),
+    ARCHIVED("Archived")
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -38,17 +48,26 @@ fun ChatListScreen(
     currentUserId: String,
     chats: List<ChatThread>,
     allUsers: List<UserProfile>,
+    statuses: List<StatusStory>,
     onChatClick: (ChatThread, String) -> Unit,
     onStartAiChat: () -> Unit,
     onSearchUser: suspend (String) -> List<UserProfile>,
     onStartDirectChat: suspend (UserProfile) -> Unit,
     onCreateGroupChat: suspend (String, List<UserProfile>) -> Unit,
-    onTogglePinChat: suspend (String, Boolean) -> Unit
+    onTogglePinChat: suspend (String, Boolean) -> Unit,
+    onToggleMuteChat: suspend (String, Boolean) -> Unit,
+    onToggleArchiveChat: suspend (String, Boolean) -> Unit,
+    onOpenStatusTab: () -> Unit,
+    onOpenThemeStudio: () -> Unit,
+    onOpenSocialBridge: (ExternalChannel) -> Unit,
+    onOpenWebLinks: () -> Unit
 ) {
     var searchFilter by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
+    var selectedFolder by remember { mutableStateOf(ChatFolder.ALL) }
     var showNewChatDialog by remember { mutableStateOf(false) }
     var showGroupDialog by remember { mutableStateOf(false) }
+    var actionTargetChat by remember { mutableStateOf<Pair<ChatThread, String>?>(null) }
 
     var dialogSearchQuery by remember { mutableStateOf("") }
     var dialogResults by remember { mutableStateOf<List<UserProfile>>(emptyList()) }
@@ -57,13 +76,26 @@ fun ChatListScreen(
     var groupName by remember { mutableStateOf("") }
     var selectedGroupMembers by remember { mutableStateOf<Set<String>>(emptySet()) }
     val scope = rememberCoroutineScope()
+    val chatColors = LocalChatWaveColors.current
 
     val onlineMap = remember(allUsers) { allUsers.associate { it.uid to it.online } }
-    val filteredChats = remember(chats, searchFilter, currentUserId) {
-        if (searchFilter.isBlank()) chats
-        else {
-            val q = searchFilter.trim().lowercase()
-            chats.filter { chat ->
+    val archivedCount = remember(chats, currentUserId) { chats.count { currentUserId in it.archivedBy } }
+
+    val filteredChats = remember(chats, searchFilter, selectedFolder, currentUserId) {
+        chats.filter { chat ->
+            val isArchived = currentUserId in chat.archivedBy
+            val folderMatch = when (selectedFolder) {
+                ChatFolder.ALL -> !isArchived
+                ChatFolder.UNREAD -> !isArchived && (chat.unreadCounts[currentUserId] ?: 0) > 0
+                ChatFolder.GROUPS -> !isArchived && chat.group
+                ChatFolder.PINNED -> !isArchived && currentUserId in chat.pinnedBy
+                ChatFolder.ARCHIVED -> isArchived
+            }
+            if (!folderMatch) return@filter false
+
+            if (searchFilter.isBlank()) true
+            else {
+                val q = searchFilter.trim().lowercase()
                 val title = when {
                     chat.aiChat -> "ChatWave AI"
                     chat.group -> chat.groupName
@@ -72,6 +104,10 @@ fun ChatListScreen(
                 title.lowercase().contains(q) || chat.lastMessage.lowercase().contains(q)
             }
         }
+    }
+
+    val storyUsers = remember(statuses, allUsers) {
+        statuses.distinctBy { it.userId }.take(12)
     }
 
     Scaffold(
@@ -85,10 +121,10 @@ fun ChatListScreen(
                             placeholder = { Text("Search chats or messages...") },
                             singleLine = true,
                             colors = TextFieldDefaults.colors(
-                                focusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0f),
-                                unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0f),
-                                focusedIndicatorColor = MaterialTheme.colorScheme.surface.copy(alpha = 0f),
-                                unfocusedIndicatorColor = MaterialTheme.colorScheme.surface.copy(alpha = 0f)
+                                focusedContainerColor = Color.Transparent,
+                                unfocusedContainerColor = Color.Transparent,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent
                             ),
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -110,11 +146,17 @@ fun ChatListScreen(
                             Text(
                                 text = "${allUsers.count { it.online }} online now",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
                             )
                         }
                     },
                     actions = {
+                        IconButton(
+                            onClick = onOpenThemeStudio,
+                            modifier = Modifier.testTag("theme_studio_topbar_button")
+                        ) {
+                            Icon(Icons.Default.Palette, contentDescription = "Theme Studio")
+                        }
                         IconButton(
                             onClick = { isSearchActive = true },
                             modifier = Modifier.testTag("search_chats_button")
@@ -151,22 +193,202 @@ fun ChatListScreen(
                 .padding(innerPadding),
             contentPadding = PaddingValues(bottom = 88.dp)
         ) {
+            // Stories & Active People Strip
+            if (storyUsers.isNotEmpty() || allUsers.any { it.online }) {
+                item {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        items(storyUsers, key = { "story_${it.id}" }) { story ->
+                            val seen = currentUserId in story.viewedBy
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .width(64.dp)
+                                    .clickable { onOpenStatusTab() }
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .border(
+                                            width = 2.5.dp,
+                                            brush = if (seen) {
+                                                Brush.linearGradient(listOf(MaterialTheme.colorScheme.outline, MaterialTheme.colorScheme.outline))
+                                            } else {
+                                                Brush.linearGradient(listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd))
+                                            },
+                                            shape = CircleShape
+                                        )
+                                        .padding(3.dp)
+                                ) {
+                                    UserAvatar(
+                                        name = story.userName,
+                                        photoUrl = story.userPhoto,
+                                        size = 50.dp
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = story.userName.substringBefore(" "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        items(allUsers.filter { u -> u.online && storyUsers.none { it.userId == u.uid } }.take(8), key = { "online_${it.uid}" }) { onlineUser ->
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .width(64.dp)
+                                    .clickable { scope.launch { onStartDirectChat(onlineUser) } }
+                            ) {
+                                UserAvatar(
+                                    name = onlineUser.name.ifBlank { onlineUser.username },
+                                    photoUrl = onlineUser.photoUrl,
+                                    size = 54.dp,
+                                    isOnline = true
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = onlineUser.name.substringBefore(" ").ifBlank { onlineUser.username },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Chat Folder Filter Chips
             item {
-                Card(
-                    onClick = onStartAiChat,
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(ChatFolder.entries) { folder ->
+                        if (folder == ChatFolder.ARCHIVED && archivedCount == 0 && selectedFolder != ChatFolder.ARCHIVED) {
+                            return@items
+                        }
+                        val label = if (folder == ChatFolder.ARCHIVED && archivedCount > 0) {
+                            "Archived ($archivedCount)"
+                        } else {
+                            folder.label
+                        }
+                        FilterChip(
+                            selected = selectedFolder == folder,
+                            onClick = { selectedFolder = folder },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+
+            // Omni-Channel Quick Launch Strip (WhatsApp, Instagram, SMS)
+            item {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                        .testTag("ai_assistant_card"),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer
-                    ),
-                    shape = RoundedCornerShape(18.dp)
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFF25D366).copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onOpenSocialBridge(ExternalChannel.WHATSAPP) }
+                            .testTag("quick_whatsapp_button")
                     ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.Default.Forum, contentDescription = null, tint = Color(0xFF128C7E), modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("WhatsApp", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = Color(0xFF128C7E), maxLines = 1)
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFFC13584).copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onOpenSocialBridge(ExternalChannel.INSTAGRAM) }
+                            .testTag("quick_instagram_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = Color(0xFFC13584), modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Instagram", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = Color(0xFFC13584), maxLines = 1)
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFF0284C7).copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .weight(0.75f)
+                            .clickable { onOpenSocialBridge(ExternalChannel.SMS) }
+                            .testTag("quick_sms_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.Default.Sms, contentDescription = null, tint = Color(0xFF0284C7), modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("SMS", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color(0xFF0284C7), maxLines = 1)
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .weight(0.95f)
+                            .clickable { onOpenWebLinks() }
+                            .testTag("quick_weblink_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.Default.Language, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Web", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+                        }
+                    }
+                }
+            }
+
+            // AI Copilot Gradient Banner
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    chatColors.heroGradientStart.copy(alpha = 0.92f),
+                                    chatColors.heroGradientEnd.copy(alpha = 0.92f)
+                                )
+                            )
+                        )
+                        .clickable(onClick = onStartAiChat)
+                        .padding(16.dp)
+                        .testTag("ai_assistant_card")
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         UserAvatar(
                             name = "ChatWave AI",
                             isAi = true,
@@ -176,35 +398,37 @@ fun ChatListScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = "ChatWave AI Assistant",
+                                    text = "ChatWave AI Copilot",
                                     fontWeight = FontWeight.Bold,
+                                    color = Color.White,
                                     style = MaterialTheme.typography.titleMedium
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.secondary
+                                    color = Color.White.copy(alpha = 0.22f)
                                 ) {
                                     Text(
-                                        text = "AI",
+                                        text = "GEMINI",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSecondary,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
                             }
                             Text(
-                                text = "Ask anything, translate, write or brainstorm instantly",
+                                text = "Ask anything, draft messages, or translate BN ↔ EN",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                                color = Color.White.copy(alpha = 0.9f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                         Icon(
-                            imageVector = Icons.Default.SmartToy,
+                            imageVector = Icons.Default.AutoAwesome,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary
+                            tint = Color.White
                         )
                     }
                 }
@@ -215,18 +439,25 @@ fun ChatListScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 80.dp, start = 24.dp, end = 24.dp),
+                            .padding(top = 64.dp, start = 24.dp, end = 24.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                Icons.Default.Forum,
+                                contentDescription = null,
+                                modifier = Modifier.size(48.dp),
+                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
                             Text(
-                                text = if (searchFilter.isBlank()) "No conversations yet" else "No matching chats",
+                                text = if (searchFilter.isBlank()) "No conversations in ${selectedFolder.label}" else "No matching chats",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Tap the chat button below to find friends by @username or phone number, or create a group!",
+                                text = "Tap the chat icon below to start a conversation or create a group.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -246,6 +477,7 @@ fun ChatListScreen(
                     } else ""
                     val isOtherOnline = otherUid != null && (onlineMap[otherUid] == true)
                     val isPinned = currentUserId in chat.pinnedBy
+                    val isMuted = currentUserId in chat.mutedBy
                     val unread = chat.unreadCounts[currentUserId] ?: 0
                     val anyoneTyping = chat.typingUsers.any { it.key != currentUserId && it.value }
                     val timeStr = chat.updatedAt?.toDate()?.let {
@@ -257,9 +489,7 @@ fun ChatListScreen(
                             .fillMaxWidth()
                             .combinedClickable(
                                 onClick = { onChatClick(chat, displayName) },
-                                onLongClick = {
-                                    scope.launch { onTogglePinChat(chat.id, isPinned) }
-                                }
+                                onLongClick = { actionTargetChat = Pair(chat, displayName) }
                             )
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -267,7 +497,7 @@ fun ChatListScreen(
                         UserAvatar(
                             name = displayName,
                             photoUrl = photoUrl,
-                            size = 52.dp,
+                            size = 54.dp,
                             isOnline = isOtherOnline,
                             isGroup = chat.group,
                             isAi = chat.aiChat
@@ -299,6 +529,15 @@ fun ChatListScreen(
                                             tint = MaterialTheme.colorScheme.primary
                                         )
                                     }
+                                    if (isMuted) {
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = Icons.Default.NotificationsOff,
+                                            contentDescription = "Muted",
+                                            modifier = Modifier.size(14.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                                 Text(
                                     text = timeStr,
@@ -326,13 +565,15 @@ fun ChatListScreen(
                                     Box(
                                         modifier = Modifier
                                             .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primary)
+                                            .background(
+                                                if (isMuted) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary
+                                            )
                                             .padding(horizontal = 7.dp, vertical = 2.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
                                             text = if (unread > 99) "99+" else unread.toString(),
-                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            color = Color.White,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold
                                         )
@@ -342,12 +583,71 @@ fun ChatListScreen(
                         }
                     }
                     HorizontalDivider(
-                        modifier = Modifier.padding(start = 82.dp, end = 16.dp),
-                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                        modifier = Modifier.padding(start = 84.dp, end = 16.dp),
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
                     )
                 }
             }
         }
+    }
+
+    // Long-Press Chat Management Options
+    actionTargetChat?.let { (targetChat, title) ->
+        val pinned = currentUserId in targetChat.pinnedBy
+        val muted = currentUserId in targetChat.mutedBy
+        val archived = currentUserId in targetChat.archivedBy
+
+        AlertDialog(
+            onDismissRequest = { actionTargetChat = null },
+            title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column {
+                    ListItem(
+                        leadingContent = { Icon(Icons.Default.PushPin, contentDescription = null) },
+                        headlineContent = { Text(if (pinned) "Unpin Chat" else "Pin to Top") },
+                        modifier = Modifier.clickable {
+                            scope.launch {
+                                onTogglePinChat(targetChat.id, pinned)
+                                actionTargetChat = null
+                            }
+                        }
+                    )
+                    ListItem(
+                        leadingContent = {
+                            Icon(
+                                if (muted) Icons.Default.Notifications else Icons.Default.NotificationsOff,
+                                contentDescription = null
+                            )
+                        },
+                        headlineContent = { Text(if (muted) "Unmute Notifications" else "Mute Notifications") },
+                        modifier = Modifier.clickable {
+                            scope.launch {
+                                onToggleMuteChat(targetChat.id, muted)
+                                actionTargetChat = null
+                            }
+                        }
+                    )
+                    ListItem(
+                        leadingContent = {
+                            Icon(
+                                if (archived) Icons.Default.Unarchive else Icons.Default.Archive,
+                                contentDescription = null
+                            )
+                        },
+                        headlineContent = { Text(if (archived) "Unarchive Chat" else "Archive Chat") },
+                        modifier = Modifier.clickable {
+                            scope.launch {
+                                onToggleArchiveChat(targetChat.id, archived)
+                                actionTargetChat = null
+                            }
+                        }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { actionTargetChat = null }) { Text("Close") }
+            }
+        )
     }
 
     if (showNewChatDialog) {

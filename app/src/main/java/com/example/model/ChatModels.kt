@@ -13,6 +13,7 @@ data class UserProfile(
     val email: String = "",
     val username: String = "",
     val phoneNumber: String = "",
+    val instagramHandle: String = "",
     val photoUrl: String = "",
     val status: String = "Hey there! I am using ChatWave.",
     val online: Boolean = false,
@@ -35,7 +36,12 @@ data class ChatThread(
     val updatedAt: Timestamp? = null,
     val unreadCounts: Map<String, Int> = emptyMap(),
     val typingUsers: Map<String, Boolean> = emptyMap(),
-    val pinnedBy: List<String> = emptyList()
+    val pinnedBy: List<String> = emptyList(),
+    val mutedBy: List<String> = emptyList(),
+    val archivedBy: List<String> = emptyList(),
+    val pinnedMessageId: String = "",
+    val pinnedMessageText: String = "",
+    val disappearSeconds: Long = 0L
 )
 
 @Keep
@@ -47,7 +53,7 @@ data class ChatMessage(
     val text: String = "",
     val fileData: String = "",
     val fileName: String = "",
-    val fileType: String = "text", // "text", "image", "document", "audio"
+    val fileType: String = "text", // "text", "image", "document", "audio", "poll"
     val fileSize: Long = 0L,
     val audioDurationSec: Int = 0,
     val replyToId: String = "",
@@ -55,6 +61,10 @@ data class ChatMessage(
     val replyToText: String = "",
     val reactions: Map<String, String> = emptyMap(),
     val readBy: List<String> = emptyList(),
+    val starredBy: List<String> = emptyList(),
+    val pollQuestion: String = "",
+    val pollOptions: List<String> = emptyList(),
+    val pollVotes: Map<String, Long> = emptyMap(),
     val edited: Boolean = false,
     val deleted: Boolean = false,
     val forwarded: Boolean = false,

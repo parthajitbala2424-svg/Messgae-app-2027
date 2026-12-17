@@ -7,13 +7,13 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import com.example.data.ChatRepository
+import com.example.data.ThemePreferences
 import com.example.ui.auth.AuthScreen
 import com.example.ui.main.MainAppScreen
 import com.example.ui.theme.MyApplicationTheme
@@ -23,8 +23,6 @@ import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
 import com.google.firebase.auth.auth
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.withContext
 
 private const val TAG = "AppCheckInit"
 private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
@@ -87,12 +85,13 @@ class MainActivity : ComponentActivity() {
         configureAppCheck(this, intent)
 
         val chatRepository = ChatRepository(this)
+        val themePreferences = ThemePreferences(this)
+        val initialAppearance = themePreferences.load()
 
         setContent {
-            val systemDark = isSystemInDarkTheme()
-            var darkThemeEnabled by remember { mutableStateOf(systemDark) }
+            var appearanceConfig by remember { mutableStateOf(initialAppearance) }
 
-            MyApplicationTheme(darkTheme = darkThemeEnabled) {
+            MyApplicationTheme(appearanceConfig = appearanceConfig) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
@@ -109,8 +108,11 @@ class MainActivity : ComponentActivity() {
                             MainAppScreen(
                                 user = user,
                                 chatRepository = chatRepository,
-                                darkThemeEnabled = darkThemeEnabled,
-                                onToggleDarkTheme = { darkThemeEnabled = it },
+                                appearanceConfig = appearanceConfig,
+                                onUpdateAppearance = { updated ->
+                                    appearanceConfig = updated
+                                    themePreferences.save(updated)
+                                },
                                 onSignOut = {
                                     Firebase.auth.signOut()
                                     currentUser = null

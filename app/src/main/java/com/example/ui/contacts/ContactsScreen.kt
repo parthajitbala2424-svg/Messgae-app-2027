@@ -6,16 +6,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Chat
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.UserProfile
+import com.example.ui.components.ExternalChannel
 import com.example.ui.components.UserAvatar
 import kotlinx.coroutines.launch
 
@@ -24,7 +26,8 @@ import kotlinx.coroutines.launch
 fun ContactsScreen(
     allUsers: List<UserProfile>,
     onSearchUser: suspend (String) -> List<UserProfile>,
-    onStartChat: suspend (UserProfile) -> Unit
+    onStartChat: suspend (UserProfile) -> Unit,
+    onOpenSocialBridge: (channel: ExternalChannel, phone: String, instagram: String) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
     var remoteResults by remember { mutableStateOf<List<UserProfile>?>(null) }
@@ -38,6 +41,7 @@ fun ContactsScreen(
                 it.name.lowercase().contains(q) ||
                     it.username.lowercase().contains(q) ||
                     it.phoneNumber.lowercase().contains(q) ||
+                    it.instagramHandle.lowercase().contains(q) ||
                     it.email.lowercase().contains(q)
             }
             ((remoteResults ?: emptyList()) + localMatches).distinctBy { it.uid }
@@ -49,12 +53,17 @@ fun ContactsScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("People & Contacts", fontWeight = FontWeight.Bold)
+                        Text("People & Social Hub", fontWeight = FontWeight.Bold)
                         Text(
-                            text = "${allUsers.size} registered users",
+                            text = "${allUsers.size} contacts • ChatWave, WhatsApp, IG & SMS",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
                         )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { onOpenSocialBridge(ExternalChannel.WHATSAPP, "", "") }) {
+                        Icon(Icons.Default.SendToMobile, contentDescription = "Omni-Send Hub")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -79,7 +88,7 @@ fun ContactsScreen(
                         remoteResults = null
                     }
                 },
-                placeholder = { Text("Search @username, phone, or name") },
+                placeholder = { Text("Search @username, phone, Instagram, or name") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true,
                 shape = RoundedCornerShape(24.dp),
@@ -99,51 +108,110 @@ fun ContactsScreen(
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(displayedUsers, key = { it.uid }) { user ->
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { scope.launch { onStartChat(user) } },
-                            shape = RoundedCornerShape(14.dp)
+                            shape = RoundedCornerShape(16.dp)
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                UserAvatar(
-                                    name = user.name.ifBlank { user.username },
-                                    photoUrl = user.photoUrl,
-                                    size = 48.dp,
-                                    isOnline = user.online
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = user.name.ifBlank { user.username },
-                                        fontWeight = FontWeight.Bold,
-                                        style = MaterialTheme.typography.titleMedium
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    UserAvatar(
+                                        name = user.name.ifBlank { user.username },
+                                        photoUrl = user.photoUrl,
+                                        size = 48.dp,
+                                        isOnline = user.online
                                     )
-                                    Text(
-                                        text = "@${user.username}" + if (user.phoneNumber.isNotBlank()) " • ${user.phoneNumber}" else "",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    if (user.status.isNotBlank()) {
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = user.status,
+                                            text = user.name.ifBlank { user.username },
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.titleMedium
+                                        )
+                                        val handles = buildList {
+                                            if (user.username.isNotBlank()) add("@${user.username}")
+                                            if (user.phoneNumber.isNotBlank()) add(user.phoneNumber)
+                                            if (user.instagramHandle.isNotBlank()) add("IG:@${user.instagramHandle}")
+                                        }.joinToString(" • ")
+                                        Text(
+                                            text = handles,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = MaterialTheme.colorScheme.primary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        if (user.status.isNotBlank()) {
+                                            Text(
+                                                text = user.status,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
-                                IconButton(onClick = { scope.launch { onStartChat(user) } }) {
-                                    Icon(Icons.Default.Chat, contentDescription = "Message", tint = MaterialTheme.colorScheme.primary)
+
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = { scope.launch { onStartChat(user) } },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.weight(1f).height(36.dp)
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Chat", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                    }
+                                    FilledTonalButton(
+                                        onClick = {
+                                            onOpenSocialBridge(ExternalChannel.WHATSAPP, user.phoneNumber, user.instagramHandle)
+                                        },
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = Color(0xFF25D366).copy(alpha = 0.16f),
+                                            contentColor = Color(0xFF128C7E)
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.weight(1f).height(36.dp)
+                                    ) {
+                                        Text("WhatsApp", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    }
+                                    FilledTonalButton(
+                                        onClick = {
+                                            onOpenSocialBridge(ExternalChannel.INSTAGRAM, user.phoneNumber, user.instagramHandle)
+                                        },
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = Color(0xFFC13584).copy(alpha = 0.16f),
+                                            contentColor = Color(0xFFC13584)
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.weight(1f).height(36.dp)
+                                    ) {
+                                        Text("Instagram", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    }
+                                    FilledTonalButton(
+                                        onClick = {
+                                            onOpenSocialBridge(ExternalChannel.SMS, user.phoneNumber, user.instagramHandle)
+                                        },
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = Color(0xFF0284C7).copy(alpha = 0.16f),
+                                            contentColor = Color(0xFF0284C7)
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.weight(0.85f).height(36.dp)
+                                    ) {
+                                        Text("SMS", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    }
                                 }
                             }
                         }

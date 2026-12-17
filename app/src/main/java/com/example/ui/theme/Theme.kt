@@ -13,87 +13,130 @@ import androidx.compose.ui.graphics.Color
 @Immutable
 data class ChatWaveColors(
     val outgoingBubble: Color,
+    val outgoingBubbleEnd: Color,
     val incomingBubble: Color,
     val chatWallpaper: Color,
+    val chatWallpaperAccent: Color,
     val readTick: Color,
-    val onlineIndicator: Color
+    val onlineIndicator: Color,
+    val heroGradientStart: Color,
+    val heroGradientEnd: Color,
+    val wallpaperStyle: ChatWallpaperStyle,
+    val bubbleStyle: BubbleCornerStyle,
+    val messageFontScale: Float,
+    val isDark: Boolean
 )
 
 val LocalChatWaveColors = staticCompositionLocalOf {
+    val preset = ChatWaveThemePreset.EMERALD_PULSE
     ChatWaveColors(
-        outgoingBubble = OutgoingBubbleLight,
-        incomingBubble = IncomingBubbleLight,
-        chatWallpaper = ChatWallpaperLight,
+        outgoingBubble = preset.lightOutgoingBubble,
+        outgoingBubbleEnd = preset.lightOutgoingBubbleEnd,
+        incomingBubble = Color.White,
+        chatWallpaper = preset.lightWallpaper,
+        chatWallpaperAccent = preset.lightPrimary,
         readTick = ReadTickBlue,
-        onlineIndicator = OnlineGreen
+        onlineIndicator = OnlineGreen,
+        heroGradientStart = preset.lightPrimary,
+        heroGradientEnd = preset.lightSecondary,
+        wallpaperStyle = ChatWallpaperStyle.AURORA,
+        bubbleStyle = BubbleCornerStyle.TELEGRAM,
+        messageFontScale = 1.0f,
+        isDark = false
     )
 }
 
-private val DarkColorScheme = darkColorScheme(
-    primary = DarkEmeraldPrimary,
-    onPrimary = DarkOnEmeraldPrimary,
-    primaryContainer = DarkEmeraldPrimaryContainer,
-    onPrimaryContainer = DarkOnEmeraldPrimaryContainer,
-    secondary = DarkSkySecondary,
-    onSecondary = DarkOnSkySecondary,
-    secondaryContainer = DarkSkySecondaryContainer,
-    onSecondaryContainer = DarkOnSkySecondaryContainer,
-    tertiary = IndigoTertiary,
-    onTertiary = OnIndigoTertiary,
-    background = DarkBackground,
-    surface = DarkSurface,
-    surfaceVariant = DarkSurfaceVariant,
-    onBackground = DarkOnSurface,
-    onSurface = DarkOnSurface,
-    onSurfaceVariant = DarkOnSurfaceVariant,
-    outline = DarkOutline,
-    error = ErrorRed
-)
-
-private val LightColorScheme = lightColorScheme(
-    primary = EmeraldPrimary,
-    onPrimary = OnEmeraldPrimary,
-    primaryContainer = EmeraldPrimaryContainer,
-    onPrimaryContainer = OnEmeraldPrimaryContainer,
-    secondary = SkySecondary,
-    onSecondary = OnSkySecondary,
-    secondaryContainer = SkySecondaryContainer,
-    onSecondaryContainer = OnSkySecondaryContainer,
-    tertiary = IndigoTertiary,
-    onTertiary = OnIndigoTertiary,
-    tertiaryContainer = IndigoTertiaryContainer,
-    onTertiaryContainer = OnIndigoTertiaryContainer,
-    background = LightBackground,
-    surface = LightSurface,
-    surfaceVariant = LightSurfaceVariant,
-    onBackground = LightOnSurface,
-    onSurface = LightOnSurface,
-    onSurfaceVariant = LightOnSurfaceVariant,
-    outline = LightOutline,
-    error = ErrorRed
-)
-
 @Composable
 fun MyApplicationTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    appearanceConfig: AppAppearanceConfig = AppAppearanceConfig(),
     content: @Composable () -> Unit
 ) {
-    val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
-    val chatColors = if (darkTheme) {
+    val systemDark = isSystemInDarkTheme()
+    val useDark = when (appearanceConfig.darkMode) {
+        DarkModeOption.SYSTEM -> systemDark
+        DarkModeOption.LIGHT -> false
+        DarkModeOption.DARK -> true
+    }
+
+    val preset = appearanceConfig.themePreset
+    val colorScheme = if (useDark) {
+        val bg = if (appearanceConfig.amoledBlack) Color(0xFF000000) else preset.darkBackground
+        val surf = if (appearanceConfig.amoledBlack) Color(0xFF0A0A0C) else preset.darkSurface
+        val surfVar = if (appearanceConfig.amoledBlack) Color(0xFF16181D) else preset.darkSurfaceVariant
+        darkColorScheme(
+            primary = preset.darkPrimary,
+            onPrimary = preset.darkOnPrimary,
+            primaryContainer = preset.darkPrimaryContainer,
+            onPrimaryContainer = preset.darkOnPrimaryContainer,
+            secondary = preset.darkSecondary,
+            onSecondary = preset.darkOnPrimary,
+            secondaryContainer = preset.darkSecondaryContainer,
+            onSecondaryContainer = Color(0xFFF1F5F9),
+            tertiary = preset.swatchSecondary,
+            onTertiary = Color(0xFF0F172A),
+            background = bg,
+            surface = surf,
+            surfaceVariant = surfVar,
+            onBackground = Color(0xFFE9EDEF),
+            onSurface = Color(0xFFE9EDEF),
+            onSurfaceVariant = Color(0xFF94A3B8),
+            outline = Color(0xFF334155),
+            error = ErrorRed
+        )
+    } else {
+        lightColorScheme(
+            primary = preset.lightPrimary,
+            onPrimary = preset.lightOnPrimary,
+            primaryContainer = preset.lightPrimaryContainer,
+            onPrimaryContainer = preset.lightOnPrimaryContainer,
+            secondary = preset.lightSecondary,
+            onSecondary = Color.White,
+            secondaryContainer = preset.lightSecondaryContainer,
+            onSecondaryContainer = Color(0xFF0F172A),
+            tertiary = preset.swatchSecondary,
+            onTertiary = Color.White,
+            background = preset.lightBackground,
+            surface = preset.lightSurface,
+            surfaceVariant = preset.lightSurfaceVariant,
+            onBackground = Color(0xFF0F172A),
+            onSurface = Color(0xFF0F172A),
+            onSurfaceVariant = Color(0xFF54656F),
+            outline = Color(0xFFCBD5E1),
+            error = ErrorRed
+        )
+    }
+
+    val chatColors = if (useDark) {
         ChatWaveColors(
-            outgoingBubble = OutgoingBubbleDark,
-            incomingBubble = IncomingBubbleDark,
-            chatWallpaper = ChatWallpaperDark,
+            outgoingBubble = preset.darkOutgoingBubble,
+            outgoingBubbleEnd = preset.darkOutgoingBubbleEnd,
+            incomingBubble = if (appearanceConfig.amoledBlack) Color(0xFF16181D) else preset.darkSurfaceVariant,
+            chatWallpaper = if (appearanceConfig.amoledBlack) Color(0xFF000000) else preset.darkWallpaper,
+            chatWallpaperAccent = preset.darkPrimary,
             readTick = ReadTickBlue,
-            onlineIndicator = OnlineGreen
+            onlineIndicator = OnlineGreen,
+            heroGradientStart = preset.darkPrimary,
+            heroGradientEnd = preset.darkSecondary,
+            wallpaperStyle = appearanceConfig.wallpaperStyle,
+            bubbleStyle = appearanceConfig.bubbleStyle,
+            messageFontScale = appearanceConfig.messageFontScale,
+            isDark = true
         )
     } else {
         ChatWaveColors(
-            outgoingBubble = OutgoingBubbleLight,
-            incomingBubble = IncomingBubbleLight,
-            chatWallpaper = ChatWallpaperLight,
+            outgoingBubble = preset.lightOutgoingBubble,
+            outgoingBubbleEnd = preset.lightOutgoingBubbleEnd,
+            incomingBubble = Color.White,
+            chatWallpaper = preset.lightWallpaper,
+            chatWallpaperAccent = preset.lightPrimary,
             readTick = ReadTickBlue,
-            onlineIndicator = OnlineGreen
+            onlineIndicator = OnlineGreen,
+            heroGradientStart = preset.lightPrimary,
+            heroGradientEnd = preset.lightSecondary,
+            wallpaperStyle = appearanceConfig.wallpaperStyle,
+            bubbleStyle = appearanceConfig.bubbleStyle,
+            messageFontScale = appearanceConfig.messageFontScale,
+            isDark = false
         )
     }
 

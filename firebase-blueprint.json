@@ -9,6 +9,7 @@
         "email": { "type": "string" },
         "username": { "type": "string" },
         "phoneNumber": { "type": "string" },
+        "instagramHandle": { "type": "string" },
         "photoUrl": { "type": "string" },
         "status": { "type": "string" },
         "online": { "type": "boolean" },
@@ -32,7 +33,12 @@
         "updatedAt": { "type": "string", "format": "date-time" },
         "unreadCounts": { "type": "object" },
         "typingUsers": { "type": "object" },
-        "pinnedBy": { "type": "array" }
+        "pinnedBy": { "type": "array" },
+        "mutedBy": { "type": "array" },
+        "archivedBy": { "type": "array" },
+        "pinnedMessageId": { "type": "string" },
+        "pinnedMessageText": { "type": "string" },
+        "disappearSeconds": { "type": "integer" }
       }
     },
     "ChatMessage": {
@@ -53,6 +59,10 @@
         "replyToText": { "type": "string" },
         "reactions": { "type": "object" },
         "readBy": { "type": "array" },
+        "starredBy": { "type": "array" },
+        "pollQuestion": { "type": "string" },
+        "pollOptions": { "type": "array" },
+        "pollVotes": { "type": "object" },
         "edited": { "type": "boolean" },
         "deleted": { "type": "boolean" },
         "forwarded": { "type": "boolean" },
