@@ -8,14 +8,17 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.media.AudioManager
+import android.os.Build
 import android.util.Base64
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -48,6 +51,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import com.example.LocalIsInPipMode
+import com.example.LocalPipTrigger
+import com.example.LocalSetPipEligible
 import com.example.call.MeetingMediaStreamer
 import com.example.model.MeetingChatMessage
 import com.example.model.MeetingSession
@@ -82,8 +88,17 @@ fun MeetingRoomDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val chatColors = LocalChatWaveColors.current
+    val isInPipMode = LocalIsInPipMode.current
+    val triggerPip = LocalPipTrigger.current
+    val setPipEligible = LocalSetPipEligible.current
     val isHost = meeting.hostId == currentUserId
     val isSelfHandRaised = currentUserId in meeting.raisedHands
+
+    BackHandler(enabled = !isInPipMode) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            triggerPip()
+        }
+    }
 
     var micMuted by remember { mutableStateOf(false) }
     var videoOff by remember { mutableStateOf(false) }
@@ -128,8 +143,13 @@ fun MeetingRoomDialog(
         }
     }
 
+    LaunchedEffect(meeting.id, meeting.status) {
+        setPipEligible(meeting.status == "active")
+    }
+
     DisposableEffect(meeting.id) {
         onDispose {
+            setPipEligible(false)
             mediaStreamer.dispose()
         }
     }
@@ -178,27 +198,57 @@ fun MeetingRoomDialog(
         "${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}"
     }
 
-    Dialog(
-        onDismissRequest = {},
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnBackPress = false,
-            dismissOnClickOutside = false
-        )
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color(0xFF07131D),
-                            chatColors.heroGradientStart.copy(alpha = 0.42f),
-                            Color(0xFF05090E)
-                        )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(enabled = false) {}
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color(0xFF07131D),
+                        chatColors.heroGradientStart.copy(alpha = 0.42f),
+                        Color(0xFF05090E)
                     )
                 )
-        ) {
+            )
+    ) {
+        if (isInPipMode) {
+            val participants = meeting.participants
+            val targetUid = participants.firstOrNull { it != currentUserId } ?: participants.firstOrNull()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(6.dp)
+            ) {
+                if (targetUid != null) {
+                    ParticipantTile(
+                        userId = targetUid,
+                        name = meeting.participantNames[targetUid] ?: currentUserName,
+                        photoUrl = meeting.participantPhotos[targetUid] ?: currentUserPhoto,
+                        isLocal = targetUid == currentUserId,
+                        hasLocalCamera = hasCameraPerm,
+                        mediaStreamer = mediaStreamer,
+                        isMuted = meeting.participantMuted[targetUid] ?: micMuted,
+                        isVideoOff = meeting.participantVideoOff[targetUid] ?: videoOff,
+                        isHandRaised = targetUid in meeting.raisedHands,
+                        snapshotBase64 = meeting.participantSnapshots[targetUid] ?: "",
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Black.copy(alpha = 0.65f),
+                    modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
+                ) {
+                    Text(
+                        text = "$formatTimer • ${meeting.participants.size} in room",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF34D399),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        } else {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -260,6 +310,14 @@ fun MeetingRoomDialog(
                         }
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                IconButton(
+                                    onClick = { triggerPip() },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(Icons.Default.PictureInPictureAlt, contentDescription = "Picture in Picture", tint = Color.White)
+                                }
+                            }
                             if (hasCameraPerm && !videoOff) {
                                 IconButton(
                                     onClick = { mediaStreamer.switchCamera() },

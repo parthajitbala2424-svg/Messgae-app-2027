@@ -1,10 +1,20 @@
 package com.example.ui.main
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
+import com.example.MainActivity
+import com.example.R
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
@@ -16,8 +26,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -54,6 +71,7 @@ import com.example.ui.components.ExternalChannel
 import com.example.ui.components.InAppNotificationBannerData
 import com.example.ui.components.InAppWebBrowserDialog
 import com.example.ui.components.NotificationSoundStudioSheet
+import com.example.ui.components.QrScannerDialog
 import com.example.ui.components.WebLinkToolsSheet
 import com.example.ui.contacts.ContactsScreen
 import com.example.ui.meeting.MeetingRoomDialog
@@ -69,6 +87,7 @@ import com.example.util.SocialBridge
 import com.example.util.SoundEffectsEngine
 import com.example.util.UpdateCheckResult
 import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -106,6 +125,7 @@ fun MainAppScreen(
     var activeBrowserUrl by remember { mutableStateOf<String?>(null) }
     var showWebLinkTools by remember { mutableStateOf(false) }
     var showAiStudio by remember { mutableStateOf(false) }
+    var showQrScanner by remember { mutableStateOf(false) }
 
     var chats by remember { mutableStateOf<List<ChatThread>>(emptyList()) }
     var allUsers by remember { mutableStateOf<List<UserProfile>>(emptyList()) }
@@ -140,6 +160,7 @@ fun MainAppScreen(
 
     val appLockPrefs = remember { AppLockPreferences(context) }
     var isAppLockEnabled by remember { mutableStateOf(appLockPrefs.isLockEnabled()) }
+    var isBiometricEnabled by remember { mutableStateOf(appLockPrefs.isBiometricEnabled()) }
     var isAppUnlocked by remember { mutableStateOf(!appLockPrefs.isLockEnabled()) }
 
     val quickTemplatesPrefs = remember { QuickTemplatesPreferences(context) }
@@ -240,6 +261,13 @@ fun MainAppScreen(
             chatRepository.updatePresence(user.uid, profile.showOnlineStatus)
         }
         userProfile = profile
+        try {
+            FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+                if (!token.isNullOrBlank()) {
+                    scope.launch { chatRepository.updateFcmToken(user.uid, token) }
+                }
+            }
+        } catch (_: Exception) {}
     }
 
     DisposableEffect(lifecycleOwner, currentUserId, onlineVisibilityEnabled) {
@@ -301,7 +329,8 @@ fun MainAppScreen(
                             else -> chat.participantNames.entries.firstOrNull { it.key != currentUserId }?.value ?: "New Message"
                         }
                         val otherUid = chat.participants.firstOrNull { it != currentUserId }
-                        val photo = if (!chat.group && !chat.aiChat && otherUid != null) chat.participantPhotos[otherUid] ?: "" else ""
+                        val livePhoto = otherUid?.let { uid -> allUsers.firstOrNull { it.uid == uid }?.photoUrl?.takeIf { it.isNotBlank() } }
+                        val photo = if (!chat.group && !chat.aiChat && otherUid != null) (livePhoto ?: chat.participantPhotos[otherUid] ?: "") else ""
                         floatingBanner = InAppNotificationBannerData(
                             chatId = chat.id,
                             chatTitle = title,
@@ -607,6 +636,26 @@ fun MainAppScreen(
         }
     }
 
+    val pinChatShortcut: (String, String) -> Unit = { targetChatId, targetTitle ->
+        if (ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
+            val shortcutIntent = Intent(context, MainActivity::class.java).apply {
+                action = Intent.ACTION_VIEW
+                putExtra(ChatNotificationHelper.EXTRA_CHAT_ID, targetChatId)
+                putExtra(ChatNotificationHelper.EXTRA_CHAT_TITLE, targetTitle)
+            }
+            val shortcut = ShortcutInfoCompat.Builder(context, "chat_${targetChatId.take(24)}")
+                .setShortLabel(targetTitle.take(24).ifBlank { "ChatWave" })
+                .setLongLabel("Chat with $targetTitle")
+                .setIcon(IconCompat.createWithResource(context, R.mipmap.ic_launcher))
+                .setIntent(shortcutIntent)
+                .build()
+            ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
+            scope.launch { snackbarHostState.showSnackbar("Shortcut pin requested for $targetTitle") }
+        } else {
+            scope.launch { snackbarHostState.showSnackbar("Launcher does not support pinned shortcuts.") }
+        }
+    }
+
     val availableUpdate = (latestUpdateResult as? UpdateCheckResult.UpdateAvailable)?.release
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -760,6 +809,12 @@ fun MainAppScreen(
                         chatRepository.stopLiveLocationMessage(screen.chatId, msgId)
                         if (activeLiveLocMsg?.second == msgId) activeLiveLocMsg = null
                     },
+                    onTranscribeAudio = { base64Audio ->
+                        chatRepository.transcribeAudioMessageWithAi(base64Audio)
+                    },
+                    onPinToHomeScreen = {
+                        pinChatShortcut(screen.chatId, screen.title)
+                    },
                     onBack = { currentScreen = Screen.MainNav },
                     compressImage = { uri -> chatRepository.compressImageToBase64(context, uri) },
                     readAttachment = { uri -> chatRepository.readFileWithMetadata(context, uri) },
@@ -824,7 +879,9 @@ fun MainAppScreen(
                                     onDeleteCustomFolder = { id ->
                                         customFolders = customFoldersPrefs.deleteFolder(id)
                                     },
-                                    onOpenChannels = { selectedTab = 1 }
+                                    onOpenChannels = { selectedTab = 1 },
+                                    onOpenQrScanner = { showQrScanner = true },
+                                    onPinChatShortcut = { chat, title -> pinChatShortcut(chat.id, title) }
                                 )
                                 1 -> ChannelsScreen(
                                     currentUser = fallbackProfile,
@@ -858,6 +915,7 @@ fun MainAppScreen(
                                 )
                                 2 -> StatusScreen(
                                     currentUser = fallbackProfile,
+                                    allUsers = allUsers,
                                     statuses = statuses,
                                     onPostStatus = { text, img, colorHex ->
                                         chatRepository.postStatusStory(fallbackProfile, text, img, colorHex)
@@ -881,7 +939,8 @@ fun MainAppScreen(
                                         omniBridgeState = OmniBridgeState(channel = ch, phone = ph, instagram = ig)
                                     },
                                     onOpenMeetings = { showNewMeetingSheet = true },
-                                    onJoinMeeting = handleJoinMeeting
+                                    onJoinMeeting = handleJoinMeeting,
+                                    onOpenQrScanner = { showQrScanner = true }
                                 )
                                 else -> ProfileScreen(
                                     user = user,
@@ -895,26 +954,36 @@ fun MainAppScreen(
                                     hasUpdateAvailable = availableUpdate != null,
                                     onOpenUpdateSheet = { showUpdateSheet = true },
                                     isAppLockEnabled = isAppLockEnabled,
-                                    onEnableAppLock = { pin ->
-                                        appLockPrefs.enablePin(pin)
+                                    isBiometricEnabled = isBiometricEnabled,
+                                    onEnableAppLock = { pin, useBio ->
+                                        appLockPrefs.enablePin(pin, useBio)
                                         isAppLockEnabled = true
+                                        isBiometricEnabled = useBio
                                         isAppUnlocked = true
-                                        scope.launch { snackbarHostState.showSnackbar("Privacy PIN Lock enabled!") }
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(
+                                                if (useBio) "PIN & Biometric Lock enabled!" else "Privacy PIN Lock enabled!"
+                                            )
+                                        }
                                     },
                                     onDisableAppLock = {
                                         appLockPrefs.disableLock()
                                         isAppLockEnabled = false
+                                        isBiometricEnabled = false
                                         isAppUnlocked = true
-                                        scope.launch { snackbarHostState.showSnackbar("Privacy PIN Lock disabled.") }
+                                        scope.launch { snackbarHostState.showSnackbar("Privacy Lock disabled.") }
                                     },
+                                    onOpenQrScanner = { showQrScanner = true },
                                     onOpenSavedVault = handleOpenSavedVault,
-                                    onUpdateProfile = { newName, newUsername, newPhone, newInstagram, newBio, online, receipts, showOnline ->
+                                    compressAvatar = { uri -> chatRepository.compressAvatarToBase64(context, uri) },
+                                    onUpdateProfile = { newName, newUsername, newPhone, newInstagram, newBio, newPhotoUrl, online, receipts, showOnline ->
                                         val updated = fallbackProfile.copy(
                                             name = newName.trim().ifBlank { fallbackProfile.name },
                                             username = newUsername.lowercase().removePrefix("@").trim(),
                                             phoneNumber = newPhone.trim(),
                                             instagramHandle = newInstagram.lowercase().removePrefix("@").trim(),
                                             status = newBio.trim(),
+                                            photoUrl = newPhotoUrl,
                                             online = online,
                                             showReadReceipts = receipts,
                                             showOnlineStatus = showOnline
@@ -984,60 +1053,76 @@ fun MainAppScreen(
                             tabContent(Modifier.weight(1f).fillMaxHeight().navigationBarsPadding())
                         }
                     } else {
-                        Scaffold(
-                            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                            bottomBar = {
-                                Surface(
-                                    shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
-                                    tonalElevation = 8.dp,
-                                    shadowElevation = 10.dp
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            tabContent(Modifier.fillMaxSize().padding(bottom = 76.dp))
+
+                            // Futuristic Floating Glass Capsule Dock (8:16 Safe)
+                            Surface(
+                                shape = RoundedCornerShape(28.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                                tonalElevation = 10.dp,
+                                shadowElevation = 14.dp,
+                                border = BorderStroke(
+                                    1.dp,
+                                    Brush.horizontalGradient(
+                                        listOf(
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)
+                                        )
+                                    )
+                                ),
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .navigationBarsPadding()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .fillMaxWidth()
+                                    .widthIn(max = 520.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)) {
-                                        NavigationBarItem(
-                                            selected = selectedTab == 0,
-                                            onClick = { selectedTab = 0 },
-                                            icon = {
-                                                BadgedBox(
-                                                    badge = {
-                                                        if (totalUnread > 0) {
-                                                            Badge { Text(if (totalUnread > 99) "99+" else "$totalUnread") }
-                                                        }
-                                                    }
-                                                ) {
-                                                    Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Chats")
-                                                }
-                                            },
-                                            label = { Text("Chats") }
-                                        )
-                                        NavigationBarItem(
-                                            selected = selectedTab == 1,
-                                            onClick = { selectedTab = 1 },
-                                            icon = { Icon(Icons.Default.Campaign, contentDescription = "Channels") },
-                                            label = { Text("Channels") }
-                                        )
-                                        NavigationBarItem(
-                                            selected = selectedTab == 2,
-                                            onClick = { selectedTab = 2 },
-                                            icon = { Icon(Icons.Default.AutoAwesomeMotion, contentDescription = "Status") },
-                                            label = { Text("Status") }
-                                        )
-                                        NavigationBarItem(
-                                            selected = selectedTab == 3,
-                                            onClick = { selectedTab = 3 },
-                                            icon = { Icon(Icons.Default.Contacts, contentDescription = "People") },
-                                            label = { Text("People") }
-                                        )
-                                        NavigationBarItem(
-                                            selected = selectedTab == 4,
-                                            onClick = { selectedTab = 4 },
-                                            icon = { Icon(Icons.Default.Person, contentDescription = "Profile") },
-                                            label = { Text("Profile") }
-                                        )
-                                    }
+                                    DockNavItem(
+                                        label = "Chats",
+                                        icon = Icons.AutoMirrored.Filled.Chat,
+                                        selected = selectedTab == 0,
+                                        badgeCount = totalUnread,
+                                        onClick = { selectedTab = 0 },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    DockNavItem(
+                                        label = "Channels",
+                                        icon = Icons.Default.Campaign,
+                                        selected = selectedTab == 1,
+                                        onClick = { selectedTab = 1 },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    DockNavItem(
+                                        label = "Status",
+                                        icon = Icons.Default.AutoAwesomeMotion,
+                                        selected = selectedTab == 2,
+                                        onClick = { selectedTab = 2 },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    DockNavItem(
+                                        label = "People",
+                                        icon = Icons.Default.Contacts,
+                                        selected = selectedTab == 3,
+                                        onClick = { selectedTab = 3 },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    DockNavItem(
+                                        label = "Profile",
+                                        icon = Icons.Default.Person,
+                                        selected = selectedTab == 4,
+                                        onClick = { selectedTab = 4 },
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
                             }
-                        ) { innerPadding ->
-                            tabContent(Modifier.fillMaxSize().padding(innerPadding))
                         }
                     }
                 }
@@ -1060,7 +1145,7 @@ fun MainAppScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 72.dp)
+                .padding(bottom = 86.dp)
         )
     }
 
@@ -1311,10 +1396,104 @@ fun MainAppScreen(
         )
     }
 
+    if (showQrScanner) {
+        QrScannerDialog(
+            onQrDetected = { raw ->
+                showQrScanner = false
+                when {
+                    raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true) -> {
+                        activeBrowserUrl = raw
+                    }
+                    else -> {
+                        val handle = raw
+                            .substringAfter("chatwave://connect/", raw)
+                            .substringAfter("chatwave://user/", raw)
+                            .trim()
+                            .removePrefix("@")
+                            .lowercase()
+                        scope.launch {
+                            try {
+                                val localMatch = allUsers.firstOrNull {
+                                    it.username.lowercase() == handle || it.uid == handle
+                                }
+                                val found = localMatch ?: chatRepository.searchUsers(handle, currentUserId).firstOrNull()
+                                if (found != null) {
+                                    val chatId = chatRepository.getOrCreateChat(fallbackProfile, found)
+                                    currentScreen = Screen.Room(chatId, found.name.ifBlank { found.username })
+                                } else {
+                                    snackbarHostState.showSnackbar("QR scanned: @$handle (user not found)")
+                                }
+                            } catch (e: Exception) {
+                                snackbarHostState.showSnackbar("QR scan failed: ${e.localizedMessage ?: "Error"}")
+                            }
+                        }
+                    }
+                }
+            },
+            onDismiss = { showQrScanner = false }
+        )
+    }
+
     if (isAppLockEnabled && !isAppUnlocked) {
         AppLockOverlay(
+            biometricEnabled = isBiometricEnabled,
             onVerifyPin = { input -> appLockPrefs.verifyPin(input) },
             onUnlocked = { isAppUnlocked = true }
+        )
+    }
+}
+
+@Composable
+private fun DockNavItem(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    badgeCount: Int = 0
+) {
+    val activeBg = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+    val contentTint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+        modifier = modifier
+            .heightIn(min = 50.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(activeBg)
+            .clickable(onClick = onClick)
+            .padding(vertical = 5.dp, horizontal = 2.dp)
+    ) {
+        BadgedBox(
+            badge = {
+                if (badgeCount > 0) {
+                    Badge {
+                        Text(
+                            text = if (badgeCount > 99) "99+" else "$badgeCount",
+                            fontSize = 9.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = contentTint,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = contentTint,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Clip
         )
     }
 }

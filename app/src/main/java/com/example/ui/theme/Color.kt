@@ -324,15 +324,46 @@ enum class ChatWaveThemePreset(
         darkOutgoingBubble = Color(0xFF14532D),
         darkOutgoingBubbleEnd = Color(0xFF0D3D20),
         darkWallpaper = Color(0xFF0A110C)
+    ),
+    QUANTUM_AURORA(
+        id = "quantum",
+        title = "Quantum Aurora",
+        tagline = "Futuristic cyan & neon indigo",
+        swatchPrimary = Color(0xFF0284C7),
+        swatchSecondary = Color(0xFF7C3AED),
+        lightPrimary = Color(0xFF0284C7),
+        lightOnPrimary = Color(0xFFFFFFFF),
+        lightPrimaryContainer = Color(0xFFE0F2FE),
+        lightOnPrimaryContainer = Color(0xFF001E30),
+        lightSecondary = Color(0xFF6366F1),
+        lightSecondaryContainer = Color(0xFFE8EAFE),
+        lightBackground = Color(0xFFF3F6FC),
+        lightSurface = Color(0xFFFFFFFF),
+        lightSurfaceVariant = Color(0xFFE7EEF9),
+        lightOutgoingBubble = Color(0xFFDBEAFE),
+        lightOutgoingBubbleEnd = Color(0xFFE0E7FF),
+        lightWallpaper = Color(0xFFEAF0FA),
+        darkPrimary = Color(0xFF38BDF8),
+        darkOnPrimary = Color(0xFF002336),
+        darkPrimaryContainer = Color(0xFF0B3B5B),
+        darkOnPrimaryContainer = Color(0xFFCAE9FF),
+        darkSecondary = Color(0xFFA78BFA),
+        darkSecondaryContainer = Color(0xFF2A245C),
+        darkBackground = Color(0xFF070B14),
+        darkSurface = Color(0xFF0F172A),
+        darkSurfaceVariant = Color(0xFF1A243C),
+        darkOutgoingBubble = Color(0xFF0E4A73),
+        darkOutgoingBubbleEnd = Color(0xFF2E2A6E),
+        darkWallpaper = Color(0xFF060A12)
     );
 
     companion object {
-        fun fromId(id: String): ChatWaveThemePreset = entries.firstOrNull { it.id == id } ?: EMERALD_PULSE
+        fun fromId(id: String): ChatWaveThemePreset = entries.firstOrNull { it.id == id } ?: QUANTUM_AURORA
     }
 }
 
 data class AppAppearanceConfig(
-    val themePreset: ChatWaveThemePreset = ChatWaveThemePreset.EMERALD_PULSE,
+    val themePreset: ChatWaveThemePreset = ChatWaveThemePreset.QUANTUM_AURORA,
     val darkMode: DarkModeOption = DarkModeOption.SYSTEM,
     val amoledBlack: Boolean = false,
     val wallpaperStyle: ChatWallpaperStyle = ChatWallpaperStyle.AURORA,

@@ -566,8 +566,9 @@ fun ChatVaultInfoSheet(
 
                         if (chatThread != null) {
                             items(chatThread.participants) { uid ->
-                                val memberName = chatThread.participantNames[uid] ?: "Member"
-                                val photo = chatThread.participantPhotos[uid] ?: ""
+                                val liveUser = allUsers.firstOrNull { it.uid == uid }
+                                val memberName = liveUser?.name?.ifBlank { liveUser.username } ?: chatThread.participantNames[uid] ?: "Member"
+                                val photo = liveUser?.photoUrl?.takeIf { it.isNotBlank() } ?: chatThread.participantPhotos[uid] ?: ""
                                 ListItem(
                                     leadingContent = { UserAvatar(name = memberName, photoUrl = photo, size = 36.dp) },
                                     headlineContent = { Text(memberName) },

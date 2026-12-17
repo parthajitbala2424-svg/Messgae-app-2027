@@ -53,7 +53,8 @@ fun ContactsScreen(
     onStartCall: suspend (UserProfile, String) -> Unit,
     onOpenSocialBridge: (channel: ExternalChannel, phone: String, instagram: String) -> Unit,
     onOpenMeetings: () -> Unit = {},
-    onJoinMeeting: (String) -> Unit = {}
+    onJoinMeeting: (String) -> Unit = {},
+    onOpenQrScanner: () -> Unit = {}
 ) {
     var selectedHubTab by remember { mutableStateOf(PeopleHubTab.CONTACTS) }
     var query by remember { mutableStateOf("") }
@@ -82,6 +83,13 @@ fun ContactsScreen(
                 title = "People & Calls Hub",
                 subtitle = "${allUsers.size} contacts • ${recentCalls.size} calls • ${activeMeetings.size} live rooms",
                 actions = {
+                    HeaderFrostedIconButton(
+                        onClick = onOpenQrScanner,
+                        contentDescription = "Scan QR Code",
+                        modifier = Modifier.testTag("contacts_qr_scanner_btn")
+                    ) {
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan QR Code")
+                    }
                     HeaderFrostedIconButton(
                         onClick = onOpenMeetings,
                         contentDescription = "New Meeting",
@@ -383,64 +391,77 @@ private fun ContactHubCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                FilledTonalButton(
-                    onClick = onStartChat,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .minimumInteractiveComponentSize()
-                        .height(38.dp)
+            Spacer(modifier = Modifier.height(10.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Chat", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    FilledTonalButton(
+                        onClick = onStartChat,
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .minimumInteractiveComponentSize()
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Message", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                    FilledTonalButton(
+                        onClick = { onOpenSocialBridge(ExternalChannel.WHATSAPP) },
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = Color(0xFF25D366).copy(alpha = 0.16f),
+                            contentColor = Color(0xFF128C7E)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .minimumInteractiveComponentSize()
+                    ) {
+                        Icon(Icons.Default.Forum, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("WhatsApp", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
                 }
-                FilledTonalButton(
-                    onClick = { onOpenSocialBridge(ExternalChannel.WHATSAPP) },
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = Color(0xFF25D366).copy(alpha = 0.16f),
-                        contentColor = Color(0xFF128C7E)
-                    ),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .minimumInteractiveComponentSize()
-                        .height(38.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("WhatsApp", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                }
-                FilledTonalButton(
-                    onClick = { onOpenSocialBridge(ExternalChannel.INSTAGRAM) },
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = Color(0xFFC13584).copy(alpha = 0.16f),
-                        contentColor = Color(0xFFC13584)
-                    ),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .minimumInteractiveComponentSize()
-                        .height(38.dp)
-                ) {
-                    Text("Instagram", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                }
-                FilledTonalButton(
-                    onClick = { onOpenSocialBridge(ExternalChannel.SMS) },
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = Color(0xFF0284C7).copy(alpha = 0.16f),
-                        contentColor = Color(0xFF0284C7)
-                    ),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    modifier = Modifier
-                        .weight(0.85f)
-                        .minimumInteractiveComponentSize()
-                        .height(38.dp)
-                ) {
-                    Text("SMS", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    FilledTonalButton(
+                        onClick = { onOpenSocialBridge(ExternalChannel.INSTAGRAM) },
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = Color(0xFFC13584).copy(alpha = 0.16f),
+                            contentColor = Color(0xFFC13584)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .minimumInteractiveComponentSize()
+                    ) {
+                        Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Instagram", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                    FilledTonalButton(
+                        onClick = { onOpenSocialBridge(ExternalChannel.SMS) },
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = Color(0xFF0284C7).copy(alpha = 0.16f),
+                            contentColor = Color(0xFF0284C7)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .minimumInteractiveComponentSize()
+                    ) {
+                        Icon(Icons.Default.Sms, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("SMS", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
                 }
             }
         }

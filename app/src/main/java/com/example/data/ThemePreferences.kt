@@ -11,7 +11,7 @@ class ThemePreferences(context: Context) {
     private val prefs = context.getSharedPreferences("chatwave_appearance", Context.MODE_PRIVATE)
 
     fun load(): AppAppearanceConfig {
-        val themeId = prefs.getString(KEY_THEME_ID, ChatWaveThemePreset.EMERALD_PULSE.id) ?: ChatWaveThemePreset.EMERALD_PULSE.id
+        val themeId = prefs.getString(KEY_THEME_ID, ChatWaveThemePreset.QUANTUM_AURORA.id) ?: ChatWaveThemePreset.QUANTUM_AURORA.id
         val darkModeId = prefs.getInt(KEY_DARK_MODE, DarkModeOption.SYSTEM.id)
         val amoled = prefs.getBoolean(KEY_AMOLED_BLACK, false)
         val wallpaperId = prefs.getString(KEY_WALLPAPER_ID, ChatWallpaperStyle.AURORA.id) ?: ChatWallpaperStyle.AURORA.id

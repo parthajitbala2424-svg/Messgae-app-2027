@@ -1,10 +1,14 @@
 package com.example
 
+import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
-import androidx.activity.ComponentActivity
+import android.util.Rational
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,6 +16,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.fragment.app.FragmentActivity
 import com.example.data.ChatRepository
 import com.example.data.ThemePreferences
 import com.example.ui.auth.AuthScreen
@@ -30,6 +35,10 @@ private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
 private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store."
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
+
+val LocalIsInPipMode = compositionLocalOf { false }
+val LocalPipTrigger = compositionLocalOf<() -> Unit> { {} }
+val LocalSetPipEligible = compositionLocalOf<(Boolean) -> Unit> { {} }
 
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
@@ -78,9 +87,11 @@ fun configureAppCheck(context: Context, intent: Intent?) {
     }
 }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private var pendingChatTarget by mutableStateOf<Pair<String, String>?>(null)
     private var pendingCallId by mutableStateOf<String?>(null)
+    private var isInPipMode by mutableStateOf(false)
+    private var isPipEligible by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -97,42 +108,97 @@ class MainActivity : ComponentActivity() {
         setContent {
             var appearanceConfig by remember { mutableStateOf(initialAppearance) }
 
-            MyApplicationTheme(appearanceConfig = appearanceConfig) {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
-                    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+            CompositionLocalProvider(
+                LocalIsInPipMode provides isInPipMode,
+                LocalPipTrigger provides { triggerPipMode() },
+                LocalSetPipEligible provides { eligible ->
+                    isPipEligible = eligible
+                    updatePipParams(eligible)
+                }
+            ) {
+                MyApplicationTheme(appearanceConfig = appearanceConfig) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.background
+                    ) {
+                        var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
 
-                    if (currentUser == null) {
-                        AuthScreen(onSignInSuccess = {
-                            currentUser = Firebase.auth.currentUser
-                        })
-                    } else {
-                        val user = currentUser!!
-                        key(user.uid) {
-                            MainAppScreen(
-                                user = user,
-                                chatRepository = chatRepository,
-                                appearanceConfig = appearanceConfig,
-                                onUpdateAppearance = { updated ->
-                                    appearanceConfig = updated
-                                    themePreferences.save(updated)
-                                },
-                                deepLinkChat = pendingChatTarget,
-                                onConsumeDeepLinkChat = { pendingChatTarget = null },
-                                deepLinkCallId = pendingCallId,
-                                onConsumeDeepLinkCall = { pendingCallId = null },
-                                onSignOut = {
-                                    Firebase.auth.signOut()
-                                    currentUser = null
-                                }
-                            )
+                        if (currentUser == null) {
+                            AuthScreen(onSignInSuccess = {
+                                currentUser = Firebase.auth.currentUser
+                            })
+                        } else {
+                            val user = currentUser!!
+                            key(user.uid) {
+                                MainAppScreen(
+                                    user = user,
+                                    chatRepository = chatRepository,
+                                    appearanceConfig = appearanceConfig,
+                                    onUpdateAppearance = { updated ->
+                                        appearanceConfig = updated
+                                        themePreferences.save(updated)
+                                    },
+                                    deepLinkChat = pendingChatTarget,
+                                    onConsumeDeepLinkChat = { pendingChatTarget = null },
+                                    deepLinkCallId = pendingCallId,
+                                    onConsumeDeepLinkCall = { pendingCallId = null },
+                                    onSignOut = {
+                                        Firebase.auth.signOut()
+                                        currentUser = null
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    private fun buildPipParams(autoEnter: Boolean): PictureInPictureParams? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return null
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(9, 16))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnter)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    private fun updatePipParams(eligible: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                buildPipParams(eligible)?.let { setPictureInPictureParams(it) }
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun triggerPipMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isPipEligible) {
+            try {
+                buildPipParams(true)?.let { enterPictureInPictureMode(it) }
+            } catch (e: Exception) {
+                Log.w("MainActivityPiP", "Unable to enter PiP: ${e.message}")
+            }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S && isPipEligible) {
+            triggerPipMode()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipMode = isInPictureInPictureMode
     }
 
     override fun onNewIntent(intent: Intent) {

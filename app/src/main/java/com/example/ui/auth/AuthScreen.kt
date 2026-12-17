@@ -2,10 +2,14 @@ package com.example.ui.auth
 
 import android.content.Context
 import android.util.Log
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -20,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -62,21 +67,22 @@ fun AuthScreen(onSignInSuccess: () -> Unit = {}) {
             .drawBehind {
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(primary.copy(alpha = 0.24f), primary.copy(alpha = 0f)),
+                        colors = listOf(primary.copy(alpha = 0.28f), primary.copy(alpha = 0f)),
                         center = Offset(size.width * 0.15f, size.height * 0.12f),
-                        radius = size.maxDimension * 0.65f
+                        radius = size.maxDimension * 0.68f
                     )
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(secondary.copy(alpha = 0.18f), secondary.copy(alpha = 0f)),
+                        colors = listOf(secondary.copy(alpha = 0.22f), secondary.copy(alpha = 0f)),
                         center = Offset(size.width * 0.9f, size.height * 0.85f),
-                        radius = size.maxDimension * 0.55f
+                        radius = size.maxDimension * 0.58f
                     )
                 )
             }
             .systemBarsPadding()
-            .padding(24.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 20.dp),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -88,57 +94,74 @@ fun AuthScreen(onSignInSuccess: () -> Unit = {}) {
         ) {
             Box(
                 modifier = Modifier
-                    .size(96.dp)
-                    .clip(RoundedCornerShape(28.dp))
+                    .size(88.dp)
+                    .clip(RoundedCornerShape(26.dp))
                     .background(
                         Brush.linearGradient(listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd))
-                    ),
+                    )
+                    .border(1.5.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(26.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.Chat,
                     contentDescription = "ChatWave Logo",
-                    modifier = Modifier.size(48.dp),
-                    tint = MaterialTheme.colorScheme.onPrimary
+                    modifier = Modifier.size(44.dp),
+                    tint = Color.White
                 )
             }
 
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
-            Text(
-                text = "ChatWave",
-                style = MaterialTheme.typography.headlineLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "ChatWave",
+                    style = MaterialTheme.typography.headlineLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = primary.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, primary.copy(alpha = 0.35f))
+                ) {
+                    Text(
+                        text = "NEXT",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = primary,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Next-gen real-time messaging, voice, polls, stories & AI assistant.",
+                text = "HD Video Calls, Channels, Live Location, Stories & Gemini Copilot.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(26.dp))
+            Spacer(modifier = Modifier.height(22.dp))
 
             Card(
                 shape = RoundedCornerShape(22.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(18.dp),
+                    modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    FeatureRow(Icons.Default.Palette, "8+ Custom Themes & AMOLED Dark", "Personalize bubbles, colors & wallpapers")
-                    FeatureRow(Icons.Default.Poll, "Groups, Live Polls & 24h Stories", "Instant sync with voice notes & files")
-                    FeatureRow(Icons.Default.AutoAwesome, "Built-in Gemini AI Copilot", "Smart replies, chat summary & BN↔EN translation")
+                    FeatureRow(Icons.Default.Palette, "Quantum Themes & AMOLED Glass", "Customize bubbles, wallpapers & DP studio")
+                    FeatureRow(Icons.Default.Poll, "Channels, Polls, Stories & Tasks", "Real-time sync with HD video & sketchboard")
+                    FeatureRow(Icons.Default.AutoAwesome, "Built-in Gemini AI Copilot", "Smart replies, chat summary & BN↔EN translate")
                     FeatureRow(Icons.Default.Security, "Secured with Google Sign-In", "Protected real-time cloud sync")
                 }
             }
 
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(24.dp))
 
             if (isLoading) {
                 CircularProgressIndicator()
@@ -186,7 +209,7 @@ fun AuthScreen(onSignInSuccess: () -> Unit = {}) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(54.dp),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary
                     )

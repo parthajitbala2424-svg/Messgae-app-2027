@@ -31,6 +31,7 @@ import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import com.google.firebase.firestore.DocumentSnapshot
@@ -112,9 +113,32 @@ class ChatRepository(context: Context) {
         }
     }
 
+    private suspend fun runAiContent(promptContent: com.google.firebase.ai.type.Content): String {
+        return try {
+            withTimeout(25_000L) {
+                primaryAiModel.generateContent(promptContent).text?.trim().orEmpty()
+            }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            withTimeout(35_000L) {
+                fallbackAiModel.generateContent(promptContent).text?.trim().orEmpty()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) throw e
+            currentCoroutineContext().ensureActive()
+            withTimeout(35_000L) {
+                fallbackAiModel.generateContent(promptContent).text?.trim().orEmpty()
+            }
+        }
+    }
+
     suspend fun saveOrUpdateUser(user: UserProfile) {
+        val cleanName = user.name.trim()
         val data = mapOf(
-            "name" to user.name,
+            "uid" to user.uid,
+            "name" to cleanName,
             "email" to user.email.lowercase(),
             "username" to user.username.lowercase().removePrefix("@").trim(),
             "phoneNumber" to user.phoneNumber.trim(),
@@ -127,6 +151,30 @@ class ChatRepository(context: Context) {
             "lastSeen" to FieldValue.serverTimestamp()
         )
         firestore.collection("users").document(user.uid).set(data, SetOptions.merge()).await()
+
+        // Best-effort sync of updated DP and display name across user's chat threads
+        try {
+            val chatDocs = firestore.collection("chats")
+                .whereArrayContains("participants", user.uid)
+                .get()
+                .await()
+            chatDocs.documents.forEach { doc ->
+                val isVault = doc.getBoolean("savedVault") == true || doc.id.startsWith("vault_")
+                if (!isVault) {
+                    val updates = mutableMapOf<String, Any>(
+                        "participantPhotos.${user.uid}" to user.photoUrl
+                    )
+                    if (cleanName.isNotBlank()) {
+                        updates["participantNames.${user.uid}"] = cleanName
+                    }
+                    doc.reference.update(updates)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("ChatRepo", "Profile chat sync warning: ${e.message}")
+        }
     }
 
     suspend fun updatePresence(uid: String, online: Boolean) {
@@ -143,6 +191,19 @@ class ChatRepository(context: Context) {
             throw e
         } catch (e: Exception) {
             Log.w("ChatRepo", "Presence update skipped: ${e.message}")
+        }
+    }
+
+    suspend fun updateFcmToken(uid: String, token: String) {
+        if (uid.isBlank() || token.isBlank()) return
+        try {
+            firestore.collection("users").document(uid)
+                .set(mapOf("fcmToken" to token), SetOptions.merge())
+                .await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("ChatRepo", "FCM token sync skipped: ${e.message}")
         }
     }
 
@@ -1737,6 +1798,28 @@ class ChatRepository(context: Context) {
         }
     }
 
+    suspend fun transcribeAudioMessageWithAi(base64Audio: String): String {
+        if (base64Audio.isBlank()) return "Empty audio note."
+        return try {
+            val bytes = Base64.decode(base64Audio, Base64.DEFAULT)
+            if (bytes.isEmpty() || bytes.size > 15_000_000) {
+                return "Audio size is out of supported range."
+            }
+            val audioPrompt = content {
+                inlineData(bytes = bytes, mimeType = "audio/mp4")
+                text(
+                    "Listen carefully to this voice message and transcribe what was said cleanly in its original language (e.g., Bengali, English, or Hindi). " +
+                        "If it contains non-English speech, keep the original transcript and optionally add a brief translation on a new line."
+                )
+            }
+            runAiContent(audioPrompt).ifBlank { "No speech detected in voice note." }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            "Transcription failed: ${e.localizedMessage ?: "AI error"}"
+        }
+    }
+
     fun observeStatuses(): Flow<List<StatusStory>> = callbackFlow {
         val cutoffMillis = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
         val listener = firestore.collection("statuses")
@@ -1843,6 +1926,38 @@ class ChatRepository(context: Context) {
             if (bytes.size > 750_000) return@withContext null
             Base64.encodeToString(bytes, Base64.NO_WRAP)
         } catch (e: Exception) {
+            null
+        }
+    }
+
+    suspend fun compressAvatarToBase64(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
+        try {
+            val inputStream: InputStream? = context.contentResolver.openInputStream(uri)
+            val original = BitmapFactory.decodeStream(inputStream)
+            inputStream?.close()
+            if (original == null) return@withContext null
+
+            val side = minOf(original.width, original.height).coerceAtLeast(1)
+            val xOff = ((original.width - side) / 2).coerceAtLeast(0)
+            val yOff = ((original.height - side) / 2).coerceAtLeast(0)
+            val cropped = Bitmap.createBitmap(original, xOff, yOff, side, side)
+            if (cropped != original) original.recycle()
+
+            val targetSize = 360.coerceAtMost(side)
+            val scaled = if (side != targetSize) {
+                Bitmap.createScaledBitmap(cropped, targetSize, targetSize, true)
+            } else cropped
+            if (scaled != cropped) cropped.recycle()
+
+            val baos = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 78, baos)
+            val bytes = baos.toByteArray()
+            scaled.recycle()
+
+            if (bytes.size > 240_000) return@withContext null
+            "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+        } catch (e: Exception) {
+            Log.e("ChatRepo", "Avatar compression failed", e)
             null
         }
     }

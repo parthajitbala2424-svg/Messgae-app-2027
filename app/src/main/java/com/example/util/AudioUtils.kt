@@ -46,6 +46,15 @@ class VoiceNoteManager(private val context: Context) {
         }
     }
 
+    fun getMaxAmplitudeFraction(): Float {
+        return try {
+            val amp = recorder?.maxAmplitude ?: 0
+            (amp.toFloat() / 24000f).coerceIn(0.10f, 1.0f)
+        } catch (_: Exception) {
+            0.12f
+        }
+    }
+
     /** Returns Pair(base64Audio, durationSeconds) or null if failed/too short. */
     fun stopRecording(): Pair<String, Int>? {
         val mr = recorder ?: return null

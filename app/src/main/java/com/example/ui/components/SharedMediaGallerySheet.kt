@@ -49,7 +49,7 @@ fun SharedMediaGallerySheet(
         messages.filter { !it.deleted && it.fileType == "image" && it.fileData.isNotBlank() }.reversed()
     }
     val docMsgs = remember(messages) {
-        messages.filter { !it.deleted && it.fileType == "document" && it.fileData.isNotBlank() }.reversed()
+        messages.filter { !it.deleted && (it.fileType == "document" || it.fileType == "video") && it.fileData.isNotBlank() }.reversed()
     }
     val voiceMsgs = remember(messages) {
         messages.filter { !it.deleted && it.fileType == "audio" && it.fileData.isNotBlank() }.reversed()
@@ -122,7 +122,7 @@ fun SharedMediaGallerySheet(
                 }
                 1 -> {
                     if (docMsgs.isEmpty()) {
-                        GalleryEmptyState(Icons.Default.Description, "No shared documents yet")
+                        GalleryEmptyState(Icons.Default.Description, "No shared files or clips yet")
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(docMsgs, key = { it.id }) { msg ->
@@ -131,10 +131,14 @@ fun SharedMediaGallerySheet(
                                         modifier = Modifier.padding(12.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Default.InsertDriveFile, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        Icon(
+                                            imageVector = if (msg.fileType == "video") Icons.Default.VideoFile else Icons.Default.InsertDriveFile,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
                                         Spacer(modifier = Modifier.width(10.dp))
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(msg.fileName.ifBlank { "Document" }, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(msg.fileName.ifBlank { if (msg.fileType == "video") "Video Clip" else "Document" }, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             Text("${(msg.fileSize / 1024).coerceAtLeast(1)} KB • ${msg.senderName}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                         IconButton(onClick = { scope.launch { onDownloadFile(msg) } }) {

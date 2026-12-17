@@ -6,6 +6,7 @@ import android.graphics.Rect
 import android.graphics.YuvImage
 import android.util.Base64
 import android.util.Log
+import com.example.data.TurnConfigPreferences
 import com.example.model.IceCandidateData
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,6 +47,9 @@ class WebRtcCallManager(
 
     private val _hasRemoteVideo = MutableStateFlow(false)
     val hasRemoteVideo: StateFlow<Boolean> = _hasRemoteVideo.asStateFlow()
+
+    private val _networkModeLabel = MutableStateFlow("P2P • STUN/TURN")
+    val networkModeLabel: StateFlow<String> = _networkModeLabel.asStateFlow()
 
     private var peerConnectionFactory: PeerConnectionFactory? = null
     private var peerConnection: PeerConnection? = null
@@ -102,28 +106,52 @@ class WebRtcCallManager(
 
     private fun createPeerConnection() {
         val factory = peerConnectionFactory ?: return
-        val iceServers = listOf(
-            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
-            PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
-            PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer(),
-            PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
-            PeerConnection.IceServer.builder("turn:openrelay.metered.ca:80")
-                .setUsername("openrelay")
-                .setPassword("openrelay")
-                .createIceServer(),
-            PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443")
-                .setUsername("openrelay")
-                .setPassword("openrelay")
-                .createIceServer(),
-            PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443?transport=tcp")
-                .setUsername("openrelay")
-                .setPassword("openrelay")
-                .createIceServer()
+        val turnCfg = TurnConfigPreferences(context).load()
+        val iceServers = mutableListOf<PeerConnection.IceServer>()
+
+        if (turnCfg.customTurnUrl.isNotBlank()) {
+            val builder = PeerConnection.IceServer.builder(turnCfg.customTurnUrl.trim())
+            if (turnCfg.username.isNotBlank()) builder.setUsername(turnCfg.username.trim())
+            if (turnCfg.password.isNotBlank()) builder.setPassword(turnCfg.password)
+            iceServers.add(builder.createIceServer())
+        }
+
+        iceServers.addAll(
+            listOf(
+                PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
+                PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
+                PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer(),
+                PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
+                PeerConnection.IceServer.builder("turn:openrelay.metered.ca:80")
+                    .setUsername("openrelay")
+                    .setPassword("openrelay")
+                    .createIceServer(),
+                PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443")
+                    .setUsername("openrelay")
+                    .setPassword("openrelay")
+                    .createIceServer(),
+                PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443?transport=tcp")
+                    .setUsername("openrelay")
+                    .setPassword("openrelay")
+                    .createIceServer()
+            )
         )
+
+        _networkModeLabel.value = when {
+            turnCfg.customTurnUrl.isNotBlank() && turnCfg.relayOnlyMode -> "Custom TURN • Strict"
+            turnCfg.customTurnUrl.isNotBlank() -> "Custom TURN • Hybrid"
+            turnCfg.relayOnlyMode -> "Cloud Relay • Strict"
+            else -> "HD WebRTC • Auto ICE"
+        }
+
         val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
-            iceTransportsType = PeerConnection.IceTransportsType.ALL
+            iceTransportsType = if (turnCfg.relayOnlyMode) {
+                PeerConnection.IceTransportsType.RELAY
+            } else {
+                PeerConnection.IceTransportsType.ALL
+            }
         }
 
         peerConnection = factory.createPeerConnection(rtcConfig, object : PeerConnection.Observer {

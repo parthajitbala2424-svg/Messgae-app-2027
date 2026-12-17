@@ -1,10 +1,13 @@
 package com.example.ui.chat
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -59,9 +62,11 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import java.io.File
 import com.example.data.FileAttachmentPayload
 import com.example.data.ScheduledMessageItem
 import com.example.model.ChatMessage
@@ -151,6 +156,8 @@ fun ChatRoomScreen(
     onToggleTaskItem: suspend (msgId: String, itemId: String, currentlyDone: Boolean) -> Unit = { _, _, _ -> },
     onShareLocation: suspend (lat: Double, lng: Double, label: String, liveMinutes: Int) -> Unit = { _, _, _, _ -> },
     onStopLiveLocation: suspend (msgId: String) -> Unit = {},
+    onTranscribeAudio: suspend (base64Audio: String) -> String = { "" },
+    onPinToHomeScreen: () -> Unit = {},
     onBack: () -> Unit,
     compressImage: suspend (Uri) -> String?,
     readAttachment: suspend (Uri) -> FileAttachmentPayload?,
@@ -213,10 +220,15 @@ fun ChatRoomScreen(
 
     var isRecordingAudio by remember { mutableStateOf(false) }
     var recordingSeconds by remember { mutableStateOf(0) }
+    var recordingWaveBars by remember { mutableStateOf(List(16) { 0.16f }) }
     var playingAudioMsgId by remember { mutableStateOf<String?>(null) }
     var audioPlaybackSpeed by remember { mutableFloatStateOf(voiceManager.playbackSpeed) }
     var audioProgress by remember { mutableFloatStateOf(0f) }
     var smartReplies by remember { mutableStateOf<List<String>>(emptyList()) }
+    val audioTranscripts = remember { mutableStateMapOf<String, String>() }
+    var transcribingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var highlightedMessageId by remember { mutableStateOf<String?>(null) }
+    var fullScreenVideoMessage by remember { mutableStateOf<ChatMessage?>(null) }
 
     LaunchedEffect(playingAudioMsgId) {
         if (playingAudioMsgId == null) {
@@ -232,15 +244,22 @@ fun ChatRoomScreen(
     LaunchedEffect(isRecordingAudio) {
         if (isRecordingAudio) {
             recordingSeconds = 0
+            recordingWaveBars = List(16) { 0.16f }
+            var ticks = 0
             while (isRecordingAudio) {
-                delay(1000)
-                recordingSeconds++
-                if (recordingSeconds >= 60) {
-                    isRecordingAudio = false
-                    val result = voiceManager.stopRecording()
-                    if (result != null) {
-                        onSendMessage("", result.first, "voice_${System.currentTimeMillis()}.m4a", "audio", 0L, result.second, replyToMessage, false, false, isSilentMode)
-                        replyToMessage = null
+                delay(100)
+                ticks++
+                val amp = voiceManager.getMaxAmplitudeFraction()
+                recordingWaveBars = recordingWaveBars.drop(1) + amp
+                if (ticks % 10 == 0) {
+                    recordingSeconds++
+                    if (recordingSeconds >= 60) {
+                        isRecordingAudio = false
+                        val result = voiceManager.stopRecording()
+                        if (result != null) {
+                            onSendMessage("", result.first, "voice_${System.currentTimeMillis()}.m4a", "audio", 0L, result.second, replyToMessage, false, false, isSilentMode)
+                            replyToMessage = null
+                        }
                     }
                 }
             }
@@ -294,6 +313,23 @@ fun ChatRoomScreen(
                     replyToMessage = null
                 } else {
                     snackbarHostState.showSnackbar("Image is too large to send.")
+                }
+            }
+        }
+    }
+
+    val videoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        uri?.let {
+            scope.launch {
+                val payload = readAttachment(it)
+                if (payload != null) {
+                    val clipName = payload.fileName.ifBlank { "Clip_${System.currentTimeMillis()}.mp4" }
+                    onSendMessage("", payload.base64, clipName, "video", payload.fileSize, 0, replyToMessage, false, false, isSilentMode)
+                    replyToMessage = null
+                } else {
+                    snackbarHostState.showSnackbar("Video clip must be under 700 KB to send directly.")
                 }
             }
         }
@@ -392,15 +428,20 @@ fun ChatRoomScreen(
         else -> "tap for info & social$disappearBadge"
     }
 
-    val otherPhoto = remember(chatThread, currentUserId) {
+    val otherPhoto = remember(otherUser, chatThread, currentUserId) {
         val otherUid = chatThread?.participants?.firstOrNull { it != currentUserId }
         if (otherUid != null && chatThread.group != true && chatThread.aiChat != true) {
-            chatThread.participantPhotos[otherUid] ?: ""
+            otherUser?.photoUrl?.takeIf { it.isNotBlank() } ?: chatThread.participantPhotos[otherUid] ?: ""
         } else ""
     }
 
     val bubbleRadius = chatColors.bubbleStyle.radiusDp.dp
-    val effectiveTitle = if (chatThread?.group == true && chatThread.groupName.isNotBlank()) chatThread.groupName else chatTitle
+    val effectiveTitle = when {
+        chatThread?.group == true && chatThread.groupName.isNotBlank() -> chatThread.groupName
+        otherUser != null && chatThread?.group != true && chatThread?.aiChat != true && chatThread?.savedVault != true ->
+            otherUser.name.ifBlank { chatTitle }
+        else -> chatTitle
+    }
     val headerShape = RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp)
 
     Scaffold(
@@ -516,33 +557,37 @@ fun ChatRoomScreen(
                                         Icon(Icons.Default.Videocam, contentDescription = "Video Call")
                                     }
                                 }
-                                HeaderFrostedIconButton(
-                                    onClick = {
-                                        if (!isSummarizing) {
-                                            scope.launch {
-                                                isSummarizing = true
-                                                aiSummaryResult = onSummarizeChat(messages)
-                                                isSummarizing = false
-                                            }
-                                        }
-                                    },
-                                    contentDescription = "AI Catch-up Summary",
-                                    modifier = Modifier.testTag("ai_summarize_button")
-                                ) {
-                                    if (isSummarizing) {
-                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
-                                    } else {
-                                        Icon(Icons.Default.AutoAwesome, contentDescription = "AI Catch-up Summary")
-                                    }
-                                }
                                 Box {
                                     IconButton(onClick = { showMoreMenu = true }) {
-                                        Icon(Icons.Default.MoreVert, contentDescription = "More Options", tint = Color.White)
+                                        if (isSummarizing) {
+                                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                                        } else {
+                                            Icon(Icons.Default.MoreVert, contentDescription = "More Options", tint = Color.White)
+                                        }
                                     }
                                     DropdownMenu(
                                         expanded = showMoreMenu,
                                         onDismissRequest = { showMoreMenu = false }
                                     ) {
+                                        DropdownMenuItem(
+                                            text = { Text("AI Catch-Up Summary") },
+                                            leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                if (!isSummarizing) {
+                                                    scope.launch {
+                                                        isSummarizing = true
+                                                        try {
+                                                            aiSummaryResult = onSummarizeChat(messages)
+                                                        } catch (e: Exception) {
+                                                            snackbarHostState.showSnackbar("Summary error: ${e.localizedMessage}")
+                                                        } finally {
+                                                            isSummarizing = false
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        )
                                         DropdownMenuItem(
                                             text = { Text("Search Messages") },
                                             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
@@ -610,6 +655,58 @@ fun ChatRoomScreen(
                                             onClick = {
                                                 showMoreMenu = false
                                                 onOpenWebLinks()
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Export Chat (.txt)") },
+                                            leadingIcon = { Icon(Icons.Default.SaveAlt, contentDescription = null) },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                scope.launch {
+                                                    val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+                                                    val transcript = buildString {
+                                                        appendLine("ChatWave Transcript • $effectiveTitle")
+                                                        appendLine("Exported: ${fmt.format(Date())}")
+                                                        appendLine("----------------------------------------")
+                                                        messages.filter { !it.deleted }.forEach { m ->
+                                                            val ts = m.timestamp?.toDate()?.let { fmt.format(it) } ?: ""
+                                                            val body = when {
+                                                                m.text.isNotBlank() -> m.text
+                                                                m.fileType == "image" -> "[Photo: ${m.fileName}]"
+                                                                m.fileType == "video" -> "[Video Clip: ${m.fileName}]"
+                                                                m.fileType == "audio" -> "[Voice Note (${m.audioDurationSec}s)]"
+                                                                m.fileType == "poll" -> "[Poll: ${m.pollQuestion}]"
+                                                                m.fileType == "task" -> "[Checklist: ${m.taskTitle}]"
+                                                                m.fileType == "location" -> "[Location: ${m.locationLabel} (${m.latitude}, ${m.longitude})]"
+                                                                else -> "[File: ${m.fileName}]"
+                                                            }
+                                                            appendLine("[$ts] ${m.senderName}: $body")
+                                                        }
+                                                    }
+                                                    val b64 = Base64.encodeToString(transcript.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+                                                    val safeTitle = effectiveTitle.replace(Regex("[^A-Za-z0-9_-]"), "_").take(24).ifBlank { "Chat" }
+                                                    val saved = saveToDownloads(b64, "ChatWave_${safeTitle}.txt", "text/plain")
+                                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                        type = "text/plain"
+                                                        putExtra(Intent.EXTRA_SUBJECT, "ChatWave Transcript - $effectiveTitle")
+                                                        putExtra(Intent.EXTRA_TEXT, transcript)
+                                                    }
+                                                    try {
+                                                        context.startActivity(Intent.createChooser(shareIntent, "Export Chat Transcript"))
+                                                    } catch (_: Exception) {}
+                                                    snackbarHostState.showSnackbar(
+                                                        if (saved) "Transcript saved to Downloads/ChatWave & ready to share"
+                                                        else "Transcript ready to share"
+                                                    )
+                                                }
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Pin to Home Screen") },
+                                            leadingIcon = { Icon(Icons.Default.AddToHomeScreen, contentDescription = null) },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                onPinToHomeScreen()
                                             }
                                         )
                                     }
@@ -810,17 +907,37 @@ fun ChatRoomScreen(
                         }
                         Box(
                             modifier = Modifier
-                                .size(12.dp)
+                                .size(10.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.error)
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Recording voice... 0:${recordingSeconds.toString().padStart(2, '0')}",
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f)
+                            text = "0:${recordingSeconds.toString().padStart(2, '0')}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.error
                         )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(30.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            recordingWaveBars.forEach { frac ->
+                                val barH = (6f + frac * 22f).dp
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(barH)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
                         FloatingActionButton(
                             onClick = {
                                 isRecordingAudio = false
@@ -937,10 +1054,14 @@ fun ChatRoomScreen(
                                     replyToMessage = null
                                     isSpoilerMode = false
                                     scope.launch {
-                                        if (editTarget != null) {
-                                            onEditMessage(editTarget.id, msg)
-                                        } else {
-                                            onSendMessage(msg, "", "", "text", 0L, 0, replyTarget, false, spoilerNow, silentNow)
+                                        try {
+                                            if (editTarget != null) {
+                                                onEditMessage(editTarget.id, msg)
+                                            } else {
+                                                onSendMessage(msg, "", "", "text", 0L, 0, replyTarget, false, spoilerNow, silentNow)
+                                            }
+                                        } catch (e: Exception) {
+                                            snackbarHostState.showSnackbar("Send failed: ${e.localizedMessage ?: "Network error"}")
                                         }
                                     }
                                 },
@@ -1085,10 +1206,18 @@ fun ChatRoomScreen(
                                 .offset { IntOffset(swipeOffset.value.roundToInt(), 0) },
                             horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
                         ) {
+                            val isHighlighted = highlightedMessageId == msg.id
                             Box(
                                 modifier = Modifier
                                     .widthIn(min = 104.dp, max = 304.dp)
                                     .clip(bubbleShape)
+                                    .then(
+                                        if (isHighlighted) {
+                                            Modifier.border(2.dp, Color(0xFFFACC15), bubbleShape)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                                     .then(
                                         if (isMe) {
                                             Modifier.background(
@@ -1106,6 +1235,8 @@ fun ChatRoomScreen(
                                                 revealedSpoilers = revealedSpoilers + msg.id
                                             } else if (!msg.deleted && msg.fileType == "image" && msg.fileData.isNotBlank()) {
                                                 fullScreenImageMessage = msg
+                                            } else if (!msg.deleted && msg.fileType == "video" && msg.fileData.isNotBlank()) {
+                                                fullScreenVideoMessage = msg
                                             }
                                         },
                                         onDoubleClick = {
@@ -1155,6 +1286,22 @@ fun ChatRoomScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(bottom = 6.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                val idx = displayedMessages.indexOfFirst { it.id == msg.replyToId }
+                                                if (idx >= 0) {
+                                                    scope.launch {
+                                                        listState.animateScrollToItem(idx)
+                                                        highlightedMessageId = msg.replyToId
+                                                        delay(1600)
+                                                        if (highlightedMessageId == msg.replyToId) {
+                                                            highlightedMessageId = null
+                                                        }
+                                                    }
+                                                } else {
+                                                    scope.launch { snackbarHostState.showSnackbar("Original message not in current view") }
+                                                }
+                                            }
                                     ) {
                                         Row(modifier = Modifier.padding(6.dp)) {
                                             Box(
@@ -1297,59 +1444,170 @@ fun ChatRoomScreen(
                                             }
                                             Spacer(modifier = Modifier.height(4.dp))
                                         }
-                                        msg.fileType == "audio" && msg.fileData.isNotBlank() -> {
-                                            val isPlaying = playingAudioMsgId == msg.id
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.widthIn(min = 215.dp)
+                                        msg.fileType == "video" && msg.fileData.isNotBlank() -> {
+                                            Surface(
+                                                color = Color(0xFF0F172A),
+                                                shape = RoundedCornerShape(14.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .clickable { fullScreenVideoMessage = msg }
                                             ) {
-                                                IconButton(
-                                                    onClick = {
-                                                        voiceManager.togglePlay(msg.id, msg.fileData) { playingId ->
-                                                            playingAudioMsgId = playingId
+                                                Row(
+                                                    modifier = Modifier.padding(12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = Color(0xFF34D399).copy(alpha = 0.22f),
+                                                        modifier = Modifier.size(44.dp)
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Icon(
+                                                                Icons.Default.PlayArrow,
+                                                                contentDescription = "Play Video Clip",
+                                                                tint = Color(0xFF34D399),
+                                                                modifier = Modifier.size(26.dp)
+                                                            )
                                                         }
                                                     }
-                                                ) {
-                                                    Icon(
-                                                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                                        contentDescription = if (isPlaying) "Pause" else "Play Voice Note",
-                                                        tint = MaterialTheme.colorScheme.primary
-                                                    )
+                                                    Spacer(modifier = Modifier.width(12.dp))
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = msg.fileName.ifBlank { "Video Clip.mp4" },
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = Color.White,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        val kbText = if (msg.fileSize > 0L) "${(msg.fileSize / 1024).coerceAtLeast(1)} KB • " else ""
+                                                        Text(
+                                                            text = "${kbText}Tap to play video",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = Color(0xFF34D399)
+                                                        )
+                                                    }
+                                                    Icon(Icons.Default.Fullscreen, contentDescription = null, tint = Color.White.copy(alpha = 0.7f))
                                                 }
-                                                VoiceWaveformBars(
-                                                    isPlaying = isPlaying,
-                                                    progressFraction = if (isPlaying) audioProgress else 0f,
-                                                    onSeek = { frac ->
-                                                        if (isPlaying) {
-                                                            voiceManager.seekToFraction(frac)
-                                                            audioProgress = frac
-                                                        }
-                                                    },
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    text = "0:${msg.audioDurationSec.toString().padStart(2, '0')}",
-                                                    style = MaterialTheme.typography.labelSmall
-                                                )
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Box(
-                                                    modifier = Modifier
-                                                        .minimumInteractiveComponentSize()
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
-                                                        .clickable {
-                                                            audioPlaybackSpeed = voiceManager.cycleSpeed()
-                                                        }
-                                                        .padding(horizontal = 7.dp, vertical = 4.dp),
-                                                    contentAlignment = Alignment.Center
+                                            }
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                        }
+                                        msg.fileType == "audio" && msg.fileData.isNotBlank() -> {
+                                            val isPlaying = playingAudioMsgId == msg.id
+                                            val transcript = audioTranscripts[msg.id]
+                                            val isTranscribing = msg.id in transcribingIds
+                                            Column(modifier = Modifier.widthIn(min = 215.dp)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier.fillMaxWidth()
                                                 ) {
-                                                    Text(
-                                                        text = "${audioPlaybackSpeed}x",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.primary
+                                                    IconButton(
+                                                        onClick = {
+                                                            voiceManager.togglePlay(msg.id, msg.fileData) { playingId ->
+                                                                playingAudioMsgId = playingId
+                                                            }
+                                                        }
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                                            contentDescription = if (isPlaying) "Pause" else "Play Voice Note",
+                                                            tint = MaterialTheme.colorScheme.primary
+                                                        )
+                                                    }
+                                                    VoiceWaveformBars(
+                                                        isPlaying = isPlaying,
+                                                        progressFraction = if (isPlaying) audioProgress else 0f,
+                                                        onSeek = { frac ->
+                                                            if (isPlaying) {
+                                                                voiceManager.seekToFraction(frac)
+                                                                audioProgress = frac
+                                                            }
+                                                        },
+                                                        modifier = Modifier.weight(1f)
                                                     )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(
+                                                        text = "0:${msg.audioDurationSec.toString().padStart(2, '0')}",
+                                                        style = MaterialTheme.typography.labelSmall
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .minimumInteractiveComponentSize()
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                                            .clickable {
+                                                                audioPlaybackSpeed = voiceManager.cycleSpeed()
+                                                            }
+                                                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(
+                                                            text = "${audioPlaybackSpeed}x",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                    }
+                                                }
+                                                Row(
+                                                    modifier = Modifier.padding(start = 8.dp, top = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                                        modifier = Modifier
+                                                            .minimumInteractiveComponentSize()
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .clickable(enabled = !isTranscribing) {
+                                                                scope.launch {
+                                                                    transcribingIds = transcribingIds + msg.id
+                                                                    val res = onTranscribeAudio(msg.fileData)
+                                                                    if (res.isNotBlank()) {
+                                                                        audioTranscripts[msg.id] = res
+                                                                    }
+                                                                    transcribingIds = transcribingIds - msg.id
+                                                                }
+                                                            }
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            if (isTranscribing) {
+                                                                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
+                                                                Spacer(modifier = Modifier.width(6.dp))
+                                                                Text("Transcribing...", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                                            } else {
+                                                                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(12.dp), tint = MaterialTheme.colorScheme.primary)
+                                                                Spacer(modifier = Modifier.width(4.dp))
+                                                                Text(
+                                                                    text = if (transcript == null) "Transcribe AI" else "Re-transcribe",
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    color = MaterialTheme.colorScheme.primary
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if (!transcript.isNullOrBlank()) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(top = 6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = transcript,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            modifier = Modifier.padding(8.dp)
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -1607,6 +1865,10 @@ fun ChatRoomScreen(
                         showAttachSheet = false
                         photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
+                    AttachGridItem(Icons.Default.VideoLibrary, "Video Clip", Color(0xFFEC4899)) {
+                        showAttachSheet = false
+                        videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                    }
                     AttachGridItem(Icons.Default.Description, "Document", MaterialTheme.colorScheme.secondary) {
                         showAttachSheet = false
                         docPicker.launch("*/*")
@@ -1615,9 +1877,26 @@ fun ChatRoomScreen(
                         showAttachSheet = false
                         showCreatePollDialog = true
                     }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
                     AttachGridItem(Icons.Default.Bolt, "Snippets", Color(0xFFF59E0B)) {
                         showAttachSheet = false
                         showTemplatesDialog = true
+                    }
+                    AttachGridItem(Icons.Default.Checklist, "Checklist", Color(0xFF6366F1)) {
+                        showAttachSheet = false
+                        showTaskDialog = true
+                    }
+                    AttachGridItem(Icons.Default.LocationOn, "Location", Color(0xFF10B981)) {
+                        showAttachSheet = false
+                        showLocationSheet = true
+                    }
+                    AttachGridItem(Icons.Default.Schedule, "Schedule", Color(0xFF0EA5E9)) {
+                        showAttachSheet = false
+                        showScheduleDialog = true
                     }
                 }
                 HorizontalDivider()
@@ -1644,26 +1923,18 @@ fun ChatRoomScreen(
                     }
                 }
                 HorizontalDivider()
-                Text("Pro Productivity", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Media Vault & Shortcuts", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    AttachGridItem(Icons.Default.Checklist, "Checklist", Color(0xFF6366F1)) {
-                        showAttachSheet = false
-                        showTaskDialog = true
-                    }
-                    AttachGridItem(Icons.Default.LocationOn, "Location", Color(0xFF10B981)) {
-                        showAttachSheet = false
-                        showLocationSheet = true
-                    }
-                    AttachGridItem(Icons.Default.Schedule, "Schedule", Color(0xFF0EA5E9)) {
-                        showAttachSheet = false
-                        showScheduleDialog = true
-                    }
                     AttachGridItem(Icons.Default.Collections, "Gallery", Color(0xFFA855F7)) {
                         showAttachSheet = false
                         showMediaGallerySheet = true
+                    }
+                    AttachGridItem(Icons.Default.AddToHomeScreen, "Pin Home", Color(0xFF14B8A6)) {
+                        showAttachSheet = false
+                        onPinToHomeScreen()
                     }
                 }
             }
@@ -2197,6 +2468,85 @@ fun ChatRoomScreen(
                         }
                     }) {
                         Icon(Icons.Default.Download, contentDescription = "Save Photo", tint = Color.White)
+                    }
+                }
+            }
+        }
+    }
+
+    // Full Screen Video Clip Player
+    fullScreenVideoMessage?.let { videoMsg ->
+        val tempFile = remember(videoMsg.id) {
+            try {
+                val bytes = Base64.decode(videoMsg.fileData, Base64.DEFAULT)
+                File(context.cacheDir, "clip_${videoMsg.id}.mp4").apply { writeBytes(bytes) }
+            } catch (_: Exception) { null }
+        }
+        DisposableEffect(videoMsg.id) {
+            onDispose {
+                try { tempFile?.delete() } catch (_: Exception) {}
+            }
+        }
+        Dialog(
+            onDismissRequest = { fullScreenVideoMessage = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+            ) {
+                if (tempFile != null) {
+                    AndroidView(
+                        factory = { ctx ->
+                            VideoView(ctx).apply {
+                                val controller = MediaController(ctx)
+                                controller.setAnchorView(this)
+                                setMediaController(controller)
+                                setVideoPath(tempFile.absolutePath)
+                                setOnPreparedListener { mp ->
+                                    mp.isLooping = true
+                                    start()
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Text(
+                        text = "Unable to decode video clip",
+                        color = Color.White,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = { fullScreenVideoMessage = null },
+                        colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.5f))
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Close Video", tint = Color.White)
+                    }
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                val ok = saveToDownloads(
+                                    videoMsg.fileData,
+                                    videoMsg.fileName.ifBlank { "ChatWave_Clip_${System.currentTimeMillis()}.mp4" },
+                                    "video/mp4"
+                                )
+                                snackbarHostState.showSnackbar(if (ok) "Saved to Downloads/ChatWave" else "Save failed")
+                            }
+                        },
+                        colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.5f))
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = "Save Video", tint = Color.White)
                     }
                 }
             }

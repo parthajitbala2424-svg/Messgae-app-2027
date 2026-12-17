@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import com.example.service.ScheduledMessageWorker
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -16,7 +17,8 @@ data class ScheduledMessageItem(
 )
 
 class ScheduledMessagesPreferences(context: Context) {
-    private val prefs = context.getSharedPreferences("chatwave_scheduled_msgs", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("chatwave_scheduled_msgs", Context.MODE_PRIVATE)
 
     fun loadAll(): List<ScheduledMessageItem> {
         val raw = prefs.getString(KEY_ITEMS, null) ?: return emptyList()
@@ -67,25 +69,26 @@ class ScheduledMessagesPreferences(context: Context) {
         silent: Boolean = false
     ): List<ScheduledMessageItem> {
         val current = loadAll().toMutableList()
-        current.add(
-            ScheduledMessageItem(
-                id = UUID.randomUUID().toString().take(10),
-                chatId = chatId,
-                chatTitle = chatTitle,
-                text = text.trim(),
-                deliverAtMs = deliverAtMs,
-                spoiler = spoiler,
-                silent = silent
-            )
+        val newItem = ScheduledMessageItem(
+            id = UUID.randomUUID().toString().take(10),
+            chatId = chatId,
+            chatTitle = chatTitle,
+            text = text.trim(),
+            deliverAtMs = deliverAtMs,
+            spoiler = spoiler,
+            silent = silent
         )
+        current.add(newItem)
         val sorted = current.sortedBy { it.deliverAtMs }
         saveAll(sorted)
+        ScheduledMessageWorker.schedule(appContext, newItem)
         return sorted
     }
 
     fun remove(id: String): List<ScheduledMessageItem> {
         val updated = loadAll().filterNot { it.id == id }
         saveAll(updated)
+        ScheduledMessageWorker.cancel(appContext, id)
         return updated
     }
 

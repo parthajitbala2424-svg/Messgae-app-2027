@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -8,6 +10,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -17,14 +20,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import com.example.data.AppLockPreferences
 import com.example.ui.theme.LocalChatWaveColors
 import com.example.util.SoundEffectsEngine
 
 @Composable
 fun AppLockOverlay(
+    biometricEnabled: Boolean = false,
     onVerifyPin: (String) -> Boolean,
     onUnlocked: () -> Unit
 ) {
@@ -32,6 +40,55 @@ fun AppLockOverlay(
     val chatColors = LocalChatWaveColors.current
     var enteredPin by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
+
+    val canUseBio = remember(context, biometricEnabled) {
+        biometricEnabled && AppLockPreferences.isBiometricAvailable(context) && context is FragmentActivity
+    }
+
+    fun launchBiometricPrompt() {
+        val activity = context as? FragmentActivity ?: return
+        val executor = ContextCompat.getMainExecutor(activity)
+        val prompt = BiometricPrompt(
+            activity,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    super.onAuthenticationSucceeded(result)
+                    SoundEffectsEngine.vibrateTap(context)
+                    onUnlocked()
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    super.onAuthenticationError(errorCode, errString)
+                    if (errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON &&
+                        errorCode != BiometricPrompt.ERROR_USER_CANCELED
+                    ) {
+                        errorText = errString.toString()
+                    }
+                }
+            }
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("Unlock ChatWave")
+            .setSubtitle("Use your fingerprint or face to open chats & vault")
+            .setNegativeButtonText("Use 4-Digit PIN")
+            .setAllowedAuthenticators(
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.BIOMETRIC_WEAK
+            )
+            .build()
+        try {
+            prompt.authenticate(info)
+        } catch (e: Exception) {
+            errorText = e.localizedMessage
+        }
+    }
+
+    LaunchedEffect(canUseBio) {
+        if (canUseBio) {
+            launchBiometricPrompt()
+        }
+    }
 
     fun appendDigit(digit: String) {
         if (enteredPin.length >= 4) return
@@ -52,6 +109,7 @@ fun AppLockOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .clickable(enabled = false) {}
             .background(
                 Brush.verticalGradient(
                     listOf(
@@ -71,7 +129,7 @@ fun AppLockOverlay(
                 .widthIn(max = 360.dp)
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             Surface(
                 shape = CircleShape,
@@ -111,13 +169,13 @@ fun AppLockOverlay(
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
             val rows = listOf(
                 listOf("1", "2", "3"),
                 listOf("4", "5", "6"),
                 listOf("7", "8", "9"),
-                listOf("", "0", "DEL")
+                listOf(if (canUseBio) "BIO" else "", "0", "DEL")
             )
 
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -129,6 +187,27 @@ fun AppLockOverlay(
                         row.forEach { key ->
                             when (key) {
                                 "" -> Spacer(modifier = Modifier.size(70.dp))
+                                "BIO" -> {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color(0xFF10B981).copy(alpha = 0.28f),
+                                        border = BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.55f)),
+                                        modifier = Modifier
+                                            .size(70.dp)
+                                            .clip(CircleShape)
+                                            .clickable { launchBiometricPrompt() }
+                                            .testTag("biometric_unlock_button")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                Icons.Default.Fingerprint,
+                                                contentDescription = "Unlock with Fingerprint or Face",
+                                                tint = Color(0xFF34D399),
+                                                modifier = Modifier.size(34.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 "DEL" -> {
                                     Surface(
                                         shape = CircleShape,
@@ -183,21 +262,25 @@ fun AppLockOverlay(
 @Composable
 fun SetupAppLockDialog(
     currentlyEnabled: Boolean,
-    onEnablePin: (String) -> Unit,
+    biometricEnabled: Boolean = false,
+    onEnablePin: (pin: String, useBiometric: Boolean) -> Unit,
     onDisablePin: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val bioHardwareAvailable = remember(context) { AppLockPreferences.isBiometricAvailable(context) }
     var pinInput by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
+    var useBiometric by remember { mutableStateOf(biometricEnabled || bioHardwareAvailable) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (currentlyEnabled) "Manage Privacy PIN" else "Set 4-Digit Privacy PIN") },
+        title = { Text(if (currentlyEnabled) "Manage Privacy & Biometric Lock" else "Set Privacy & Biometric Lock") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Protect your chats, calls, and Saved Vault with a 4-digit PIN lock whenever ChatWave opens.",
+                    text = "Protect your chats, calls, and Saved Vault with a 4-digit PIN and optional fingerprint or face unlock.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -217,6 +300,23 @@ fun SetupAppLockDialog(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (bioHardwareAvailable) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Default.Fingerprint, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text("Fingerprint / Face Unlock", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text("Unlock quickly using device biometrics", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Switch(checked = useBiometric, onCheckedChange = { useBiometric = it })
+                    }
+                }
                 if (errorMsg != null) {
                     Text(errorMsg!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                 }
@@ -229,13 +329,13 @@ fun SetupAppLockDialog(
                         pinInput.length != 4 -> errorMsg = "PIN must be exactly 4 digits."
                         pinInput != confirmPin -> errorMsg = "PINs do not match."
                         else -> {
-                            onEnablePin(pinInput)
+                            onEnablePin(pinInput, bioHardwareAvailable && useBiometric)
                             onDismiss()
                         }
                     }
                 }
             ) {
-                Text(if (currentlyEnabled) "Update PIN" else "Enable Lock")
+                Text(if (currentlyEnabled) "Update Lock" else "Enable Lock")
             }
         },
         dismissButton = {

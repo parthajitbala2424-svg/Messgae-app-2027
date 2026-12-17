@@ -5,7 +5,9 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.media.AudioManager
+import android.os.Build
 import android.util.Base64
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
@@ -40,6 +42,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import com.example.LocalIsInPipMode
+import com.example.LocalPipTrigger
+import com.example.LocalSetPipEligible
 import com.example.call.WebRtcCallManager
 import com.example.call.WebRtcConnectionStage
 import com.example.model.CallSession
@@ -76,6 +81,15 @@ fun CallOverlayDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val chatColors = LocalChatWaveColors.current
+    val isInPipMode = LocalIsInPipMode.current
+    val triggerPip = LocalPipTrigger.current
+    val setPipEligible = LocalSetPipEligible.current
+
+    BackHandler(enabled = !isInPipMode) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && callSession.status == "active") {
+            triggerPip()
+        }
+    }
 
     val isCaller = callSession.callerId == currentUserId
     val peerUid = if (isCaller) callSession.calleeId else callSession.callerId
@@ -144,9 +158,15 @@ fun CallOverlayDialog(
 
     val connectionStage by webrtcManager.stage.collectAsState()
     val hasRemoteVideo by webrtcManager.hasRemoteVideo.collectAsState()
+    val networkModeLabel by webrtcManager.networkModeLabel.collectAsState()
+
+    LaunchedEffect(callSession.status) {
+        setPipEligible(callSession.status == "active" || callSession.status == "ringing")
+    }
 
     DisposableEffect(callSession.id) {
         onDispose {
+            setPipEligible(false)
             SoundEffectsEngine.stopRingtone()
             webrtcManager.dispose()
         }
@@ -276,27 +296,20 @@ fun CallOverlayDialog(
         } else null
     }
 
-    Dialog(
-        onDismissRequest = {},
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnBackPress = false,
-            dismissOnClickOutside = false
-        )
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color(0xFF07141E),
-                            chatColors.heroGradientStart.copy(alpha = 0.55f),
-                            Color(0xFF040A10)
-                        )
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(enabled = false) {}
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color(0xFF07141E),
+                        chatColors.heroGradientStart.copy(alpha = 0.55f),
+                        Color(0xFF040A10)
                     )
                 )
-        ) {
+            )
+    ) {
             // Fullscreen Remote Video Track (always mounted for video calls so native surface stays active)
             if (isVideoCall) {
                 AndroidView(
@@ -332,6 +345,51 @@ fun CallOverlayDialog(
                 )
             }
 
+            if (isInPipMode) {
+                // Ultra-clean Picture-in-Picture floating window layout
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(8.dp)
+                ) {
+                    if (!isVideoCall || (!hasRemoteVideo && !hasValidPeerSnapshot)) {
+                        Column(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            UserAvatar(
+                                name = peerName.ifBlank { "ChatWave User" },
+                                photoUrl = peerPhoto,
+                                size = 54.dp,
+                                isOnline = true
+                            )
+                            Text(
+                                text = peerName.ifBlank { "Call" },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color.Black.copy(alpha = 0.60f),
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    ) {
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF34D399),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            } else {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -366,12 +424,14 @@ fun CallOverlayDialog(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = when {
-                                    connectionStage == WebRtcConnectionStage.CONNECTED -> "HD WebRTC • Live"
+                                    connectionStage == WebRtcConnectionStage.CONNECTED -> networkModeLabel
                                     hasValidPeerSnapshot -> "Fail-Safe Video • Live"
                                     else -> connectionStage.label
                                 },
                                 style = MaterialTheme.typography.labelMedium,
-                                color = Color.White
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -381,13 +441,24 @@ fun CallOverlayDialog(
                         horizontalAlignment = Alignment.End,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (isVideoCall && hasCameraPerm && callSession.status != "ended") {
-                            IconButton(
-                                onClick = { webrtcManager.switchCamera() },
-                                colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.50f)),
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(Icons.Default.Cameraswitch, contentDescription = "Switch Camera", tint = Color.White)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && callSession.status == "active") {
+                                IconButton(
+                                    onClick = { triggerPip() },
+                                    colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.50f)),
+                                    modifier = Modifier.size(48.dp).testTag("call_pip_button")
+                                ) {
+                                    Icon(Icons.Default.PictureInPictureAlt, contentDescription = "Picture in Picture", tint = Color.White)
+                                }
+                            }
+                            if (isVideoCall && hasCameraPerm && callSession.status != "ended") {
+                                IconButton(
+                                    onClick = { webrtcManager.switchCamera() },
+                                    colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.50f)),
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(Icons.Default.Cameraswitch, contentDescription = "Switch Camera", tint = Color.White)
+                                }
                             }
                         }
 
@@ -726,7 +797,7 @@ fun CallOverlayDialog(
                 }
             }
 
-            if (showSketchboard && callSession.status == "active") {
+            if (!isInPipMode && showSketchboard && callSession.status == "active") {
                 CallSketchboardOverlay(
                     strokes = strokes,
                     onStrokeCompleted = { colorArgb, strokeWidth, points ->
@@ -736,7 +807,7 @@ fun CallOverlayDialog(
                     onClose = { showSketchboard = false }
                 )
             }
-        }
+            }
     }
 }
 

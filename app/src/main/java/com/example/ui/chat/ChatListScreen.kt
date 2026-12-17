@@ -82,7 +82,9 @@ fun ChatListScreen(
     customFolders: List<CustomChatFolder> = emptyList(),
     onSaveCustomFolder: (id: String?, name: String, chatIds: List<String>) -> Unit = { _, _, _ -> },
     onDeleteCustomFolder: (String) -> Unit = {},
-    onOpenChannels: () -> Unit = {}
+    onOpenChannels: () -> Unit = {},
+    onOpenQrScanner: () -> Unit = {},
+    onPinChatShortcut: (ChatThread, String) -> Unit = { _, _ -> }
 ) {
     var searchFilter by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
@@ -94,6 +96,7 @@ fun ChatListScreen(
 
     var showNewChatDialog by remember { mutableStateOf(false) }
     var showGroupDialog by remember { mutableStateOf(false) }
+    var showHeaderHubMenu by remember { mutableStateOf(false) }
     var actionTargetChat by remember { mutableStateOf<Pair<ChatThread, String>?>(null) }
 
     var dialogSearchQuery by remember { mutableStateOf("") }
@@ -103,8 +106,10 @@ fun ChatListScreen(
     var groupName by remember { mutableStateOf("") }
     var selectedGroupMembers by remember { mutableStateOf<Set<String>>(emptySet()) }
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     val chatColors = LocalChatWaveColors.current
 
+    val usersById = remember(allUsers) { allUsers.associateBy { it.uid } }
     val onlineMap = remember(allUsers) { allUsers.associate { it.uid to (it.online && it.showOnlineStatus) } }
     val archivedCount = remember(chats, currentUserId) { chats.count { currentUserId in it.archivedBy } }
     val unseenCount = remember(chats, currentUserId) {
@@ -115,7 +120,7 @@ fun ChatListScreen(
         customFolders.firstOrNull { it.id == selectedCustomFolderId }
     }
 
-    val filteredChats = remember(chats, searchFilter, selectedFolder, activeCustomFolder, currentUserId) {
+    val filteredChats = remember(chats, usersById, searchFilter, selectedFolder, activeCustomFolder, currentUserId) {
         chats.filter { chat ->
             val isArchived = currentUserId in chat.archivedBy
             val folderMatch = if (activeCustomFolder != null) {
@@ -134,11 +139,15 @@ fun ChatListScreen(
             if (searchFilter.isBlank()) true
             else {
                 val q = searchFilter.trim().lowercase()
+                val otherUid = chat.participants.firstOrNull { it != currentUserId }
+                val livePeer = otherUid?.let { usersById[it] }
                 val title = when {
                     chat.aiChat -> "ChatWave AI"
                     chat.savedVault -> "Saved Vault"
                     chat.group -> chat.groupName
-                    else -> chat.participantNames.entries.firstOrNull { it.key != currentUserId }?.value ?: "Chat"
+                    else -> livePeer?.name?.ifBlank { livePeer.username }
+                        ?: chat.participantNames.entries.firstOrNull { it.key != currentUserId }?.value
+                        ?: "Chat"
                 }
                 title.lowercase().contains(q) || chat.lastMessage.lowercase().contains(q)
             }
@@ -151,6 +160,7 @@ fun ChatListScreen(
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             if (isSearchActive) {
                 ChatWaveMainHeader(
@@ -199,20 +209,6 @@ fun ChatListScreen(
                     badgeText = if (!readReceiptsEnabled) "Stealth" else null,
                     actions = {
                         HeaderFrostedIconButton(
-                            onClick = onOpenNotificationStudio,
-                            contentDescription = "Notifications & Sounds",
-                            modifier = Modifier.testTag("notification_studio_topbar_button")
-                        ) {
-                            Icon(Icons.Default.NotificationsActive, contentDescription = "Notifications & Sounds")
-                        }
-                        HeaderFrostedIconButton(
-                            onClick = onOpenThemeStudio,
-                            contentDescription = "Theme Studio",
-                            modifier = Modifier.testTag("theme_studio_topbar_button")
-                        ) {
-                            Icon(Icons.Default.Palette, contentDescription = "Theme Studio")
-                        }
-                        HeaderFrostedIconButton(
                             onClick = { isSearchActive = true },
                             contentDescription = "Search Chats",
                             modifier = Modifier.testTag("search_chats_button")
@@ -220,18 +216,65 @@ fun ChatListScreen(
                             Icon(Icons.Default.Search, contentDescription = "Search Chats")
                         }
                         HeaderFrostedIconButton(
-                            onClick = onOpenMeetings,
-                            contentDescription = "Meetings & Conferences",
-                            modifier = Modifier.testTag("meetings_topbar_button")
-                        ) {
-                            Icon(Icons.Default.Groups, contentDescription = "Meetings & Conferences")
-                        }
-                        HeaderFrostedIconButton(
                             onClick = { showGroupDialog = true },
                             contentDescription = "Create Group",
                             modifier = Modifier.testTag("new_group_button")
                         ) {
                             Icon(Icons.Default.GroupAdd, contentDescription = "Create Group")
+                        }
+                        Box {
+                            HeaderFrostedIconButton(
+                                onClick = { showHeaderHubMenu = true },
+                                contentDescription = "More Studio & Controls",
+                                modifier = Modifier.testTag("chatlist_hub_menu_button")
+                            ) {
+                                Icon(Icons.Default.Tune, contentDescription = "Studio & Controls")
+                            }
+                            DropdownMenu(
+                                expanded = showHeaderHubMenu,
+                                onDismissRequest = { showHeaderHubMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Theme Studio") },
+                                    leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null) },
+                                    onClick = { showHeaderHubMenu = false; onOpenThemeStudio() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Sounds & Alerts") },
+                                    leadingIcon = { Icon(Icons.Default.NotificationsActive, contentDescription = null) },
+                                    onClick = { showHeaderHubMenu = false; onOpenNotificationStudio() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Meetings & Video Rooms") },
+                                    leadingIcon = { Icon(Icons.Default.Groups, contentDescription = null) },
+                                    onClick = { showHeaderHubMenu = false; onOpenMeetings() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Scan QR Code ID") },
+                                    leadingIcon = { Icon(Icons.Default.QrCodeScanner, contentDescription = null) },
+                                    onClick = { showHeaderHubMenu = false; onOpenQrScanner() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Web Links Hub") },
+                                    leadingIcon = { Icon(Icons.Default.Language, contentDescription = null) },
+                                    onClick = { showHeaderHubMenu = false; onOpenWebLinks() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (readReceiptsEnabled) "Enable Stealth Unseen" else "Disable Stealth Mode") },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (readReceiptsEnabled) Icons.Default.VisibilityOff else Icons.Default.DoneAll,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = { showHeaderHubMenu = false; onToggleReadReceipts() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("App Updates & Sync") },
+                                    leadingIcon = { Icon(Icons.Default.SystemUpdate, contentDescription = null) },
+                                    onClick = { showHeaderHubMenu = false; onOpenUpdateSheet() }
+                                )
+                            }
                         }
                     }
                 )
@@ -259,6 +302,38 @@ fun ChatListScreen(
                     .widthIn(max = 720.dp),
                 contentPadding = PaddingValues(bottom = 88.dp)
             ) {
+            // Futuristic Bento Pulse Strip (8:16 Safe)
+            item(key = "bento_pulse_strip") {
+                val activeOnline = allUsers.count { it.online && it.showOnlineStatus }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    BentoMetricPill(
+                        icon = Icons.Default.Bolt,
+                        value = "$activeOnline Online",
+                        accent = Color(0xFF10B981),
+                        onClick = { showNewChatDialog = true },
+                        modifier = Modifier.weight(1f)
+                    )
+                    BentoMetricPill(
+                        icon = if (readReceiptsEnabled) Icons.Default.DoneAll else Icons.Default.VisibilityOff,
+                        value = if (readReceiptsEnabled) "Seen ON" else "Stealth",
+                        accent = if (readReceiptsEnabled) MaterialTheme.colorScheme.primary else Color(0xFFA855F7),
+                        onClick = onToggleReadReceipts,
+                        modifier = Modifier.weight(1f)
+                    )
+                    BentoMetricPill(
+                        icon = Icons.Default.Groups,
+                        value = "Meetings",
+                        accent = Color(0xFF6366F1),
+                        onClick = onOpenMeetings,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
             if (availableUpdate != null) {
                 item(key = "app_update_banner") {
                     Card(
@@ -334,9 +409,10 @@ fun ChatListScreen(
                                         )
                                         .padding(3.dp)
                                 ) {
+                                    val storyLivePhoto = usersById[story.userId]?.photoUrl?.takeIf { it.isNotBlank() } ?: story.userPhoto
                                     UserAvatar(
                                         name = story.userName,
-                                        photoUrl = story.userPhoto,
+                                        photoUrl = storyLivePhoto,
                                         size = 50.dp
                                     )
                                 }
@@ -596,14 +672,17 @@ fun ChatListScreen(
             } else {
                 items(filteredChats, key = { it.id }) { chat ->
                     val otherUid = chat.participants.firstOrNull { it != currentUserId }
+                    val livePeer = otherUid?.let { usersById[it] }
                     val displayName = when {
                         chat.aiChat -> "ChatWave AI"
                         chat.savedVault -> "Saved Vault"
                         chat.group -> chat.groupName.ifBlank { "Group Chat" }
-                        else -> chat.participantNames.entries.firstOrNull { it.key != currentUserId }?.value ?: "Chat"
+                        else -> livePeer?.name?.ifBlank { livePeer.username }
+                            ?: chat.participantNames.entries.firstOrNull { it.key != currentUserId }?.value
+                            ?: "Chat"
                     }
                     val photoUrl = if (!chat.group && !chat.aiChat && !chat.savedVault && otherUid != null) {
-                        chat.participantPhotos[otherUid] ?: ""
+                        livePeer?.photoUrl?.takeIf { it.isNotBlank() } ?: chat.participantPhotos[otherUid] ?: ""
                     } else ""
                     val isOtherOnline = otherUid != null && (onlineMap[otherUid] == true)
                     val isPinned = currentUserId in chat.pinnedBy
@@ -813,8 +892,12 @@ fun ChatListScreen(
                         headlineContent = { Text(if (isUnread) "Mark as Seen / Read" else "Mark as Unseen") },
                         modifier = Modifier.clickable {
                             scope.launch {
-                                if (isUnread) onMarkChatRead(targetChat.id) else onMarkChatUnread(targetChat.id)
-                                actionTargetChat = null
+                                try {
+                                    if (isUnread) onMarkChatRead(targetChat.id) else onMarkChatUnread(targetChat.id)
+                                    actionTargetChat = null
+                                } catch (e: Exception) {
+                                    snackbarHostState.showSnackbar("Failed: ${e.localizedMessage}")
+                                }
                             }
                         }
                     )
@@ -823,8 +906,13 @@ fun ChatListScreen(
                         headlineContent = { Text(if (pinned) "Unpin Chat" else "Pin to Top") },
                         modifier = Modifier.clickable {
                             scope.launch {
-                                onTogglePinChat(targetChat.id, pinned)
-                                actionTargetChat = null
+                                try {
+                                    onTogglePinChat(targetChat.id, pinned)
+                                    actionTargetChat = null
+                                    snackbarHostState.showSnackbar(if (pinned) "Unpinned chat" else "Pinned to top")
+                                } catch (e: Exception) {
+                                    snackbarHostState.showSnackbar("Failed: ${e.localizedMessage}")
+                                }
                             }
                         }
                     )
@@ -838,9 +926,22 @@ fun ChatListScreen(
                         headlineContent = { Text(if (muted) "Unmute Notifications" else "Mute Notifications") },
                         modifier = Modifier.clickable {
                             scope.launch {
-                                onToggleMuteChat(targetChat.id, muted)
-                                actionTargetChat = null
+                                try {
+                                    onToggleMuteChat(targetChat.id, muted)
+                                    actionTargetChat = null
+                                    snackbarHostState.showSnackbar(if (muted) "Notifications unmuted" else "Chat muted")
+                                } catch (e: Exception) {
+                                    snackbarHostState.showSnackbar("Failed: ${e.localizedMessage}")
+                                }
                             }
+                        }
+                    )
+                    ListItem(
+                        leadingContent = { Icon(Icons.Default.AddToHomeScreen, contentDescription = null) },
+                        headlineContent = { Text("Pin to Home Screen") },
+                        modifier = Modifier.clickable {
+                            actionTargetChat = null
+                            onPinChatShortcut(targetChat, title)
                         }
                     )
                     ListItem(
@@ -853,8 +954,13 @@ fun ChatListScreen(
                         headlineContent = { Text(if (archived) "Unarchive Chat" else "Archive Chat") },
                         modifier = Modifier.clickable {
                             scope.launch {
-                                onToggleArchiveChat(targetChat.id, archived)
-                                actionTargetChat = null
+                                try {
+                                    onToggleArchiveChat(targetChat.id, archived)
+                                    actionTargetChat = null
+                                    snackbarHostState.showSnackbar(if (archived) "Moved out of Archive" else "Chat archived")
+                                } catch (e: Exception) {
+                                    snackbarHostState.showSnackbar("Failed: ${e.localizedMessage}")
+                                }
                             }
                         }
                     )
@@ -867,6 +973,16 @@ fun ChatListScreen(
     }
 
     if (showNewChatDialog) {
+        val localMatches = remember(dialogSearchQuery, allUsers) {
+            val q = dialogSearchQuery.trim().lowercase().removePrefix("@")
+            if (q.isBlank()) allUsers
+            else allUsers.filter {
+                it.name.lowercase().contains(q) ||
+                    it.username.lowercase().contains(q) ||
+                    it.phoneNumber.lowercase().contains(q) ||
+                    it.email.lowercase().contains(q)
+            }
+        }
         AlertDialog(
             onDismissRequest = { showNewChatDialog = false },
             title = { Text("Start New Chat") },
@@ -875,32 +991,50 @@ fun ChatListScreen(
                     OutlinedTextField(
                         value = dialogSearchQuery,
                         onValueChange = { dialogSearchQuery = it },
-                        label = { Text("Username, phone or email") },
+                        label = { Text("Name, @username, phone or email") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                isSearching = true
-                                dialogResults = onSearchUser(dialogSearchQuery)
-                                isSearching = false
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Search")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    isSearching = true
+                                    try {
+                                        dialogResults = onSearchUser(dialogSearchQuery)
+                                    } catch (e: Exception) {
+                                        snackbarHostState.showSnackbar("Search failed: ${e.localizedMessage}")
+                                    } finally {
+                                        isSearching = false
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f).height(48.dp)
+                        ) {
+                            Text("Search")
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                showNewChatDialog = false
+                                onOpenQrScanner()
+                            },
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Scan QR")
+                        }
                     }
                     Spacer(modifier = Modifier.height(8.dp))
-                    val displayList = if (dialogSearchQuery.isBlank()) allUsers else dialogResults
+                    val displayList = if (dialogSearchQuery.isBlank()) allUsers else (localMatches + dialogResults).distinctBy { it.uid }
                     if (isSearching) {
                         CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally))
                     } else if (displayList.isEmpty()) {
                         Text("No users found", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
                         LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
-                            items(displayList) { user ->
+                            items(displayList, key = { it.uid }) { user ->
                                 ListItem(
                                     leadingContent = {
                                         UserAvatar(
@@ -914,8 +1048,12 @@ fun ChatListScreen(
                                     supportingContent = { Text("@${user.username} • ${user.phoneNumber.ifBlank { user.email }}") },
                                     modifier = Modifier.clickable {
                                         scope.launch {
-                                            onStartDirectChat(user)
-                                            showNewChatDialog = false
+                                            try {
+                                                onStartDirectChat(user)
+                                                showNewChatDialog = false
+                                            } catch (e: Exception) {
+                                                snackbarHostState.showSnackbar("Could not start chat: ${e.localizedMessage}")
+                                            }
                                         }
                                     }
                                 )
@@ -1102,6 +1240,42 @@ fun ChatListScreen(
                 TextButton(onClick = { showCreateFolderDialog = false }) { Text("Close") }
             }
         )
+    }
+}
+
+@Composable
+private fun BentoMetricPill(
+    icon: ImageVector,
+    value: String,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = accent.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.25f)),
+        modifier = modifier
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(15.dp))
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

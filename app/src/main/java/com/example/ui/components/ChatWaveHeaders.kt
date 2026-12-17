@@ -5,8 +5,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -16,6 +18,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Reply
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,29 +41,36 @@ fun ChatWaveMainHeader(
     bottomContent: (@Composable ColumnScope.() -> Unit)? = null
 ) {
     val chatColors = LocalChatWaveColors.current
-    val shape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)
+    val shape = RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp)
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(elevation = 6.dp, shape = shape, clip = false)
+            .shadow(elevation = 8.dp, shape = shape, clip = false)
             .clip(shape)
             .background(
                 Brush.linearGradient(
-                    listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd)
+                    listOf(
+                        chatColors.heroGradientStart,
+                        chatColors.heroGradientEnd
+                    )
                 )
             )
     ) {
         Canvas(modifier = Modifier.matchParentSize()) {
             drawCircle(
-                color = Color.White.copy(alpha = 0.08f),
-                radius = size.height * 0.85f,
-                center = Offset(size.width * 0.88f, size.height * 0.15f)
+                brush = Brush.radialGradient(
+                    colors = listOf(Color.White.copy(alpha = 0.22f), Color.Transparent),
+                    center = Offset(size.width * 0.9f, size.height * 0.1f),
+                    radius = size.height * 1.1f
+                )
             )
             drawCircle(
-                color = Color.White.copy(alpha = 0.06f),
-                radius = size.height * 0.55f,
-                center = Offset(size.width * 0.14f, size.height * 0.92f)
+                brush = Brush.radialGradient(
+                    colors = listOf(Color.White.copy(alpha = 0.14f), Color.Transparent),
+                    center = Offset(size.width * 0.12f, size.height * 0.92f),
+                    radius = size.height * 0.7f
+                )
             )
         }
 
@@ -68,7 +78,7 @@ fun ChatWaveMainHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -76,7 +86,7 @@ fun ChatWaveMainHeader(
             ) {
                 if (navigationIcon != null) {
                     navigationIcon()
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(2.dp))
                 } else {
                     Spacer(modifier = Modifier.width(6.dp))
                 }
@@ -89,31 +99,34 @@ fun ChatWaveMainHeader(
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         if (!badgeText.isNullOrBlank()) {
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = Color.White.copy(alpha = 0.22f)
+                                color = Color.White.copy(alpha = 0.20f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.30f))
                             ) {
                                 Text(
                                     text = badgeText,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                 )
                             }
                         }
                     }
                     if (!subtitle.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(2.dp))
+                        Spacer(modifier = Modifier.height(1.dp))
                         Text(
                             text = subtitle,
                             style = MaterialTheme.typography.labelMedium,
-                            color = Color.White.copy(alpha = 0.86f),
+                            color = Color.White.copy(alpha = 0.88f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -122,7 +135,7 @@ fun ChatWaveMainHeader(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
                     content = actions
                 )
             }
@@ -132,6 +145,23 @@ fun ChatWaveMainHeader(
                 bottomContent()
             }
         }
+
+        // Subtle futuristic luminous bottom rim
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(1.5.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            Color.Transparent,
+                            Color.White.copy(alpha = 0.55f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
     }
 }
 
@@ -144,13 +174,20 @@ fun HeaderFrostedIconButton(
 ) {
     IconButton(
         onClick = onClick,
-        colors = IconButtonDefaults.iconButtonColors(
-            containerColor = Color.White.copy(alpha = 0.16f),
-            contentColor = Color.White
-        ),
         modifier = modifier
     ) {
-        icon()
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.16f))
+                .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            CompositionLocalProvider(LocalContentColor provides Color.White) {
+                icon()
+            }
+        }
     }
 }
 
@@ -175,21 +212,22 @@ fun DynamicInAppNotificationBanner(
         modifier = modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         if (banner != null) {
             Surface(
                 shape = RoundedCornerShape(22.dp),
                 color = MaterialTheme.colorScheme.inverseSurface,
                 contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-                shadowElevation = 10.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                shadowElevation = 12.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 520.dp)
                     .clickable { onOpenChat(banner) }
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     UserAvatar(

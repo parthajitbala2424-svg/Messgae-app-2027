@@ -1,0 +1,87 @@
+package com.example.service
+
+import android.util.Log
+import com.example.R
+import com.example.data.NotificationSoundPreferences
+import com.example.util.ChatNotificationHelper
+import com.example.util.SoundEffectsEngine
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
+import com.google.firebase.messaging.FirebaseMessagingService
+import com.google.firebase.messaging.RemoteMessage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+class ChatFirebaseMessagingService : FirebaseMessagingService() {
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun onNewToken(token: String) {
+        super.onNewToken(token)
+        val uid = Firebase.auth.currentUser?.uid ?: return
+        serviceScope.launch {
+            try {
+                val dbId = getString(R.string.firestore_database_id)
+                FirebaseFirestore.getInstance(dbId)
+                    .collection("users")
+                    .document(uid)
+                    .set(mapOf("fcmToken" to token), SetOptions.merge())
+            } catch (e: Exception) {
+                Log.w("ChatFCM", "Failed saving FCM token: ${e.message}")
+            }
+        }
+    }
+
+    override fun onMessageReceived(remoteMessage: RemoteMessage) {
+        super.onMessageReceived(remoteMessage)
+        val settings = NotificationSoundPreferences(applicationContext).load()
+        val data = remoteMessage.data
+        val type = data["type"] ?: "message"
+
+        if (ChatBackgroundService.isAppInForeground && type != "call") {
+            return
+        }
+
+        if (type == "call") {
+            val callId = data["callId"] ?: return
+            val callerName = data["callerName"] ?: remoteMessage.notification?.title ?: "ChatWave Call"
+            val callType = data["callType"] ?: "audio"
+            ChatNotificationHelper.showIncomingCallNotification(
+                context = applicationContext,
+                callId = callId,
+                callerName = callerName,
+                callType = callType
+            )
+            SoundEffectsEngine.startRingtone(
+                context = applicationContext,
+                preset = settings.ringtonePreset,
+                vibrate = settings.vibrationEnabled
+            )
+        } else {
+            val chatId = data["chatId"] ?: "general"
+            val senderTitle = data["senderTitle"] ?: remoteMessage.notification?.title ?: "ChatWave"
+            val preview = data["preview"] ?: remoteMessage.notification?.body ?: "New encrypted message"
+            ChatNotificationHelper.showMessageNotification(
+                context = applicationContext,
+                chatId = chatId,
+                senderTitle = senderTitle,
+                messagePreview = preview,
+                showPreview = settings.showMessagePreviewInNotif
+            )
+            SoundEffectsEngine.playNotificationChime(
+                context = applicationContext,
+                preset = settings.soundPreset,
+                vibrate = settings.vibrationEnabled
+            )
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        serviceScope.cancel()
+    }
+}

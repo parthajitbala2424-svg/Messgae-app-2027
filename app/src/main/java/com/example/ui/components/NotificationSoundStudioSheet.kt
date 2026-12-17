@@ -24,6 +24,8 @@ import androidx.compose.ui.unit.dp
 import com.example.data.NotificationSettingsConfig
 import com.example.data.RingtonePreset
 import com.example.data.SoundThemePreset
+import com.example.data.TurnConfigPreferences
+import com.example.data.TurnServerConfig
 import com.example.util.ChatNotificationHelper
 import com.example.util.SoundEffectsEngine
 
@@ -38,6 +40,10 @@ fun NotificationSoundStudioSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var hasNotifPerm by remember { mutableStateOf(ChatNotificationHelper.hasNotificationPermission(context)) }
     var previewingRingtone by remember { mutableStateOf<RingtonePreset?>(null) }
+    val turnPrefs = remember { TurnConfigPreferences(context) }
+    var turnConfig by remember { mutableStateOf(turnPrefs.load()) }
+    var showCustomTurnFields by remember { mutableStateOf(turnConfig.customTurnUrl.isNotBlank()) }
+    var turnSavedFeedback by remember { mutableStateOf(false) }
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -246,6 +252,95 @@ fun NotificationSoundStudioSheet(
                             checked = config.showMessagePreviewInNotif,
                             onCheckedChange = { onUpdateConfig(config.copy(showMessagePreviewInNotif = it)) }
                         )
+                    }
+                }
+            }
+
+            item {
+                Card(shape = RoundedCornerShape(18.dp)) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Router, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Call Network & TURN Relay", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Improves video/audio call connection across mobile data & strict firewalls",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        SettingSwitchRow(
+                            icon = Icons.Default.Security,
+                            title = "Strict TURN Relay Mode",
+                            subtitle = "Force encrypted relay routing when P2P UDP is blocked",
+                            checked = turnConfig.relayOnlyMode,
+                            onCheckedChange = { enabled ->
+                                val next = turnConfig.copy(relayOnlyMode = enabled)
+                                turnConfig = next
+                                turnPrefs.save(next)
+                            }
+                        )
+                        SettingSwitchRow(
+                            icon = Icons.Default.Dns,
+                            title = "Use Custom TURN Server",
+                            subtitle = "Add your own coturn / Metered / Twilio relay URL",
+                            checked = showCustomTurnFields,
+                            onCheckedChange = { expanded ->
+                                showCustomTurnFields = expanded
+                                if (!expanded) {
+                                    val cleared = turnConfig.copy(customTurnUrl = "", username = "", password = "")
+                                    turnConfig = cleared
+                                    turnPrefs.save(cleared)
+                                }
+                            }
+                        )
+                        if (showCustomTurnFields) {
+                            OutlinedTextField(
+                                value = turnConfig.customTurnUrl,
+                                onValueChange = {
+                                    turnConfig = turnConfig.copy(customTurnUrl = it)
+                                    turnSavedFeedback = false
+                                },
+                                label = { Text("TURN URI (e.g. turn:host:3478)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = turnConfig.username,
+                                    onValueChange = {
+                                        turnConfig = turnConfig.copy(username = it)
+                                        turnSavedFeedback = false
+                                    },
+                                    label = { Text("Username") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = turnConfig.password,
+                                    onValueChange = {
+                                        turnConfig = turnConfig.copy(password = it)
+                                        turnSavedFeedback = false
+                                    },
+                                    label = { Text("Password") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    turnPrefs.save(turnConfig)
+                                    turnSavedFeedback = true
+                                },
+                                modifier = Modifier.fillMaxWidth().height(48.dp)
+                            ) {
+                                Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (turnSavedFeedback) "TURN Relay Saved ✓" else "Save Custom TURN Server")
+                            }
+                        }
                     }
                 }
             }
