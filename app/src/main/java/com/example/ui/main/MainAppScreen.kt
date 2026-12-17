@@ -5,6 +5,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AutoAwesomeMotion
@@ -19,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.AppLockPreferences
 import com.example.data.AppUpdatePreferences
 import com.example.data.ChatRepository
 import com.example.data.NotificationSoundPreferences
@@ -36,6 +38,8 @@ import com.example.service.ChatBackgroundService
 import com.example.ui.call.CallOverlayDialog
 import com.example.ui.chat.ChatListScreen
 import com.example.ui.chat.ChatRoomScreen
+import com.example.ui.components.AiCommandCenterSheet
+import com.example.ui.components.AppLockOverlay
 import com.example.ui.components.AppUpdateSheet
 import com.example.ui.components.CrossAppBridgeSheet
 import com.example.ui.components.DynamicInAppNotificationBanner
@@ -93,6 +97,7 @@ fun MainAppScreen(
     var omniBridgeState by remember { mutableStateOf<OmniBridgeState?>(null) }
     var activeBrowserUrl by remember { mutableStateOf<String?>(null) }
     var showWebLinkTools by remember { mutableStateOf(false) }
+    var showAiStudio by remember { mutableStateOf(false) }
 
     var chats by remember { mutableStateOf<List<ChatThread>>(emptyList()) }
     var allUsers by remember { mutableStateOf<List<UserProfile>>(emptyList()) }
@@ -100,6 +105,8 @@ fun MainAppScreen(
     var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var activeChatThread by remember { mutableStateOf<ChatThread?>(null) }
     var userProfile by remember { mutableStateOf<UserProfile?>(null) }
+    var recentCalls by remember { mutableStateOf<List<CallSession>>(emptyList()) }
+    var activeMeetings by remember { mutableStateOf<List<MeetingSession>>(emptyList()) }
 
     var activeCallId by remember { mutableStateOf<String?>(null) }
     var activeCallSession by remember { mutableStateOf<CallSession?>(null) }
@@ -115,6 +122,10 @@ fun MainAppScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val appLockPrefs = remember { AppLockPreferences(context) }
+    var isAppLockEnabled by remember { mutableStateOf(appLockPrefs.isLockEnabled()) }
+    var isAppUnlocked by remember { mutableStateOf(!appLockPrefs.isLockEnabled()) }
 
     val quickTemplatesPrefs = remember { QuickTemplatesPreferences(context) }
     var quickTemplates by remember { mutableStateOf(quickTemplatesPrefs.loadTemplates()) }
@@ -266,6 +277,7 @@ fun MainAppScreen(
                     if (notifConfig.inAppBannerEnabled) {
                         val title = when {
                             chat.aiChat -> "ChatWave AI"
+                            chat.savedVault -> "Saved Vault"
                             chat.group -> chat.groupName.ifBlank { "Group Chat" }
                             else -> chat.participantNames.entries.firstOrNull { it.key != currentUserId }?.value ?: "New Message"
                         }
@@ -297,6 +309,14 @@ fun MainAppScreen(
 
     LaunchedEffect(currentUserId) {
         chatRepository.observeStatuses().collectLatest { statuses = it }
+    }
+
+    LaunchedEffect(currentUserId) {
+        chatRepository.observeRecentCalls(currentUserId).collectLatest { recentCalls = it }
+    }
+
+    LaunchedEffect(currentUserId) {
+        chatRepository.observeActiveMeetings().collectLatest { activeMeetings = it }
     }
 
     // Observe Incoming Voice/Video Calls
@@ -414,6 +434,17 @@ fun MainAppScreen(
         showOnlineStatus = onlineVisibilityEnabled
     )
 
+    val handleOpenSavedVault: () -> Unit = {
+        scope.launch {
+            try {
+                val vaultId = chatRepository.getOrCreateSavedVault(fallbackProfile)
+                currentScreen = Screen.Room(vaultId, "Saved Vault")
+            } catch (e: Exception) {
+                snackbarHostState.showSnackbar("Could not open Saved Vault: ${e.localizedMessage}")
+            }
+        }
+    }
+
     val handleCreateMeeting: (String) -> Unit = { title ->
         scope.launch {
             try {
@@ -500,8 +531,10 @@ fun MainAppScreen(
                     quickTemplates = quickTemplates,
                     onAddQuickTemplate = { phrase -> quickTemplates = quickTemplatesPrefs.addTemplate(phrase) },
                     onRemoveQuickTemplate = { phrase -> quickTemplates = quickTemplatesPrefs.removeTemplate(phrase) },
-                    onSendMessage = { text, fileData, fileName, fileType, fileSize, duration, replyTo, forwarded ->
-                        SoundEffectsEngine.playMessageSent(notifConfig.sendReceiveSfxEnabled)
+                    onSendMessage = { text, fileData, fileName, fileType, fileSize, duration, replyTo, forwarded, spoiler, silent ->
+                        if (!silent) {
+                            SoundEffectsEngine.playMessageSent(notifConfig.sendReceiveSfxEnabled)
+                        }
                         chatRepository.sendMessage(
                             chatId = screen.chatId,
                             senderId = currentUserId,
@@ -513,7 +546,9 @@ fun MainAppScreen(
                             fileSize = fileSize,
                             audioDurationSec = duration,
                             replyTo = replyTo,
-                            forwarded = forwarded
+                            forwarded = forwarded,
+                            spoiler = spoiler,
+                            silent = silent
                         )
                     },
                     onSendPoll = { question, options ->
@@ -618,7 +653,9 @@ fun MainAppScreen(
                                     onOpenUpdateSheet = { showUpdateSheet = true },
                                     onDownloadUpdate = { url -> AppUpdateChecker.openUpdateInBrowser(context, url) },
                                     onToggleReadReceipts = { toggleReadReceiptsQuick(!readReceiptsEnabled) },
-                                    onOpenMeetings = { showNewMeetingSheet = true }
+                                    onOpenMeetings = { showNewMeetingSheet = true },
+                                    onOpenAiStudio = { showAiStudio = true },
+                                    onOpenSavedVault = handleOpenSavedVault
                                 )
                                 1 -> StatusScreen(
                                     currentUser = fallbackProfile,
@@ -632,6 +669,9 @@ fun MainAppScreen(
                                 )
                                 2 -> ContactsScreen(
                                     allUsers = allUsers,
+                                    currentUserId = currentUserId,
+                                    recentCalls = recentCalls,
+                                    activeMeetings = activeMeetings,
                                     onSearchUser = { q -> chatRepository.searchUsers(q, currentUserId) },
                                     onStartChat = { other ->
                                         val chatId = chatRepository.getOrCreateChat(fallbackProfile, other)
@@ -641,7 +681,8 @@ fun MainAppScreen(
                                     onOpenSocialBridge = { ch, ph, ig ->
                                         omniBridgeState = OmniBridgeState(channel = ch, phone = ph, instagram = ig)
                                     },
-                                    onOpenMeetings = { showNewMeetingSheet = true }
+                                    onOpenMeetings = { showNewMeetingSheet = true },
+                                    onJoinMeeting = handleJoinMeeting
                                 )
                                 else -> ProfileScreen(
                                     user = user,
@@ -654,6 +695,20 @@ fun MainAppScreen(
                                     onOpenWebLinks = { showWebLinkTools = true },
                                     hasUpdateAvailable = availableUpdate != null,
                                     onOpenUpdateSheet = { showUpdateSheet = true },
+                                    isAppLockEnabled = isAppLockEnabled,
+                                    onEnableAppLock = { pin ->
+                                        appLockPrefs.enablePin(pin)
+                                        isAppLockEnabled = true
+                                        isAppUnlocked = true
+                                        scope.launch { snackbarHostState.showSnackbar("Privacy PIN Lock enabled!") }
+                                    },
+                                    onDisableAppLock = {
+                                        appLockPrefs.disableLock()
+                                        isAppLockEnabled = false
+                                        isAppUnlocked = true
+                                        scope.launch { snackbarHostState.showSnackbar("Privacy PIN Lock disabled.") }
+                                    },
+                                    onOpenSavedVault = handleOpenSavedVault,
                                     onUpdateProfile = { newName, newUsername, newPhone, newInstagram, newBio, online, receipts, showOnline ->
                                         val updated = fallbackProfile.copy(
                                             name = newName.trim().ifBlank { fallbackProfile.name },
@@ -727,41 +782,47 @@ fun MainAppScreen(
                         Scaffold(
                             contentWindowInsets = WindowInsets(0, 0, 0, 0),
                             bottomBar = {
-                                NavigationBar {
-                                    NavigationBarItem(
-                                        selected = selectedTab == 0,
-                                        onClick = { selectedTab = 0 },
-                                        icon = {
-                                            BadgedBox(
-                                                badge = {
-                                                    if (totalUnread > 0) {
-                                                        Badge { Text(if (totalUnread > 99) "99+" else "$totalUnread") }
+                                Surface(
+                                    shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+                                    tonalElevation = 8.dp,
+                                    shadowElevation = 10.dp
+                                ) {
+                                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)) {
+                                        NavigationBarItem(
+                                            selected = selectedTab == 0,
+                                            onClick = { selectedTab = 0 },
+                                            icon = {
+                                                BadgedBox(
+                                                    badge = {
+                                                        if (totalUnread > 0) {
+                                                            Badge { Text(if (totalUnread > 99) "99+" else "$totalUnread") }
+                                                        }
                                                     }
+                                                ) {
+                                                    Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Chats")
                                                 }
-                                            ) {
-                                                Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Chats")
-                                            }
-                                        },
-                                        label = { Text("Chats") }
-                                    )
-                                    NavigationBarItem(
-                                        selected = selectedTab == 1,
-                                        onClick = { selectedTab = 1 },
-                                        icon = { Icon(Icons.Default.AutoAwesomeMotion, contentDescription = "Status") },
-                                        label = { Text("Status") }
-                                    )
-                                    NavigationBarItem(
-                                        selected = selectedTab == 2,
-                                        onClick = { selectedTab = 2 },
-                                        icon = { Icon(Icons.Default.Contacts, contentDescription = "People") },
-                                        label = { Text("People") }
-                                    )
-                                    NavigationBarItem(
-                                        selected = selectedTab == 3,
-                                        onClick = { selectedTab = 3 },
-                                        icon = { Icon(Icons.Default.Person, contentDescription = "Profile") },
-                                        label = { Text("Profile") }
-                                    )
+                                            },
+                                            label = { Text("Chats") }
+                                        )
+                                        NavigationBarItem(
+                                            selected = selectedTab == 1,
+                                            onClick = { selectedTab = 1 },
+                                            icon = { Icon(Icons.Default.AutoAwesomeMotion, contentDescription = "Status") },
+                                            label = { Text("Status") }
+                                        )
+                                        NavigationBarItem(
+                                            selected = selectedTab == 2,
+                                            onClick = { selectedTab = 2 },
+                                            icon = { Icon(Icons.Default.Contacts, contentDescription = "People") },
+                                            label = { Text("People") }
+                                        )
+                                        NavigationBarItem(
+                                            selected = selectedTab == 3,
+                                            onClick = { selectedTab = 3 },
+                                            icon = { Icon(Icons.Default.Person, contentDescription = "Profile") },
+                                            label = { Text("Profile") }
+                                        )
+                                    }
                                 }
                             }
                         ) { innerPadding ->
@@ -980,6 +1041,9 @@ fun MainAppScreen(
             onSendMessage = { text ->
                 chatRepository.sendMeetingMessage(meeting.id, currentUserId, currentUserName, text)
             },
+            onGenerateAiRecap = { title, participants, msgs ->
+                chatRepository.generateMeetingRecapWithAi(title, participants, msgs)
+            },
             onLeaveMeeting = {
                 chatRepository.leaveMeeting(meeting.id, currentUserId, meeting.hostId == currentUserId)
                 activeMeetingId = null
@@ -994,6 +1058,31 @@ fun MainAppScreen(
                 activeMeetingId = null
                 activeMeetingSession = null
             }
+        )
+    }
+
+    if (showAiStudio) {
+        AiCommandCenterSheet(
+            onTranslateToLanguage = { text, lang -> chatRepository.translateToLanguageWithAi(text, lang) },
+            onRewriteTone = { draft, tone -> chatRepository.rewriteMessageToneWithAi(draft, tone) },
+            onOpenAiChat = {
+                showAiStudio = false
+                scope.launch {
+                    val aiId = chatRepository.getOrCreateAiChat(fallbackProfile)
+                    currentScreen = Screen.Room(aiId, "ChatWave AI")
+                }
+            },
+            onShareResult = { txt ->
+                SocialBridge.shareTextEverywhere(context, txt, "Share AI Result")
+            },
+            onDismiss = { showAiStudio = false }
+        )
+    }
+
+    if (isAppLockEnabled && !isAppUnlocked) {
+        AppLockOverlay(
+            onVerifyPin = { input -> appLockPrefs.verifyPin(input) },
+            onUnlocked = { isAppUnlocked = true }
         )
     }
 }

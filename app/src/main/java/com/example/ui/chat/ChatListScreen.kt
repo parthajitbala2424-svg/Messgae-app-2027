@@ -1,5 +1,6 @@
 package com.example.ui.chat
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,7 +75,9 @@ fun ChatListScreen(
     onOpenUpdateSheet: () -> Unit = {},
     onDownloadUpdate: (String) -> Unit = {},
     onToggleReadReceipts: () -> Unit = {},
-    onOpenMeetings: () -> Unit = {}
+    onOpenMeetings: () -> Unit = {},
+    onOpenAiStudio: () -> Unit = {},
+    onOpenSavedVault: () -> Unit = {}
 ) {
     var searchFilter by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
@@ -114,6 +118,7 @@ fun ChatListScreen(
                 val q = searchFilter.trim().lowercase()
                 val title = when {
                     chat.aiChat -> "ChatWave AI"
+                    chat.savedVault -> "Saved Vault"
                     chat.group -> chat.groupName
                     else -> chat.participantNames.entries.firstOrNull { it.key != currentUserId }?.value ?: "Chat"
                 }
@@ -376,103 +381,74 @@ fun ChatListScreen(
                 }
             }
 
-            // Omni-Channel Quick Launch Strip (WhatsApp, Instagram, SMS)
+            // Flagship Command Dock (Meetings, AI Studio, Saved Vault, WhatsApp, Instagram, Web Hub, SMS)
             item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFF25D366).copy(alpha = 0.14f),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { onOpenSocialBridge(ExternalChannel.WHATSAPP) }
-                            .testTag("quick_whatsapp_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(Icons.Default.Forum, contentDescription = null, tint = Color(0xFF128C7E), modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("WhatsApp", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = Color(0xFF128C7E), maxLines = 1)
-                        }
+                    item {
+                        CommandDockTile(
+                            label = "Meeting",
+                            icon = Icons.Default.Groups,
+                            tint = Color(0xFF6366F1),
+                            tag = "quick_meetings_button",
+                            onClick = onOpenMeetings
+                        )
                     }
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFFC13584).copy(alpha = 0.14f),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { onOpenSocialBridge(ExternalChannel.INSTAGRAM) }
-                            .testTag("quick_instagram_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = Color(0xFFC13584), modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Instagram", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = Color(0xFFC13584), maxLines = 1)
-                        }
+                    item {
+                        CommandDockTile(
+                            label = "AI Studio",
+                            icon = Icons.Default.Translate,
+                            tint = Color(0xFF8B5CF6),
+                            tag = "quick_ai_studio_button",
+                            onClick = onOpenAiStudio
+                        )
                     }
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFF6366F1).copy(alpha = 0.14f),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable { onOpenMeetings() }
-                            .testTag("quick_meetings_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(Icons.Default.Groups, contentDescription = null, tint = Color(0xFF6366F1), modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Meeting", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color(0xFF6366F1), maxLines = 1)
-                        }
+                    item {
+                        CommandDockTile(
+                            label = "Saved Vault",
+                            icon = Icons.Default.Bookmark,
+                            tint = Color(0xFF0EA5E9),
+                            tag = "quick_saved_vault_button",
+                            onClick = onOpenSavedVault
+                        )
                     }
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFF0284C7).copy(alpha = 0.14f),
-                        modifier = Modifier
-                            .weight(0.75f)
-                            .clickable { onOpenSocialBridge(ExternalChannel.SMS) }
-                            .testTag("quick_sms_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(Icons.Default.Sms, contentDescription = null, tint = Color(0xFF0284C7), modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("SMS", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color(0xFF0284C7), maxLines = 1)
-                        }
+                    item {
+                        CommandDockTile(
+                            label = "WhatsApp",
+                            icon = Icons.Default.Forum,
+                            tint = Color(0xFF128C7E),
+                            tag = "quick_whatsapp_button",
+                            onClick = { onOpenSocialBridge(ExternalChannel.WHATSAPP) }
+                        )
                     }
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                        modifier = Modifier
-                            .weight(0.95f)
-                            .clickable { onOpenWebLinks() }
-                            .testTag("quick_weblink_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(Icons.Default.Language, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Web", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, maxLines = 1)
-                        }
+                    item {
+                        CommandDockTile(
+                            label = "Instagram",
+                            icon = Icons.Default.PhotoCamera,
+                            tint = Color(0xFFC13584),
+                            tag = "quick_instagram_button",
+                            onClick = { onOpenSocialBridge(ExternalChannel.INSTAGRAM) }
+                        )
+                    }
+                    item {
+                        CommandDockTile(
+                            label = "Web Hub",
+                            icon = Icons.Default.Language,
+                            tint = MaterialTheme.colorScheme.primary,
+                            tag = "quick_weblink_button",
+                            onClick = onOpenWebLinks
+                        )
+                    }
+                    item {
+                        CommandDockTile(
+                            label = "SMS",
+                            icon = Icons.Default.Sms,
+                            tint = Color(0xFF0284C7),
+                            tag = "quick_sms_button",
+                            onClick = { onOpenSocialBridge(ExternalChannel.SMS) }
+                        )
                     }
                 }
             }
@@ -577,10 +553,11 @@ fun ChatListScreen(
                     val otherUid = chat.participants.firstOrNull { it != currentUserId }
                     val displayName = when {
                         chat.aiChat -> "ChatWave AI"
+                        chat.savedVault -> "Saved Vault"
                         chat.group -> chat.groupName.ifBlank { "Group Chat" }
                         else -> chat.participantNames.entries.firstOrNull { it.key != currentUserId }?.value ?: "Chat"
                     }
-                    val photoUrl = if (!chat.group && !chat.aiChat && otherUid != null) {
+                    val photoUrl = if (!chat.group && !chat.aiChat && !chat.savedVault && otherUid != null) {
                         chat.participantPhotos[otherUid] ?: ""
                     } else ""
                     val isOtherOnline = otherUid != null && (onlineMap[otherUid] == true)
@@ -592,23 +569,36 @@ fun ChatListScreen(
                         SimpleDateFormat("hh:mm a", Locale.getDefault()).format(it)
                     } ?: ""
 
-                    Row(
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (unread > 0) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
+                        } else {
+                            Color.Transparent
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                            .clip(RoundedCornerShape(16.dp))
                             .combinedClickable(
                                 onClick = { onChatClick(chat, displayName) },
                                 onLongClick = { actionTargetChat = Pair(chat, displayName) }
                             )
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                         UserAvatar(
                             name = displayName,
                             photoUrl = photoUrl,
                             size = 54.dp,
                             isOnline = isOtherOnline,
                             isGroup = chat.group,
-                            isAi = chat.aiChat
+                            isAi = chat.aiChat,
+                            isVault = chat.savedVault
                         )
                         Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -703,6 +693,7 @@ fun ChatListScreen(
                                 }
                             }
                         }
+                    }
                     }
                     HorizontalDivider(
                         modifier = Modifier.padding(start = 84.dp, end = 16.dp),
@@ -988,3 +979,39 @@ fun ChatListScreen(
         )
     }
 }
+
+@Composable
+private fun CommandDockTile(
+    label: String,
+    icon: ImageVector,
+    tint: Color,
+    tag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = tint.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.24f)),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .testTag(tag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(18.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = tint,
+                maxLines = 1
+            )
+        }
+    }
+}
+

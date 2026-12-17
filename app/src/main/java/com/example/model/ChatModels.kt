@@ -44,7 +44,8 @@ data class ChatThread(
     val pinnedMessageId: String = "",
     val pinnedMessageText: String = "",
     val disappearSeconds: Long = 0L,
-    val lastMessageReadBy: List<String> = emptyList()
+    val lastMessageReadBy: List<String> = emptyList(),
+    val savedVault: Boolean = false
 )
 
 @Keep
@@ -71,6 +72,8 @@ data class ChatMessage(
     val edited: Boolean = false,
     val deleted: Boolean = false,
     val forwarded: Boolean = false,
+    val spoiler: Boolean = false,
+    val silent: Boolean = false,
     val timestamp: Timestamp? = null
 )
 

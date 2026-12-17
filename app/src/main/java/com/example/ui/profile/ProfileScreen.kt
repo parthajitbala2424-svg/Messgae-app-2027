@@ -10,9 +10,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Share
@@ -34,6 +36,7 @@ import com.example.data.NotificationSettingsConfig
 import com.example.model.UserProfile
 import com.example.ui.components.ChatWaveMainHeader
 import com.example.ui.components.HeaderFrostedIconButton
+import com.example.ui.components.SetupAppLockDialog
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.AppAppearanceConfig
 import com.example.ui.theme.DarkModeOption
@@ -55,6 +58,10 @@ fun ProfileScreen(
     onOpenWebLinks: () -> Unit,
     hasUpdateAvailable: Boolean = false,
     onOpenUpdateSheet: () -> Unit = {},
+    isAppLockEnabled: Boolean = false,
+    onEnableAppLock: (String) -> Unit = {},
+    onDisableAppLock: () -> Unit = {},
+    onOpenSavedVault: () -> Unit = {},
     onUpdateProfile: suspend (
         name: String,
         username: String,
@@ -77,6 +84,7 @@ fun ProfileScreen(
     var showReadReceipts by remember(currentUserProfile) { mutableStateOf(currentUserProfile?.showReadReceipts ?: true) }
     var isSaving by remember { mutableStateOf(false) }
     var saveMessage by remember { mutableStateOf<String?>(null) }
+    var showPinSetupDialog by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val chatColors = LocalChatWaveColors.current
 
@@ -202,6 +210,45 @@ fun ProfileScreen(
                         )
                     }
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Customize")
+                }
+            }
+
+            // Saved Vault, Web Links & Invite Quick Row
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenSavedVault)
+                    .testTag("open_saved_vault_card"),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF0EA5E9).copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Bookmark, contentDescription = null, tint = Color(0xFF0EA5E9))
+                    }
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Personal Saved Cloud Vault",
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "Store private notes, voice memos, links & important files",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Open Saved Vault")
                 }
             }
 
@@ -406,6 +453,33 @@ fun ProfileScreen(
                             }
                         )
                     }
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showPinSetupDialog = true }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text("Privacy App Lock (4-Digit PIN)", fontWeight = FontWeight.Medium)
+                                Text(
+                                    text = if (isAppLockEnabled) "Enabled • Tap to change or disable PIN" else "Off • Tap to set a 4-digit security PIN",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Badge(
+                            containerColor = if (isAppLockEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(if (isAppLockEnabled) "ON" else "OFF", modifier = Modifier.padding(horizontal = 4.dp))
+                        }
+                    }
                 }
             }
 
@@ -494,5 +568,14 @@ fun ProfileScreen(
             }
         }
         }
+    }
+
+    if (showPinSetupDialog) {
+        SetupAppLockDialog(
+            currentlyEnabled = isAppLockEnabled,
+            onEnablePin = onEnableAppLock,
+            onDisablePin = onDisableAppLock,
+            onDismiss = { showPinSetupDialog = false }
+        )
     }
 }

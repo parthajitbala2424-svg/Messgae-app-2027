@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.Icon
@@ -34,12 +35,14 @@ fun UserAvatar(
     isOnline: Boolean = false,
     isGroup: Boolean = false,
     isAi: Boolean = false,
+    isVault: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val chatColors = LocalChatWaveColors.current
     Box(modifier = modifier.size(size)) {
         val bgBrush = when {
             isAi -> Brush.linearGradient(listOf(MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.tertiary))
+            isVault -> Brush.linearGradient(listOf(Color(0xFF0EA5E9), Color(0xFF6366F1)))
             isGroup -> Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.secondary))
             else -> Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer))
         }
@@ -57,6 +60,12 @@ fun UserAvatar(
                     contentDescription = "ChatWave AI",
                     tint = Color.White,
                     modifier = Modifier.size(size * 0.55f)
+                )
+                isVault -> Icon(
+                    imageVector = Icons.Default.Bookmark,
+                    contentDescription = "Saved Vault",
+                    tint = Color.White,
+                    modifier = Modifier.size(size * 0.52f)
                 )
                 isGroup -> Icon(
                     imageVector = Icons.Default.Groups,
@@ -82,7 +91,7 @@ fun UserAvatar(
             }
         }
 
-        if (isOnline && !isGroup && !isAi) {
+        if (isOnline && !isGroup && !isAi && !isVault) {
             Box(
                 modifier = Modifier
                     .size(size * 0.28f)

@@ -117,9 +117,11 @@ class ChatRepository(context: Context) {
                 }
                 val chats = snapshot?.documents?.mapNotNull { doc ->
                     val rawAi = doc.getBoolean("aiChat") ?: doc.getBoolean("isAiChat") ?: false
+                    val rawVault = doc.getBoolean("savedVault") ?: doc.id.startsWith("vault_")
                     doc.toObject(ChatThread::class.java)?.copy(
                         id = doc.id,
-                        aiChat = rawAi
+                        aiChat = rawAi,
+                        savedVault = rawVault
                     )
                 } ?: emptyList()
                 val sorted = chats.sortedWith(
@@ -140,7 +142,12 @@ class ChatRepository(context: Context) {
                 }
                 val chat = snapshot?.takeIf { it.exists() }?.let { doc ->
                     val rawAi = doc.getBoolean("aiChat") ?: doc.getBoolean("isAiChat") ?: false
-                    doc.toObject(ChatThread::class.java)?.copy(id = doc.id, aiChat = rawAi)
+                    val rawVault = doc.getBoolean("savedVault") ?: doc.id.startsWith("vault_")
+                    doc.toObject(ChatThread::class.java)?.copy(
+                        id = doc.id,
+                        aiChat = rawAi,
+                        savedVault = rawVault
+                    )
                 }
                 trySend(chat)
             }
@@ -289,6 +296,45 @@ class ChatRepository(context: Context) {
         )
         newChatRef.set(data).await()
         return newChatRef.id
+    }
+
+    suspend fun getOrCreateSavedVault(currentUser: UserProfile): String {
+        val vaultId = "vault_${currentUser.uid}"
+        val query = firestore.collection("chats")
+            .whereArrayContains("participants", currentUser.uid)
+            .get()
+            .await()
+
+        val existing = query.documents.firstOrNull { doc ->
+            doc.id == vaultId || doc.getBoolean("savedVault") == true
+        }
+        if (existing != null) return existing.id
+
+        val docRef = firestore.collection("chats").document(vaultId)
+        val data = mapOf(
+            "participants" to listOf(currentUser.uid),
+            "participantNames" to mapOf(currentUser.uid to "Saved Vault"),
+            "participantPhotos" to emptyMap<String, String>(),
+            "group" to false,
+            "groupName" to "",
+            "adminId" to currentUser.uid,
+            "aiChat" to false,
+            "savedVault" to true,
+            "lastMessage" to "Personal Cloud Vault • Save notes, links & files",
+            "lastSenderId" to currentUser.uid,
+            "updatedAt" to FieldValue.serverTimestamp(),
+            "unreadCounts" to mapOf(currentUser.uid to 0),
+            "typingUsers" to emptyMap<String, Boolean>(),
+            "pinnedBy" to listOf(currentUser.uid),
+            "mutedBy" to listOf(currentUser.uid),
+            "archivedBy" to emptyList<String>(),
+            "pinnedMessageId" to "",
+            "pinnedMessageText" to "",
+            "disappearSeconds" to 0L,
+            "lastMessageReadBy" to listOf(currentUser.uid)
+        )
+        docRef.set(data).await()
+        return vaultId
     }
 
     suspend fun setTypingStatus(chatId: String, userId: String, isTyping: Boolean) {
@@ -495,6 +541,47 @@ class ChatRepository(context: Context) {
                 trySend(calls)
             }
         awaitClose { listener.remove() }
+    }
+
+    fun observeRecentCalls(userId: String): Flow<List<CallSession>> = callbackFlow {
+        if (userId.isBlank()) {
+            trySend(emptyList())
+            awaitClose { }
+            return@callbackFlow
+        }
+        var asCaller = emptyList<CallSession>()
+        var asCallee = emptyList<CallSession>()
+
+        fun emitCombined() {
+            val combined = (asCaller + asCallee)
+                .distinctBy { it.id }
+                .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                .take(30)
+            trySend(combined)
+        }
+
+        val callerListener = firestore.collection("calls")
+            .whereEqualTo("callerId", userId)
+            .limit(20)
+            .addSnapshotListener { snap, err ->
+                if (err == null) {
+                    asCaller = snap?.documents?.mapNotNull { it.toObject(CallSession::class.java)?.copy(id = it.id) } ?: emptyList()
+                    emitCombined()
+                }
+            }
+        val calleeListener = firestore.collection("calls")
+            .whereEqualTo("calleeId", userId)
+            .limit(20)
+            .addSnapshotListener { snap, err ->
+                if (err == null) {
+                    asCallee = snap?.documents?.mapNotNull { it.toObject(CallSession::class.java)?.copy(id = it.id) } ?: emptyList()
+                    emitCombined()
+                }
+            }
+        awaitClose {
+            callerListener.remove()
+            calleeListener.remove()
+        }
     }
 
     fun observeCallSession(callId: String): Flow<CallSession?> = callbackFlow {
@@ -800,6 +887,47 @@ class ChatRepository(context: Context) {
         awaitClose { listener.remove() }
     }
 
+    fun observeActiveMeetings(): Flow<List<MeetingSession>> = callbackFlow {
+        val listener = firestore.collection("meetings")
+            .whereEqualTo("status", "active")
+            .limit(20)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) return@addSnapshotListener
+                val list = snapshot?.documents?.mapNotNull { doc ->
+                    doc.toObject(MeetingSession::class.java)?.copy(id = doc.id)
+                }?.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L } ?: emptyList()
+                trySend(list)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun generateMeetingRecapWithAi(
+        title: String,
+        participantNames: List<String>,
+        messages: List<MeetingChatMessage>
+    ): String {
+        val transcript = messages.joinToString("\n") { "${it.senderName}: ${it.text}" }
+        val prompt = """
+            Generate a crisp, structured Meeting Recap & Action Items for:
+            Meeting Title: $title
+            Participants: ${participantNames.joinToString(", ").ifBlank { "Host" }}
+            In-Meeting Notes / Chat:
+            ${transcript.ifBlank { "No text messages sent yet during the meeting." }}
+            
+            Format with bullet points:
+            - Summary
+            - Action Items / Next Steps
+            Keep it clear and concise.
+        """.trimIndent()
+        return try {
+            generativeModel.generateContent(prompt).text?.trim() ?: "No recap generated."
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            "Recap unavailable: ${e.localizedMessage}"
+        }
+    }
+
     suspend fun logCallHistoryMessage(
         chatId: String,
         senderId: String,
@@ -840,7 +968,9 @@ class ChatRepository(context: Context) {
         fileSize: Long = 0L,
         audioDurationSec: Int = 0,
         replyTo: ChatMessage? = null,
-        forwarded: Boolean = false
+        forwarded: Boolean = false,
+        spoiler: Boolean = false,
+        silent: Boolean = false
     ) {
         val messageRef = firestore.collection("chats").document(chatId).collection("messages").document()
         val msgMap = mapOf(
@@ -857,6 +987,7 @@ class ChatRepository(context: Context) {
             "replyToText" to (replyTo?.let {
                 when {
                     it.deleted -> "Deleted message"
+                    it.spoiler -> "🔒 Secret message"
                     it.text.isNotBlank() -> it.text.take(80)
                     it.fileType == "image" -> "📷 Photo"
                     it.fileType == "audio" -> "🎤 Voice message"
@@ -872,12 +1003,15 @@ class ChatRepository(context: Context) {
             "edited" to false,
             "deleted" to false,
             "forwarded" to forwarded,
+            "spoiler" to spoiler,
+            "silent" to silent,
             "timestamp" to FieldValue.serverTimestamp()
         )
         messageRef.set(msgMap).await()
 
         val summary = when {
-            text.isNotBlank() -> text
+            spoiler -> "🔒 Secret Spoiler Message"
+            text.isNotBlank() -> if (silent) "🔕 $text" else text
             fileType == "image" -> "📷 Photo"
             fileType == "audio" -> "🎤 Voice message (${audioDurationSec}s)"
             else -> "📎 ${fileName.ifBlank { "Document" }}"
@@ -1055,6 +1189,18 @@ class ChatRepository(context: Context) {
     suspend fun translateMessageWithAi(text: String): String {
         return try {
             val prompt = "If the following message is in Bengali, translate it cleanly into English. Otherwise translate it cleanly into natural Bengali. Return only the translation:\n\n$text"
+            generativeModel.generateContent(prompt).text?.trim() ?: text
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            "Translation unavailable: ${e.localizedMessage}"
+        }
+    }
+
+    suspend fun translateToLanguageWithAi(text: String, targetLanguage: String): String {
+        if (text.isBlank()) return ""
+        return try {
+            val prompt = "Translate the following text cleanly and naturally into $targetLanguage. Return ONLY the translated text:\n\n$text"
             generativeModel.generateContent(prompt).text?.trim() ?: text
         } catch (e: CancellationException) {
             throw e

@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.media.AudioManager
 import android.util.Base64
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -15,8 +16,6 @@ import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -26,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -37,19 +37,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import com.example.call.MeetingMediaStreamer
 import com.example.model.MeetingChatMessage
 import com.example.model.MeetingSession
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.LocalChatWaveColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.webrtc.SurfaceViewRenderer
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,6 +66,7 @@ fun MeetingRoomDialog(
     onToggleMedia: suspend (micMuted: Boolean, videoOff: Boolean) -> Unit,
     onUpdateSnapshot: suspend (snapshotBase64: String) -> Unit,
     onSendMessage: suspend (text: String) -> Unit,
+    onGenerateAiRecap: (suspend (title: String, participants: List<String>, messages: List<MeetingChatMessage>) -> String)? = null,
     onLeaveMeeting: suspend () -> Unit,
     onEndMeeting: suspend () -> Unit,
     onDismiss: () -> Unit
@@ -73,9 +78,12 @@ fun MeetingRoomDialog(
 
     var micMuted by remember { mutableStateOf(false) }
     var videoOff by remember { mutableStateOf(false) }
+    var speakerOn by remember { mutableStateOf(true) }
     var showChatSheet by remember { mutableStateOf(false) }
     var chatInput by remember { mutableStateOf("") }
     var elapsedSec by remember { mutableLongStateOf(0L) }
+    var aiRecapText by remember { mutableStateOf<String?>(null) }
+    var isGeneratingRecap by remember { mutableStateOf(false) }
 
     var hasAudioPerm by remember {
         mutableStateOf(
@@ -104,7 +112,41 @@ fun MeetingRoomDialog(
         }
     }
 
-    // Meeting duration timer
+    val mediaStreamer = remember(meeting.id) {
+        MeetingMediaStreamer(context = context) { base64 ->
+            scope.launch { onUpdateSnapshot(base64) }
+        }
+    }
+
+    DisposableEffect(meeting.id) {
+        onDispose {
+            mediaStreamer.dispose()
+        }
+    }
+
+    LaunchedEffect(hasCameraPerm, videoOff) {
+        if (hasCameraPerm) {
+            mediaStreamer.startCamera()
+            mediaStreamer.setVideoEnabled(!videoOff)
+        }
+    }
+
+    DisposableEffect(speakerOn) {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val prevMode = audioManager?.mode ?: AudioManager.MODE_NORMAL
+        val prevSpeaker = audioManager?.isSpeakerphoneOn ?: false
+        try {
+            audioManager?.mode = AudioManager.MODE_IN_COMMUNICATION
+            audioManager?.isSpeakerphoneOn = speakerOn
+        } catch (_: Exception) {}
+        onDispose {
+            try {
+                audioManager?.isSpeakerphoneOn = prevSpeaker
+                audioManager?.mode = prevMode
+            } catch (_: Exception) {}
+        }
+    }
+
     LaunchedEffect(meeting.id) {
         while (true) {
             delay(1000)
@@ -112,7 +154,6 @@ fun MeetingRoomDialog(
         }
     }
 
-    // Auto-close if meeting ended by host
     LaunchedEffect(meeting.status) {
         if (meeting.status == "ended") {
             Toast.makeText(context, "Meeting has ended", Toast.LENGTH_SHORT).show()
@@ -142,8 +183,8 @@ fun MeetingRoomDialog(
                     Brush.verticalGradient(
                         listOf(
                             Color(0xFF07131D),
-                            Color(0xFF0F1E2A),
-                            Color(0xFF060B11)
+                            chatColors.heroGradientStart.copy(alpha = 0.42f),
+                            Color(0xFF05090E)
                         )
                     )
                 )
@@ -156,11 +197,11 @@ fun MeetingRoomDialog(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Top Bar
+                // Sleek Top Conference Header
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = Color.Black.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.15f)),
+                    shape = RoundedCornerShape(22.dp),
+                    color = Color.Black.copy(alpha = 0.58f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -170,7 +211,7 @@ fun MeetingRoomDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(
                                     modifier = Modifier
@@ -195,21 +236,28 @@ fun MeetingRoomDialog(
                                 Text(
                                     text = formatTimer,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF34D399)
+                                    color = Color(0xFF34D399),
+                                    fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "• Code: ${meeting.meetingCode}",
+                                    text = "• ${meeting.participants.size} in room • ${meeting.meetingCode}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.8f)
+                                    color = Color.White.copy(alpha = 0.8f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            // Copy Code button
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (hasCameraPerm && !videoOff) {
+                                IconButton(
+                                    onClick = { mediaStreamer.switchCamera() },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(Icons.Default.Cameraswitch, contentDescription = "Flip Camera", tint = Color.White)
+                                }
+                            }
                             IconButton(
                                 onClick = {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -220,15 +268,13 @@ fun MeetingRoomDialog(
                             ) {
                                 Icon(Icons.Default.ContentCopy, contentDescription = "Copy Code", tint = Color.White)
                             }
-
-                            // Share Invite button
                             IconButton(
                                 onClick = {
                                     val sendIntent = Intent().apply {
                                         action = Intent.ACTION_SEND
                                         putExtra(
                                             Intent.EXTRA_TEXT,
-                                            "Join my ChatWave Meeting '${meeting.title}'!\nMeeting Code: ${meeting.meetingCode}\nTap here or open ChatWave to join."
+                                            "Join my ChatWave Meeting '${meeting.title}'!\nCode: ${meeting.meetingCode}"
                                         )
                                         type = "text/plain"
                                     }
@@ -244,7 +290,7 @@ fun MeetingRoomDialog(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Participants Video/Avatar Grid
+                // Participants Live Grid
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     val participants = meeting.participants
                     if (participants.isEmpty()) {
@@ -252,33 +298,35 @@ fun MeetingRoomDialog(
                             CircularProgressIndicator(color = Color(0xFF10B981))
                         }
                     } else if (participants.size == 1) {
-                        // Single participant (Solo/Waiting)
                         val uid = participants.first()
                         ParticipantTile(
                             userId = uid,
-                            name = meeting.participantNames[uid] ?: if (uid == currentUserId) currentUserName else "Participant",
-                            photoUrl = meeting.participantPhotos[uid] ?: if (uid == currentUserId) currentUserPhoto else "",
+                            name = meeting.participantNames[uid] ?: currentUserName,
+                            photoUrl = meeting.participantPhotos[uid] ?: currentUserPhoto,
                             isLocal = uid == currentUserId,
-                            isMuted = meeting.participantMuted[uid] ?: (uid == currentUserId && micMuted),
-                            isVideoOff = meeting.participantVideoOff[uid] ?: (uid == currentUserId && videoOff),
+                            hasLocalCamera = hasCameraPerm,
+                            mediaStreamer = mediaStreamer,
+                            isMuted = meeting.participantMuted[uid] ?: micMuted,
+                            isVideoOff = meeting.participantVideoOff[uid] ?: videoOff,
                             snapshotBase64 = meeting.participantSnapshots[uid] ?: "",
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
-                        // Multi-participant grid
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(if (participants.size <= 2) 1 else 2),
                             modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            items(participants) { uid ->
-                                val tileHeight = if (participants.size <= 2) 220.dp else 160.dp
+                            items(participants, key = { it }) { uid ->
+                                val tileHeight = if (participants.size <= 2) 260.dp else 185.dp
                                 ParticipantTile(
                                     userId = uid,
                                     name = meeting.participantNames[uid] ?: if (uid == currentUserId) currentUserName else "Participant",
                                     photoUrl = meeting.participantPhotos[uid] ?: if (uid == currentUserId) currentUserPhoto else "",
                                     isLocal = uid == currentUserId,
+                                    hasLocalCamera = hasCameraPerm,
+                                    mediaStreamer = mediaStreamer,
                                     isMuted = meeting.participantMuted[uid] ?: (uid == currentUserId && micMuted),
                                     isVideoOff = meeting.participantVideoOff[uid] ?: (uid == currentUserId && videoOff),
                                     snapshotBase64 = meeting.participantSnapshots[uid] ?: "",
@@ -294,18 +342,17 @@ fun MeetingRoomDialog(
                 // Bottom Conference Controls Dock
                 Surface(
                     shape = RoundedCornerShape(32.dp),
-                    color = Color.Black.copy(alpha = 0.65f),
+                    color = Color.Black.copy(alpha = 0.68f),
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .padding(horizontal = 10.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Mic toggle
                         ConferenceControlPill(
                             icon = if (micMuted) Icons.Default.MicOff else Icons.Default.Mic,
                             label = if (micMuted) "Unmute" else "Mute",
@@ -317,19 +364,26 @@ fun MeetingRoomDialog(
                             }
                         )
 
-                        // Video toggle
                         ConferenceControlPill(
                             icon = if (videoOff) Icons.Default.VideocamOff else Icons.Default.Videocam,
-                            label = if (videoOff) "Start Video" else "Stop Video",
+                            label = if (videoOff) "Start Cam" else "Cam On",
                             active = !videoOff,
                             activeColor = Color(0xFF38BDF8),
                             onClick = {
                                 videoOff = !videoOff
+                                mediaStreamer.setVideoEnabled(!videoOff)
                                 scope.launch { onToggleMedia(micMuted, videoOff) }
                             }
                         )
 
-                        // In-Meeting Chat
+                        ConferenceControlPill(
+                            icon = if (speakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeDown,
+                            label = "Speaker",
+                            active = speakerOn,
+                            activeColor = Color(0xFFF59E0B),
+                            onClick = { speakerOn = !speakerOn }
+                        )
+
                         ConferenceControlPill(
                             icon = Icons.Default.Chat,
                             label = "Chat",
@@ -338,7 +392,28 @@ fun MeetingRoomDialog(
                             onClick = { showChatSheet = true }
                         )
 
-                        // Leave / End Meeting
+                        if (onGenerateAiRecap != null) {
+                            ConferenceControlPill(
+                                icon = Icons.Default.AutoAwesome,
+                                label = if (isGeneratingRecap) "AI..." else "AI Recap",
+                                active = aiRecapText != null,
+                                activeColor = Color(0xFFA855F7),
+                                onClick = {
+                                    if (!isGeneratingRecap) {
+                                        scope.launch {
+                                            isGeneratingRecap = true
+                                            aiRecapText = onGenerateAiRecap(
+                                                meeting.title,
+                                                meeting.participantNames.values.toList(),
+                                                inMeetingMessages
+                                            )
+                                            isGeneratingRecap = false
+                                        }
+                                    }
+                                }
+                            )
+                        }
+
                         FilledIconButton(
                             onClick = {
                                 scope.launch {
@@ -351,7 +426,7 @@ fun MeetingRoomDialog(
                                 }
                             },
                             colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFEF4444)),
-                            modifier = Modifier.size(52.dp)
+                            modifier = Modifier.size(52.dp).testTag("leave_meeting_button")
                         ) {
                             Icon(Icons.Default.CallEnd, contentDescription = "Leave Meeting", tint = Color.White)
                         }
@@ -359,7 +434,6 @@ fun MeetingRoomDialog(
                 }
             }
 
-            // In-Meeting Chat Bottom Sheet Drawer
             if (showChatSheet) {
                 ModalBottomSheet(
                     onDismissRequest = { showChatSheet = false },
@@ -379,7 +453,7 @@ fun MeetingRoomDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "In-Meeting Messages (${inMeetingMessages.size})",
+                                text = "In-Meeting Chat (${inMeetingMessages.size})",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -388,7 +462,7 @@ fun MeetingRoomDialog(
                             }
                         }
 
-                        Divider(modifier = Modifier.padding(vertical = 8.dp))
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
 
                         LazyColumn(
                             modifier = Modifier
@@ -405,7 +479,7 @@ fun MeetingRoomDialog(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            "No messages yet. Send a message to everyone in the room!",
+                                            "No messages yet. Share links, notes, or action items with everyone in the room!",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -463,11 +537,35 @@ fun MeetingRoomDialog(
                                 },
                                 colors = IconButtonDefaults.iconButtonColors(containerColor = chatColors.heroGradientStart)
                             ) {
-                                Icon(Icons.Default.Send, contentDescription = "Send", tint = Color.White)
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = Color.White)
                             }
                         }
                     }
                 }
+            }
+
+            aiRecapText?.let { recap ->
+                AlertDialog(
+                    onDismissRequest = { aiRecapText = null },
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("AI Meeting Notes & Recap")
+                        }
+                    },
+                    text = { Text(recap, style = MaterialTheme.typography.bodyMedium) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("Meeting Recap", recap))
+                            Toast.makeText(context, "Recap copied to clipboard", Toast.LENGTH_SHORT).show()
+                        }) { Text("Copy Notes") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { aiRecapText = null }) { Text("Close") }
+                    }
+                )
             }
         }
     }
@@ -479,13 +577,15 @@ private fun ParticipantTile(
     name: String,
     photoUrl: String,
     isLocal: Boolean,
+    hasLocalCamera: Boolean,
+    mediaStreamer: MeetingMediaStreamer,
     isMuted: Boolean,
     isVideoOff: Boolean,
     snapshotBase64: String,
     modifier: Modifier = Modifier
 ) {
     val snapshotBitmap = remember(snapshotBase64) {
-        if (snapshotBase64.isNotBlank()) {
+        if (snapshotBase64.isNotBlank() && !isLocal) {
             try {
                 val bytes = Base64.decode(snapshotBase64, Base64.DEFAULT)
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
@@ -498,48 +598,56 @@ private fun ParticipantTile(
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = Color(0xFF132230),
-        border = BorderStroke(1.5.dp, if (!isMuted) Color(0xFF10B981).copy(alpha = 0.6f) else Color.White.copy(alpha = 0.15f)),
+        border = BorderStroke(1.5.dp, if (!isMuted) Color(0xFF10B981).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.15f)),
         modifier = modifier.clip(RoundedCornerShape(18.dp))
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // Live Video snapshot stream or Avatar fallback
-            if (!isVideoOff && snapshotBitmap != null) {
-                Image(
-                    bitmap = snapshotBitmap.asImageBitmap(),
-                    contentDescription = name,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xFF0F1A24)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    UserAvatar(name = name, photoUrl = photoUrl, size = 68.dp)
+            when {
+                isLocal && hasLocalCamera && !isVideoOff -> {
+                    AndroidView(
+                        factory = { ctx ->
+                            SurfaceViewRenderer(ctx).also { mediaStreamer.attachLocalRenderer(it) }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                !isLocal && !isVideoOff && snapshotBitmap != null -> {
+                    Image(
+                        bitmap = snapshotBitmap.asImageBitmap(),
+                        contentDescription = name,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                }
+                else -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF0F1A24)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        UserAvatar(name = name, photoUrl = photoUrl, size = 68.dp)
+                    }
                 }
             }
 
-            // Gradient shadow on bottom for name pill
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)),
-                            startY = 120f
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.68f)),
+                            startY = 140f
                         )
                     )
             )
 
-            // Name and Status Pill at bottom
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = Color.Black.copy(alpha = 0.6f),
+                color = Color.Black.copy(alpha = 0.65f),
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(8.dp)
+                    .padding(10.dp)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -585,17 +693,15 @@ private fun ConferenceControlPill(
                 ),
                 modifier = Modifier.size(48.dp)
             ) {
-                Icon(icon, contentDescription = label)
+                Icon(icon, contentDescription = label, modifier = Modifier.size(20.dp))
             }
             if (badgeCount > 0) {
-                Badge(
-                    modifier = Modifier.align(Alignment.TopEnd)
-                ) {
+                Badge(modifier = Modifier.align(Alignment.TopEnd)) {
                     Text("$badgeCount", fontSize = 10.sp)
                 }
             }
         }
         Spacer(modifier = Modifier.height(4.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.85f))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.85f), fontSize = 10.sp)
     }
 }

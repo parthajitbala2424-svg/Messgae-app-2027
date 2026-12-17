@@ -96,7 +96,9 @@ fun ChatRoomScreen(
         fileSize: Long,
         audioDurationSec: Int,
         replyTo: ChatMessage?,
-        forwarded: Boolean
+        forwarded: Boolean,
+        spoiler: Boolean,
+        silent: Boolean
     ) -> Unit,
     onSendPoll: suspend (question: String, options: List<String>) -> Unit,
     onVotePoll: suspend (messageId: String, optionIndex: Long) -> Unit,
@@ -162,6 +164,9 @@ fun ChatRoomScreen(
     var linkAiInsightResult by remember { mutableStateOf<Pair<String, String>?>(null) }
     var isAnalyzingLink by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
+    var isSpoilerMode by remember { mutableStateOf(false) }
+    var isSilentMode by remember { mutableStateOf(false) }
+    var revealedSpoilers by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val otherUid = chatThread?.participants?.firstOrNull { it != currentUserId }
     val otherUser = remember(otherUid, allUsers) { allUsers.firstOrNull { it.uid == otherUid } }
@@ -193,7 +198,7 @@ fun ChatRoomScreen(
                     isRecordingAudio = false
                     val result = voiceManager.stopRecording()
                     if (result != null) {
-                        onSendMessage("", result.first, "voice_${System.currentTimeMillis()}.m4a", "audio", 0L, result.second, replyToMessage, false)
+                        onSendMessage("", result.first, "voice_${System.currentTimeMillis()}.m4a", "audio", 0L, result.second, replyToMessage, false, false, isSilentMode)
                         replyToMessage = null
                     }
                 }
@@ -244,7 +249,7 @@ fun ChatRoomScreen(
             scope.launch {
                 val base64 = compressImage(it)
                 if (base64 != null) {
-                    onSendMessage("", base64, "Photo_${System.currentTimeMillis()}.jpg", "image", 0L, 0, replyToMessage, false)
+                    onSendMessage("", base64, "Photo_${System.currentTimeMillis()}.jpg", "image", 0L, 0, replyToMessage, false, false, isSilentMode)
                     replyToMessage = null
                 } else {
                     snackbarHostState.showSnackbar("Image is too large to send.")
@@ -260,7 +265,7 @@ fun ChatRoomScreen(
             scope.launch {
                 val payload = readAttachment(it)
                 if (payload != null) {
-                    onSendMessage("", payload.base64, payload.fileName, "document", payload.fileSize, 0, replyToMessage, false)
+                    onSendMessage("", payload.base64, payload.fileName, "document", payload.fileSize, 0, replyToMessage, false, false, isSilentMode)
                     replyToMessage = null
                 } else {
                     snackbarHostState.showSnackbar("File must be under 700 KB to share directly.")
@@ -339,6 +344,7 @@ fun ChatRoomScreen(
 
     val subtitleText = when {
         typingLabel != null -> typingLabel
+        chatThread?.savedVault == true -> "Personal Cloud Vault • Saved notes & files"
         chatThread?.aiChat == true -> "Gemini Copilot • Always online"
         chatThread?.group == true -> "${chatThread.participants.size} members$disappearBadge"
         lastSeenLabel != null -> "$lastSeenLabel$disappearBadge"
@@ -646,7 +652,7 @@ fun ChatRoomScreen(
                                 onClick = {
                                     smartReplies = emptyList()
                                     scope.launch {
-                                        onSendMessage(reply, "", "", "text", 0L, 0, replyToMessage, false)
+                                        onSendMessage(reply, "", "", "text", 0L, 0, replyToMessage, false, false, isSilentMode)
                                         replyToMessage = null
                                     }
                                 },
@@ -739,7 +745,7 @@ fun ChatRoomScreen(
                                 val recorded = voiceManager.stopRecording()
                                 if (recorded != null) {
                                     scope.launch {
-                                        onSendMessage("", recorded.first, "voice_${System.currentTimeMillis()}.m4a", "audio", 0L, recorded.second, replyToMessage, false)
+                                        onSendMessage("", recorded.first, "voice_${System.currentTimeMillis()}.m4a", "audio", 0L, recorded.second, replyToMessage, false, false, isSilentMode)
                                         replyToMessage = null
                                     }
                                 } else {
@@ -753,6 +759,39 @@ fun ChatRoomScreen(
                         }
                     }
                 } else {
+                    // Quick Send Modes Strip (Secret Spoiler, Silent Send, AI Polish)
+                    if (textInput.isNotBlank() && editingMessage == null && chatThread?.aiChat != true) {
+                        LazyRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            item {
+                                FilterChip(
+                                    selected = isSpoilerMode,
+                                    onClick = { isSpoilerMode = !isSpoilerMode },
+                                    label = { Text(if (isSpoilerMode) "🔒 Secret Spoiler ON" else "Spoiler", style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.height(32.dp)
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = isSilentMode,
+                                    onClick = { isSilentMode = !isSilentMode },
+                                    label = { Text(if (isSilentMode) "🔕 Silent Send ON" else "Silent", style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.height(32.dp)
+                                )
+                            }
+                            item {
+                                AssistChip(
+                                    onClick = { showToneRewriteDialog = true },
+                                    label = { Text("✨ AI Polish", style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.height(32.dp)
+                                )
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -768,7 +807,15 @@ fun ChatRoomScreen(
                         OutlinedTextField(
                             value = textInput,
                             onValueChange = { textInput = it },
-                            placeholder = { Text("Message...") },
+                            placeholder = {
+                                Text(
+                                    when {
+                                        isSpoilerMode -> "Type secret spoiler message..."
+                                        isSilentMode -> "Type silent message..."
+                                        else -> "Message..."
+                                    }
+                                )
+                            },
                             trailingIcon = {
                                 if (textInput.isNotBlank()) {
                                     IconButton(onClick = { showToneRewriteDialog = true }) {
@@ -794,14 +841,17 @@ fun ChatRoomScreen(
                                     val msg = textInput.trim()
                                     val editTarget = editingMessage
                                     val replyTarget = replyToMessage
+                                    val spoilerNow = isSpoilerMode
+                                    val silentNow = isSilentMode
                                     textInput = ""
                                     editingMessage = null
                                     replyToMessage = null
+                                    isSpoilerMode = false
                                     scope.launch {
                                         if (editTarget != null) {
                                             onEditMessage(editTarget.id, msg)
                                         } else {
-                                            onSendMessage(msg, "", "", "text", 0L, 0, replyTarget, false)
+                                            onSendMessage(msg, "", "", "text", 0L, 0, replyTarget, false, spoilerNow, silentNow)
                                         }
                                     }
                                 },
@@ -913,8 +963,17 @@ fun ChatRoomScreen(
                                 )
                                 .combinedClickable(
                                     onClick = {
-                                        if (!msg.deleted && msg.fileType == "image" && msg.fileData.isNotBlank()) {
+                                        if (msg.spoiler && msg.id !in revealedSpoilers) {
+                                            revealedSpoilers = revealedSpoilers + msg.id
+                                        } else if (!msg.deleted && msg.fileType == "image" && msg.fileData.isNotBlank()) {
                                             fullScreenImageMessage = msg
+                                        }
+                                    },
+                                    onDoubleClick = {
+                                        if (!msg.deleted) {
+                                            scope.launch {
+                                                onToggleReaction(msg.id, "❤️", msg.reactions[currentUserId])
+                                            }
                                         }
                                     },
                                     onLongClick = { contextMenuMessage = msg }
@@ -1169,62 +1228,98 @@ fun ChatRoomScreen(
                                                 }
                                             }
                                         }
+                                    if (msg.spoiler && msg.id !in revealedSpoilers) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.padding(vertical = 2.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.VisibilityOff,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = "Secret Spoiler • Tap to reveal",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
+                                    } else {
                                         Text(
                                             text = displayText,
                                             fontSize = (15f * chatColors.messageFontScale).sp,
                                             lineHeight = (21f * chatColors.messageFontScale).sp,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
-                                        if (firstUrl != null) {
-                                            Spacer(modifier = Modifier.height(6.dp))
-                                            WebLinkPreviewCard(
-                                                url = firstUrl,
-                                                onOpenUrl = { onOpenUrl(firstUrl) },
-                                                onCopyUrl = {
-                                                    clipboard.setText(AnnotatedString(firstUrl))
-                                                    scope.launch { snackbarHostState.showSnackbar("Link copied") }
-                                                },
-                                                onExplainWithAi = { preview ->
-                                                    scope.launch {
-                                                        isAnalyzingLink = true
-                                                        val explanation = onAnalyzeWebLink(
-                                                            preview.url,
-                                                            preview.title,
-                                                            preview.description
-                                                        )
-                                                        isAnalyzingLink = false
-                                                        linkAiInsightResult = preview.url to explanation
-                                                    }
+                                    }
+                                    if (firstUrl != null && (!msg.spoiler || msg.id in revealedSpoilers)) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        WebLinkPreviewCard(
+                                            url = firstUrl,
+                                            onOpenUrl = { onOpenUrl(firstUrl) },
+                                            onCopyUrl = {
+                                                clipboard.setText(AnnotatedString(firstUrl))
+                                                scope.launch { snackbarHostState.showSnackbar("Link copied") }
+                                            },
+                                            onExplainWithAi = { preview ->
+                                                scope.launch {
+                                                    isAnalyzingLink = true
+                                                    val explanation = onAnalyzeWebLink(
+                                                        preview.url,
+                                                        preview.title,
+                                                        preview.description
+                                                    )
+                                                    isAnalyzingLink = false
+                                                    linkAiInsightResult = preview.url to explanation
                                                 }
-                                            )
-                                        }
+                                            }
+                                        )
                                     }
                                 }
+                            }
 
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Row(
-                                    modifier = Modifier.align(Alignment.End),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (isStarred && !msg.deleted) {
-                                        Icon(
-                                            imageVector = Icons.Default.Star,
-                                            contentDescription = "Starred",
-                                            modifier = Modifier.size(12.dp),
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                    }
-                                    if (msg.edited && !msg.deleted) {
-                                        Text(
-                                            text = "edited • ",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontStyle = FontStyle.Italic,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Row(
+                                modifier = Modifier.align(Alignment.End),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (msg.silent && !msg.deleted) {
+                                    Icon(
+                                        imageVector = Icons.Default.NotificationsOff,
+                                        contentDescription = "Silent",
+                                        modifier = Modifier.size(12.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                }
+                                if (isStarred && !msg.deleted) {
+                                    Icon(
+                                        imageVector = Icons.Default.Star,
+                                        contentDescription = "Starred",
+                                        modifier = Modifier.size(12.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                }
+                                if (msg.edited && !msg.deleted) {
                                     Text(
-                                        text = timeStr,
+                                        text = "edited • ",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontStyle = FontStyle.Italic,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = timeStr,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1269,6 +1364,30 @@ fun ChatRoomScreen(
                             }
                         }
                     }
+                }
+            }
+            val showScrollToBottom by remember(displayedMessages.size) {
+                derivedStateOf {
+                    val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                    displayedMessages.isNotEmpty() && lastVisible < displayedMessages.size - 3
+                }
+            }
+            AnimatedVisibility(
+                visible = showScrollToBottom,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(16.dp)
+            ) {
+                SmallFloatingActionButton(
+                    onClick = {
+                        scope.launch {
+                            listState.animateScrollToItem((displayedMessages.size - 1).coerceAtLeast(0))
+                        }
+                    },
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                ) {
+                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Jump to latest")
                 }
             }
             }
