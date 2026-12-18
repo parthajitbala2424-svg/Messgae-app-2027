@@ -19,10 +19,13 @@ class VoiceNoteManager(private val context: Context) {
     var playbackSpeed: Float = 1.0f
         private set
 
-    fun startRecording(): Boolean {
+    fun startRecording(noiseSuppression: Boolean = true): Boolean {
+        var createdMr: MediaRecorder? = null
+        var createdFile: File? = null
         return try {
-            stopRecording()
+            cancelRecording()
             val file = File(context.cacheDir, "voice_${System.currentTimeMillis()}.m4a")
+            createdFile = file
             outputFile = file
             val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 MediaRecorder(context)
@@ -30,7 +33,17 @@ class VoiceNoteManager(private val context: Context) {
                 @Suppress("DEPRECATION")
                 MediaRecorder()
             }
-            mr.setAudioSource(MediaRecorder.AudioSource.MIC)
+            createdMr = mr
+            val source = if (noiseSuppression) {
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION
+            } else {
+                MediaRecorder.AudioSource.MIC
+            }
+            try {
+                mr.setAudioSource(source)
+            } catch (_: Throwable) {
+                mr.setAudioSource(MediaRecorder.AudioSource.MIC)
+            }
             mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
             mr.setAudioEncodingBitRate(32000)
@@ -41,8 +54,13 @@ class VoiceNoteManager(private val context: Context) {
             recorder = mr
             startTimeMs = System.currentTimeMillis()
             true
-        } catch (e: Exception) {
-            Log.e("VoiceNote", "Failed to start recording", e)
+        } catch (t: Throwable) {
+            Log.e("VoiceNote", "Failed to start recording", t)
+            try { createdMr?.reset() } catch (_: Throwable) {}
+            try { createdMr?.release() } catch (_: Throwable) {}
+            try { createdFile?.delete() } catch (_: Throwable) {}
+            recorder = null
+            outputFile = null
             false
         }
     }
@@ -51,7 +69,7 @@ class VoiceNoteManager(private val context: Context) {
         return try {
             val amp = recorder?.maxAmplitude ?: 0
             (amp.toFloat() / 24000f).coerceIn(0.10f, 1.0f)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             0.12f
         }
     }
@@ -74,11 +92,15 @@ class VoiceNoteManager(private val context: Context) {
                 } else {
                     null
                 }
-            } else null
-        } catch (e: Exception) {
-            Log.e("VoiceNote", "Failed to stop recording", e)
-            try { mr.release() } catch (_: Exception) {}
-            file?.delete()
+            } else {
+                file?.delete()
+                null
+            }
+        } catch (t: Throwable) {
+            Log.e("VoiceNote", "Failed to stop recording", t)
+            try { mr.reset() } catch (_: Throwable) {}
+            try { mr.release() } catch (_: Throwable) {}
+            try { file?.delete() } catch (_: Throwable) {}
             null
         }
     }
@@ -86,12 +108,17 @@ class VoiceNoteManager(private val context: Context) {
     fun cancelRecording() {
         try {
             recorder?.stop()
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
+        try {
+            recorder?.reset()
+        } catch (_: Throwable) {}
         try {
             recorder?.release()
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
         recorder = null
-        outputFile?.delete()
+        try {
+            outputFile?.delete()
+        } catch (_: Throwable) {}
         outputFile = null
     }
 
@@ -107,7 +134,7 @@ class VoiceNoteManager(private val context: Context) {
                 if (mp.isPlaying) {
                     mp.playbackParams = mp.playbackParams.setSpeed(next)
                 }
-            } catch (_: Exception) {}
+            } catch (_: Throwable) {}
         }
         return next
     }
@@ -117,7 +144,7 @@ class VoiceNoteManager(private val context: Context) {
         return try {
             val dur = mp.duration
             if (dur > 0) (mp.currentPosition.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             0f
         }
     }
@@ -126,7 +153,7 @@ class VoiceNoteManager(private val context: Context) {
         val mp = player ?: return 0
         return try {
             (mp.currentPosition / 1000).coerceAtLeast(0)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             0
         }
     }
@@ -138,12 +165,13 @@ class VoiceNoteManager(private val context: Context) {
             if (dur > 0) {
                 mp.seekTo((dur * fraction.coerceIn(0f, 1f)).toInt())
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     fun togglePlay(
         messageId: String,
         base64Audio: String,
+        onCompleted: (() -> Unit)? = null,
         onStateChanged: (playingId: String?) -> Unit
     ) {
         if (playingMessageId == messageId && player != null) {
@@ -152,30 +180,45 @@ class VoiceNoteManager(private val context: Context) {
             return
         }
         stopPlayback()
+        if (base64Audio.isBlank()) {
+            onStateChanged(null)
+            return
+        }
         try {
             val bytes = Base64.decode(base64Audio, Base64.DEFAULT)
-            val tempFile = File(context.cacheDir, "play_${messageId}.m4a")
+            if (bytes.isEmpty()) {
+                onStateChanged(null)
+                return
+            }
+            val safeId = messageId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            val tempFile = File(context.cacheDir, "play_${safeId}.m4a")
             tempFile.writeBytes(bytes)
             activePlaybackFile = tempFile
             val mp = MediaPlayer().apply {
                 setDataSource(tempFile.absolutePath)
+                setOnErrorListener { _, _, _ ->
+                    stopPlayback()
+                    onStateChanged(null)
+                    true
+                }
                 prepare()
                 try {
                     if (playbackSpeed != 1.0f) {
                         playbackParams = playbackParams.setSpeed(playbackSpeed)
                     }
-                } catch (_: Exception) {}
+                } catch (_: Throwable) {}
                 setOnCompletionListener {
                     stopPlayback()
                     onStateChanged(null)
+                    onCompleted?.invoke()
                 }
                 start()
             }
             player = mp
             playingMessageId = messageId
             onStateChanged(messageId)
-        } catch (e: Exception) {
-            Log.e("VoiceNote", "Playback failed", e)
+        } catch (t: Throwable) {
+            Log.e("VoiceNote", "Playback failed", t)
             stopPlayback()
             onStateChanged(null)
         }
@@ -184,15 +227,18 @@ class VoiceNoteManager(private val context: Context) {
     fun stopPlayback() {
         try {
             player?.stop()
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
+        try {
+            player?.reset()
+        } catch (_: Throwable) {}
         try {
             player?.release()
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
         player = null
         playingMessageId = null
         try {
             activePlaybackFile?.delete()
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
         activePlaybackFile = null
     }
 }

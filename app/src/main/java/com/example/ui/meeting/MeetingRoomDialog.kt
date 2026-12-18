@@ -54,11 +54,14 @@ import com.example.LocalPipTrigger
 import com.example.LocalSetPipEligible
 import com.example.call.CallAudioRoute
 import com.example.call.CallAudioRouter
+import com.example.call.CallMeetingRecorder
 import com.example.call.MeetingMediaStreamer
+import com.example.call.VirtualBackgroundMode
 import com.example.model.MeetingChatMessage
 import com.example.model.MeetingSession
 import com.example.model.SketchStroke
 import com.example.service.ScreenShareService
+import com.example.ui.components.CallAiNotesDialog
 import com.example.ui.components.CallSketchboardOverlay
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.LocalChatWaveColors
@@ -91,6 +94,7 @@ fun MeetingRoomDialog(
     onToggleRaiseHand: suspend (currentlyRaised: Boolean) -> Unit = {},
     onLeaveMeeting: suspend () -> Unit,
     onEndMeeting: suspend () -> Unit,
+    onGenerateBilingualNotes: (suspend (title: String, durationSec: Long, participants: List<String>, notes: String) -> String)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -151,6 +155,10 @@ fun MeetingRoomDialog(
     val networkMonitor = remember(meeting.id) { AdaptiveNetworkMonitor(context) }
     val networkStatus by networkMonitor.status.collectAsState()
     val audioRouter = remember(meeting.id) { CallAudioRouter(context) }
+    val meetingRecorder = remember(meeting.id) { CallMeetingRecorder(context) }
+    var isRecordingMeeting by remember(meeting.id) { mutableStateOf(false) }
+    var savedRecordingName by remember(meeting.id) { mutableStateOf<String?>(null) }
+    var showAiNotesDialog by remember(meeting.id) { mutableStateOf(false) }
 
     val mediaStreamer = remember(meeting.id) {
         MeetingMediaStreamer(context = context) { base64 ->
@@ -160,6 +168,7 @@ fun MeetingRoomDialog(
 
     val isScreenSharing by mediaStreamer.isScreenSharing.collectAsState()
     val isDataSaver by mediaStreamer.isDataSaver.collectAsState()
+    val virtualBgMode by mediaStreamer.virtualBgMode.collectAsState()
 
     val screenShareLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -222,6 +231,10 @@ fun MeetingRoomDialog(
             networkMonitor.stop()
             audioRouter.release()
             ScreenShareService.stop(context)
+            if (meetingRecorder.isRecording()) {
+                meetingRecorder.stopAndSave("Meeting_${meeting.meetingCode}")
+            }
+            meetingRecorder.release()
             mediaStreamer.dispose()
         }
     }
@@ -777,6 +790,48 @@ fun MeetingRoomDialog(
                             }
                         )
 
+                        if (hasCameraPerm && !videoOff && !isScreenSharing) {
+                            val bgActive = virtualBgMode != VirtualBackgroundMode.NONE
+                            ConferenceControlPill(
+                                icon = Icons.Default.BlurOn,
+                                label = if (bgActive) virtualBgMode.badge else "Blur BG",
+                                active = bgActive,
+                                activeColor = Color(0xFF38BDF8),
+                                onClick = {
+                                    val next = mediaStreamer.cycleVirtualBackgroundMode()
+                                    Toast.makeText(context, "Virtual BG: ${next.label}", Toast.LENGTH_SHORT).show()
+                                }
+                            )
+                        }
+
+                        ConferenceControlPill(
+                            icon = if (isRecordingMeeting) Icons.Default.Stop else Icons.Default.FiberManualRecord,
+                            label = if (isRecordingMeeting) "Stop Rec" else "Record",
+                            active = isRecordingMeeting,
+                            activeColor = Color(0xFFEF4444),
+                            onClick = {
+                                if (!isRecordingMeeting) {
+                                    if (!hasAudioPerm) {
+                                        permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                                        return@ConferenceControlPill
+                                    }
+                                    if (meetingRecorder.startMicFallbackCapture()) {
+                                        isRecordingMeeting = true
+                                        Toast.makeText(context, "Recording meeting audio...", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, "Unable to access mic on this device", Toast.LENGTH_SHORT).show()
+                                    }
+                                } else {
+                                    isRecordingMeeting = false
+                                    val saved = meetingRecorder.stopAndSave("Meeting_${meeting.meetingCode}")
+                                    if (saved != null) {
+                                        savedRecordingName = saved.displayName
+                                    }
+                                    showAiNotesDialog = true
+                                }
+                            }
+                        )
+
                         ConferenceControlPill(
                             icon = Icons.Default.DataSaverOn,
                             label = "Saver",
@@ -825,25 +880,13 @@ fun MeetingRoomDialog(
                             onClick = { showChatSheet = true }
                         )
 
-                        if (onGenerateAiRecap != null) {
+                        if (onGenerateBilingualNotes != null || onGenerateAiRecap != null) {
                             ConferenceControlPill(
                                 icon = Icons.Default.AutoAwesome,
-                                label = if (isGeneratingRecap) "AI..." else "AI Recap",
-                                active = aiRecapText != null,
+                                label = "AI Notes",
+                                active = showAiNotesDialog || aiRecapText != null,
                                 activeColor = Color(0xFFA855F7),
-                                onClick = {
-                                    if (!isGeneratingRecap) {
-                                        scope.launch {
-                                            isGeneratingRecap = true
-                                            aiRecapText = onGenerateAiRecap(
-                                                meeting.title,
-                                                meeting.participantNames.values.toList(),
-                                                inMeetingMessages
-                                            )
-                                            isGeneratingRecap = false
-                                        }
-                                    }
-                                }
+                                onClick = { showAiNotesDialog = true }
                             )
                         }
 
@@ -1045,6 +1088,43 @@ fun MeetingRoomDialog(
                     },
                     onClearAll = { scope.launch { onClearStrokes() } },
                     onClose = { showSketchboard = false }
+                )
+            }
+
+            if (showAiNotesDialog) {
+                val chatNotesSnippet = remember(inMeetingMessages) {
+                    inMeetingMessages.joinToString("\n") { "${it.senderName}: ${it.text}" }
+                }
+                CallAiNotesDialog(
+                    sessionTitle = meeting.title.ifBlank { "ChatWave Meeting" },
+                    durationSec = elapsedSec,
+                    savedRecordingName = savedRecordingName,
+                    initialContextNotes = chatNotesSnippet,
+                    initialAiResult = aiRecapText,
+                    onGenerateAiNotes = { notes ->
+                        val res = if (onGenerateBilingualNotes != null) {
+                            onGenerateBilingualNotes(
+                                meeting.title,
+                                elapsedSec,
+                                meeting.participantNames.values.toList(),
+                                notes
+                            )
+                        } else if (onGenerateAiRecap != null) {
+                            onGenerateAiRecap(
+                                meeting.title,
+                                meeting.participantNames.values.toList(),
+                                inMeetingMessages
+                            )
+                        } else {
+                            "Notes generated."
+                        }
+                        aiRecapText = res
+                        res
+                    },
+                    onSendTasksToChat = { _, _, fullText ->
+                        onSendMessage(fullText)
+                    },
+                    onDismiss = { showAiNotesDialog = false }
                 )
             }
         }

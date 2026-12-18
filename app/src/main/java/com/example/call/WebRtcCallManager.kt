@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.webrtc.*
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class WebRtcConnectionStage(val label: String) {
     INITIALIZING("Preparing media..."),
@@ -34,7 +35,8 @@ class WebRtcCallManager(
     private val onLocalOfferReady: (String) -> Unit,
     private val onLocalAnswerReady: (String) -> Unit,
     private val onIceCandidateGenerated: (IceCandidateData) -> Unit,
-    private val onLocalSnapshotReady: ((String) -> Unit)? = null
+    private val onLocalSnapshotReady: ((String) -> Unit)? = null,
+    private val onAudioSamplesReady: ((sampleRate: Int, channels: Int, data: ByteArray) -> Unit)? = null
 ) {
     companion object {
         private const val TAG = "WebRtcCallManager"
@@ -68,6 +70,13 @@ class WebRtcCallManager(
     private val _isMirrorEnabled = MutableStateFlow(true)
     val isMirrorEnabled: StateFlow<Boolean> = _isMirrorEnabled.asStateFlow()
 
+    private val _aiNoiseSuppression = MutableStateFlow(true)
+    val aiNoiseSuppression: StateFlow<Boolean> = _aiNoiseSuppression.asStateFlow()
+
+    private val _virtualBgMode = MutableStateFlow(VirtualBackgroundMode.NONE)
+    val virtualBgMode: StateFlow<VirtualBackgroundMode> = _virtualBgMode.asStateFlow()
+
+    private var audioModule: JavaAudioDeviceModule? = null
     private var peerConnectionFactory: PeerConnectionFactory? = null
     private var peerConnection: PeerConnection? = null
     private var audioSource: AudioSource? = null
@@ -80,6 +89,7 @@ class WebRtcCallManager(
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private var screenTextureHelper: SurfaceTextureHelper? = null
     private var videoSender: RtpSender? = null
+    private var bgCapturerObserver: VirtualBackgroundCapturerObserver? = null
 
     private var localRenderer: SurfaceViewRenderer? = null
     private var remoteRenderer: SurfaceViewRenderer? = null
@@ -88,7 +98,8 @@ class WebRtcCallManager(
     private val pendingIceCandidates = mutableListOf<IceCandidate>()
     private val appliedRemoteCandidateIds = mutableSetOf<String>()
 
-    private var isDisposed = false
+    private val disposedFlag = AtomicBoolean(false)
+    private val disposeLock = Any()
     private var remoteDescriptionSet = false
     private var offerSent = false
     private var answerSent = false
@@ -100,7 +111,7 @@ class WebRtcCallManager(
 
     private val snapshotSink = object : VideoSink {
         override fun onFrame(frame: VideoFrame) {
-            if (isDisposed || localVideoTrack?.enabled() != true) return
+            if (disposedFlag.get() || localVideoTrack?.enabled() != true) return
             val now = System.currentTimeMillis()
             if (now - lastSnapshotTimestamp >= currentTier.snapshotIntervalMs) {
                 lastSnapshotTimestamp = now
@@ -124,14 +135,29 @@ class WebRtcCallManager(
                 factoryInitialized = true
             }
 
-            val audioModule = try {
-                JavaAudioDeviceModule.builder(context.applicationContext)
+            val createdAudioModule = try {
+                val builder = JavaAudioDeviceModule.builder(context.applicationContext)
                     .setUseHardwareAcousticEchoCanceler(true)
                     .setUseHardwareNoiseSuppressor(true)
-                    .createAudioDeviceModule()
+                if (onAudioSamplesReady != null) {
+                    builder.setSamplesReadyCallback { samples ->
+                        if (!disposedFlag.get()) {
+                            onAudioSamplesReady.invoke(
+                                samples.sampleRate,
+                                samples.channelCount,
+                                samples.data
+                            )
+                        }
+                    }
+                }
+                builder.createAudioDeviceModule()
             } catch (_: Throwable) {
                 JavaAudioDeviceModule.builder(context.applicationContext).createAudioDeviceModule()
             }
+            audioModule = createdAudioModule
+            try {
+                createdAudioModule.setNoiseSuppressorEnabled(_aiNoiseSuppression.value)
+            } catch (_: Throwable) {}
 
             val eglCtx = eglBase?.eglBaseContext
             val encoderFactory: VideoEncoderFactory = try {
@@ -149,21 +175,38 @@ class WebRtcCallManager(
             }
 
             peerConnectionFactory = PeerConnectionFactory.builder()
-                .setAudioDeviceModule(audioModule)
+                .setAudioDeviceModule(createdAudioModule)
                 .setVideoEncoderFactory(encoderFactory)
                 .setVideoDecoderFactory(decoderFactory)
                 .createPeerConnectionFactory()
-
-            try {
-                audioModule.release()
-            } catch (_: Throwable) {}
         } catch (e: Throwable) {
             Log.e(TAG, "WebRTC factory initialization error: ${e.message}", e)
         }
     }
 
+    fun toggleAiNoiseSuppression(): Boolean {
+        val next = !_aiNoiseSuppression.value
+        _aiNoiseSuppression.value = next
+        try {
+            audioModule?.setNoiseSuppressorEnabled(next)
+        } catch (_: Throwable) {}
+        return next
+    }
+
+    fun cycleVirtualBackgroundMode(): VirtualBackgroundMode {
+        val modes = VirtualBackgroundMode.entries
+        val next = modes[(modes.indexOf(_virtualBgMode.value) + 1) % modes.size]
+        setVirtualBackgroundMode(next)
+        return next
+    }
+
+    fun setVirtualBackgroundMode(mode: VirtualBackgroundMode) {
+        _virtualBgMode.value = mode
+        bgCapturerObserver?.setMode(mode)
+    }
+
     fun applyAdaptiveTier(tier: AdaptiveQualityTier) {
-        if (isDisposed) return
+        if (disposedFlag.get()) return
         currentTier = tier
         _isDataSaver.value = (tier == AdaptiveQualityTier.DATA_SAVER || tier == AdaptiveQualityTier.OFFLINE)
 
@@ -181,7 +224,6 @@ class WebRtcCallManager(
             Log.w(TAG, "changeCaptureFormat ignored: ${t.message}")
         }
 
-        // Apply real WebRTC RtpSender bitrate cap
         try {
             val sender = videoSender ?: peerConnection?.senders?.firstOrNull { it.track()?.kind() == "video" }
             if (sender != null) {
@@ -222,11 +264,19 @@ class WebRtcCallManager(
             val turnCfg = TurnConfigPreferences(context).load()
             val iceServers = mutableListOf<PeerConnection.IceServer>()
 
-            if (turnCfg.customTurnUrl.isNotBlank()) {
-                val builder = PeerConnection.IceServer.builder(turnCfg.customTurnUrl.trim())
-                if (turnCfg.username.isNotBlank()) builder.setUsername(turnCfg.username.trim())
-                if (turnCfg.password.isNotBlank()) builder.setPassword(turnCfg.password)
-                iceServers.add(builder.createIceServer())
+            val customUrl = turnCfg.customTurnUrl.trim()
+            if (customUrl.startsWith("turn:", ignoreCase = true) ||
+                customUrl.startsWith("turns:", ignoreCase = true) ||
+                customUrl.startsWith("stun:", ignoreCase = true)
+            ) {
+                try {
+                    val builder = PeerConnection.IceServer.builder(customUrl)
+                    if (turnCfg.username.isNotBlank()) builder.setUsername(turnCfg.username.trim())
+                    if (turnCfg.password.isNotBlank()) builder.setPassword(turnCfg.password)
+                    iceServers.add(builder.createIceServer())
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Skipping invalid custom TURN URL: ${t.message}")
+                }
             }
 
             iceServers.addAll(
@@ -251,8 +301,8 @@ class WebRtcCallManager(
             )
 
             _networkModeLabel.value = when {
-                turnCfg.customTurnUrl.isNotBlank() && turnCfg.relayOnlyMode -> "Custom TURN • Strict"
-                turnCfg.customTurnUrl.isNotBlank() -> "Custom TURN • Hybrid"
+                customUrl.isNotBlank() && turnCfg.relayOnlyMode -> "Custom TURN • Strict"
+                customUrl.isNotBlank() -> "Custom TURN • Hybrid"
                 turnCfg.relayOnlyMode -> "Cloud Relay • Strict"
                 else -> currentTier.shortBadge
             }
@@ -271,6 +321,7 @@ class WebRtcCallManager(
                 override fun onSignalingChange(newState: PeerConnection.SignalingState?) {}
 
                 override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
+                    if (disposedFlag.get()) return
                     when (newState) {
                         PeerConnection.IceConnectionState.CHECKING -> _stage.value = WebRtcConnectionStage.CONNECTING
                         PeerConnection.IceConnectionState.CONNECTED,
@@ -286,7 +337,7 @@ class WebRtcCallManager(
                 override fun onIceGatheringChange(newState: PeerConnection.IceGatheringState?) {}
 
                 override fun onIceCandidate(candidate: IceCandidate?) {
-                    candidate ?: return
+                    if (disposedFlag.get() || candidate == null) return
                     onIceCandidateGenerated(
                         IceCandidateData(
                             senderId = currentUserId,
@@ -321,7 +372,7 @@ class WebRtcCallManager(
     }
 
     private fun bindRemoteVideoTrack(track: VideoTrack) {
-        if (isDisposed) return
+        if (disposedFlag.get()) return
         remoteVideoTrack = track
         try {
             track.setEnabled(true)
@@ -336,7 +387,7 @@ class WebRtcCallManager(
     }
 
     fun startLocalMedia(hasAudioPerm: Boolean, hasCameraPerm: Boolean) {
-        if (isDisposed) return
+        if (disposedFlag.get()) return
         hasCameraPermCached = hasCameraPerm
         val factory = peerConnectionFactory ?: return
         val pc = peerConnection ?: return
@@ -347,6 +398,7 @@ class WebRtcCallManager(
                     mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
                     mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
                     mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
+                    mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
                 }
                 audioSource = factory.createAudioSource(constraints)
                 localAudioTrack = factory.createAudioTrack("ARDAMSa0", audioSource).apply {
@@ -374,7 +426,11 @@ class WebRtcCallManager(
             if (videoSource == null) {
                 videoSource = factory.createVideoSource(false)
             }
-            capturer.initialize(surfaceTextureHelper, context.applicationContext, videoSource!!.capturerObserver)
+            val obs = VirtualBackgroundCapturerObserver(videoSource!!.capturerObserver).also {
+                it.setMode(_virtualBgMode.value)
+                bgCapturerObserver = it
+            }
+            capturer.initialize(surfaceTextureHelper, context.applicationContext, obs)
             try {
                 capturer.startCapture(currentTier.videoWidth, currentTier.videoHeight, currentTier.fps)
             } catch (t: Throwable) {
@@ -401,18 +457,18 @@ class WebRtcCallManager(
     }
 
     fun startScreenShare(mediaProjectionData: Intent): Boolean {
-        if (isDisposed) return false
+        if (disposedFlag.get()) return false
         val factory = peerConnectionFactory ?: return false
         val pc = peerConnection ?: return false
         val eglCtx = eglBase?.eglBaseContext ?: return false
 
         return try {
-            // Stop active camera cleanly before switching source
             try {
                 videoCapturer?.stopCapture()
                 videoCapturer?.dispose()
             } catch (_: Throwable) {}
             videoCapturer = null
+            bgCapturerObserver = null
             try {
                 surfaceTextureHelper?.dispose()
             } catch (_: Throwable) {}
@@ -484,7 +540,7 @@ class WebRtcCallManager(
         } catch (_: Throwable) {}
         screenTextureHelper = null
 
-        if (isDisposed) return
+        if (disposedFlag.get()) return
         val factory = peerConnectionFactory
         val eglCtx = eglBase?.eglBaseContext
         if (resumeCamera && factory != null && eglCtx != null && isVideoCall) {
@@ -494,7 +550,11 @@ class WebRtcCallManager(
                     videoCapturer = capturer
                     surfaceTextureHelper = SurfaceTextureHelper.create("CaptureThread", eglCtx)
                     val camSource = factory.createVideoSource(false)
-                    capturer.initialize(surfaceTextureHelper, context.applicationContext, camSource.capturerObserver)
+                    val obs = VirtualBackgroundCapturerObserver(camSource.capturerObserver).also {
+                        it.setMode(_virtualBgMode.value)
+                        bgCapturerObserver = it
+                    }
+                    capturer.initialize(surfaceTextureHelper, context.applicationContext, obs)
                     capturer.startCapture(currentTier.videoWidth, currentTier.videoHeight, currentTier.fps)
                     val camTrack = factory.createVideoTrack("ARDAMSv0", camSource).apply { setEnabled(true) }
 
@@ -526,11 +586,12 @@ class WebRtcCallManager(
     }
 
     private fun processFailSafeSnapshot(frame: VideoFrame) {
+        if (disposedFlag.get()) return
         try {
             val buffer = frame.buffer
             val i420 = buffer.toI420() ?: return
             try {
-                val nv21 = i420ToNv21(i420)
+                val nv21 = i420ToNv21(i420) ?: return
                 val yuvImage = YuvImage(nv21, ImageFormat.NV21, i420.width, i420.height, null)
                 val out = ByteArrayOutputStream()
                 yuvImage.compressToJpeg(Rect(0, 0, i420.width, i420.height), currentTier.jpegQuality, out)
@@ -547,32 +608,39 @@ class WebRtcCallManager(
         }
     }
 
-    private fun i420ToNv21(i420: VideoFrame.I420Buffer): ByteArray {
+    private fun i420ToNv21(i420: VideoFrame.I420Buffer): ByteArray? {
         val width = i420.width
         val height = i420.height
-        val nv21 = ByteArray(width * height * 3 / 2)
+        if (width <= 0 || height <= 0) return null
         val yBuffer = i420.dataY
         val uBuffer = i420.dataU
         val vBuffer = i420.dataV
         val yStride = i420.strideY
         val uStride = i420.strideU
         val vStride = i420.strideV
+        if (yStride < width) return null
+
+        val chromaHeight = (height + 1) / 2
+        val chromaWidth = (width + 1) / 2
+        val neededLen = width * height + chromaWidth * chromaHeight * 2
+        val nv21 = ByteArray(neededLen)
 
         var pos = 0
         for (row in 0 until height) {
-            yBuffer.position(row * yStride)
+            val rowOff = row * yStride
+            if (rowOff + width > yBuffer.limit()) return null
+            yBuffer.position(rowOff)
             yBuffer.get(nv21, pos, width)
             pos += width
         }
 
-        val chromaHeight = (height + 1) / 2
-        val chromaWidth = (width + 1) / 2
         for (row in 0 until chromaHeight) {
+            val vRow = row * vStride
+            val uRow = row * uStride
+            if (vRow + chromaWidth > vBuffer.limit() || uRow + chromaWidth > uBuffer.limit()) return null
             for (col in 0 until chromaWidth) {
-                val vVal = vBuffer.get(row * vStride + col)
-                val uVal = uBuffer.get(row * uStride + col)
-                nv21[pos++] = vVal
-                nv21[pos++] = uVal
+                nv21[pos++] = vBuffer.get(vRow + col)
+                nv21[pos++] = uBuffer.get(uRow + col)
             }
         }
         return nv21
@@ -601,7 +669,7 @@ class WebRtcCallManager(
     }
 
     fun attachLocalRenderer(renderer: SurfaceViewRenderer) {
-        if (isDisposed) return
+        if (disposedFlag.get()) return
         val eglCtx = eglBase?.eglBaseContext ?: return
         if (localRenderer === renderer) return
         val old = localRenderer
@@ -629,7 +697,7 @@ class WebRtcCallManager(
     }
 
     fun attachRemoteRenderer(renderer: SurfaceViewRenderer) {
-        if (isDisposed) return
+        if (disposedFlag.get()) return
         val eglCtx = eglBase?.eglBaseContext ?: return
         if (remoteRenderer === renderer) return
         val old = remoteRenderer
@@ -656,7 +724,7 @@ class WebRtcCallManager(
     }
 
     fun createAndSendOffer() {
-        if (isDisposed || offerSent) return
+        if (disposedFlag.get() || offerSent) return
         val pc = peerConnection ?: return
         offerSent = true
         _stage.value = WebRtcConnectionStage.RINGING
@@ -668,10 +736,10 @@ class WebRtcCallManager(
 
         pc.createOffer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(desc: SessionDescription?) {
-                desc ?: return
+                if (disposedFlag.get() || desc == null) return
                 pc.setLocalDescription(object : SimpleSdpObserver() {
                     override fun onSetSuccess() {
-                        onLocalOfferReady(desc.description)
+                        if (!disposedFlag.get()) onLocalOfferReady(desc.description)
                     }
                 }, desc)
             }
@@ -679,7 +747,7 @@ class WebRtcCallManager(
     }
 
     fun handleIncomingOfferAndCreateAnswer(offerSdp: String) {
-        if (isDisposed || offerSdp.isBlank() || answerSent) return
+        if (disposedFlag.get() || offerSdp.isBlank() || answerSent) return
         val pc = peerConnection ?: return
         answerSent = true
         _stage.value = WebRtcConnectionStage.CONNECTING
@@ -687,6 +755,7 @@ class WebRtcCallManager(
         val remoteDesc = SessionDescription(SessionDescription.Type.OFFER, offerSdp)
         pc.setRemoteDescription(object : SimpleSdpObserver() {
             override fun onSetSuccess() {
+                if (disposedFlag.get()) return
                 remoteDescriptionSet = true
                 flushPendingIceCandidates()
                 val constraints = MediaConstraints().apply {
@@ -695,10 +764,10 @@ class WebRtcCallManager(
                 }
                 pc.createAnswer(object : SimpleSdpObserver() {
                     override fun onCreateSuccess(answerDesc: SessionDescription?) {
-                        answerDesc ?: return
+                        if (disposedFlag.get() || answerDesc == null) return
                         pc.setLocalDescription(object : SimpleSdpObserver() {
                             override fun onSetSuccess() {
-                                onLocalAnswerReady(answerDesc.description)
+                                if (!disposedFlag.get()) onLocalAnswerReady(answerDesc.description)
                             }
                         }, answerDesc)
                     }
@@ -708,13 +777,14 @@ class WebRtcCallManager(
     }
 
     fun handleRemoteAnswer(answerSdp: String) {
-        if (isDisposed || answerSdp.isBlank() || remoteDescriptionSet) return
+        if (disposedFlag.get() || answerSdp.isBlank() || remoteDescriptionSet) return
         val pc = peerConnection ?: return
         _stage.value = WebRtcConnectionStage.CONNECTING
 
         val remoteDesc = SessionDescription(SessionDescription.Type.ANSWER, answerSdp)
         pc.setRemoteDescription(object : SimpleSdpObserver() {
             override fun onSetSuccess() {
+                if (disposedFlag.get()) return
                 remoteDescriptionSet = true
                 flushPendingIceCandidates()
             }
@@ -722,7 +792,7 @@ class WebRtcCallManager(
     }
 
     fun addRemoteIceCandidates(candidates: List<IceCandidateData>) {
-        if (isDisposed) return
+        if (disposedFlag.get()) return
         for (item in candidates) {
             if (item.senderId == currentUserId || item.sdp.isBlank()) continue
             val key = item.id.ifBlank { "${item.sdpMid}:${item.sdpMLineIndex}:${item.sdp.hashCode()}" }
@@ -738,7 +808,7 @@ class WebRtcCallManager(
     }
 
     fun addCandidateFromRaw(raw: String, senderId: String) {
-        if (isDisposed || raw.isBlank() || senderId == currentUserId) return
+        if (disposedFlag.get() || raw.isBlank() || senderId == currentUserId) return
         val parts = raw.split("###", limit = 3)
         if (parts.size == 3) {
             val mid = parts[0]
@@ -775,7 +845,7 @@ class WebRtcCallManager(
     }
 
     fun switchCamera() {
-        if (_isScreenSharing.value) return
+        if (_isScreenSharing.value || disposedFlag.get()) return
         try {
             videoCapturer?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
                 override fun onCameraSwitchDone(isFront: Boolean) {
@@ -791,42 +861,44 @@ class WebRtcCallManager(
     }
 
     fun dispose() {
-        if (isDisposed) return
-        isDisposed = true
-        _stage.value = WebRtcConnectionStage.DISCONNECTED
-        try {
-            localRenderer?.let { localVideoTrack?.removeSink(it) }
-            remoteRenderer?.let { remoteVideoTrack?.removeSink(it) }
-            localVideoTrack?.removeSink(snapshotSink)
-        } catch (_: Throwable) {}
-        try {
-            screenCapturer?.stopCapture()
-            screenCapturer?.dispose()
-        } catch (_: Throwable) {}
-        try {
-            videoCapturer?.stopCapture()
-            videoCapturer?.dispose()
-        } catch (_: Throwable) {}
-        try {
-            screenTextureHelper?.dispose()
-            surfaceTextureHelper?.dispose()
-        } catch (_: Throwable) {}
-        try {
-            localAudioTrack?.dispose()
-            localVideoTrack?.dispose()
-            audioSource?.dispose()
-            videoSource?.dispose()
-        } catch (_: Throwable) {}
-        try {
-            localRenderer?.release()
-            remoteRenderer?.release()
-        } catch (_: Throwable) {}
-        try {
-            peerConnection?.close()
-            peerConnection?.dispose()
-            peerConnectionFactory?.dispose()
-            eglBase?.release()
-        } catch (_: Throwable) {}
+        if (!disposedFlag.compareAndSet(false, true)) return
+        synchronized(disposeLock) {
+            _stage.value = WebRtcConnectionStage.DISCONNECTED
+            try {
+                localRenderer?.let { localVideoTrack?.removeSink(it) }
+                remoteRenderer?.let { remoteVideoTrack?.removeSink(it) }
+                localVideoTrack?.removeSink(snapshotSink)
+            } catch (_: Throwable) {}
+            try {
+                screenCapturer?.stopCapture()
+                screenCapturer?.dispose()
+            } catch (_: Throwable) {}
+            try {
+                videoCapturer?.stopCapture()
+                videoCapturer?.dispose()
+            } catch (_: Throwable) {}
+            try {
+                screenTextureHelper?.dispose()
+                surfaceTextureHelper?.dispose()
+            } catch (_: Throwable) {}
+            try {
+                localAudioTrack?.dispose()
+                localVideoTrack?.dispose()
+                audioSource?.dispose()
+                videoSource?.dispose()
+            } catch (_: Throwable) {}
+            try {
+                localRenderer?.release()
+                remoteRenderer?.release()
+            } catch (_: Throwable) {}
+            try {
+                peerConnection?.close()
+                peerConnection?.dispose()
+                peerConnectionFactory?.dispose()
+                audioModule?.release()
+                eglBase?.release()
+            } catch (_: Throwable) {}
+        }
     }
 
     private open class SimpleSdpObserver : SdpObserver {

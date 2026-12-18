@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Base64
 import android.view.WindowManager
 import android.widget.MediaController
@@ -69,11 +70,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import java.io.File
+import com.example.call.P2pTransferUiState
+import com.example.call.WebRtcP2pTransferManager
 import com.example.data.FileAttachmentPayload
 import com.example.data.ScheduledMessageItem
 import com.example.model.ChatMessage
 import com.example.model.ChatThread
 import com.example.model.UserProfile
+import com.example.ui.auth.findActivity
 import com.example.ui.components.ChatWallpaperBackground
 import com.example.ui.components.CreateTaskChecklistDialog
 import com.example.ui.components.ExternalChannel
@@ -135,6 +139,8 @@ fun ChatRoomScreen(
         topicTag: String
     ) -> String,
     onMarkViewOnceOpened: suspend (messageId: String) -> Unit = {},
+    onSendP2pFileOffer: suspend (fileName: String, fileSize: Long, mimeType: String, offerSdp: String, candidates: List<String>) -> String = { _, _, _, _, _ -> "" },
+    onPublishP2pAnswer: suspend (messageId: String, signals: List<String>) -> Unit = { _, _ -> },
     onSendPoll: suspend (question: String, options: List<String>) -> Unit,
     onVotePoll: suspend (messageId: String, optionIndex: Long) -> Unit,
     onTypingChanged: suspend (Boolean) -> Unit,
@@ -195,8 +201,13 @@ fun ChatRoomScreen(
     val strings = LocalAppStrings.current
 
     val voiceManager = remember { VoiceNoteManager(context) }
+    val p2pManager = remember(chatId) { WebRtcP2pTransferManager(context) }
+    val p2pState by p2pManager.state.collectAsState()
     DisposableEffect(Unit) {
         onDispose { voiceManager.stopPlayback(); voiceManager.cancelRecording() }
+    }
+    DisposableEffect(chatId) {
+        onDispose { p2pManager.dispose() }
     }
 
     var textInput by remember(chatId) { mutableStateOf(initialDraft) }
@@ -267,6 +278,7 @@ fun ChatRoomScreen(
     var inChatQuery by remember { mutableStateOf("") }
     var currentSearchMatchIdx by remember { mutableIntStateOf(0) }
     var sendNextPhotoViewOnce by remember { mutableStateOf(false) }
+    var sendNextAudioViewOnce by remember { mutableStateOf(false) }
     var pendingUndoMessage by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     var isRecordingAudio by remember { mutableStateOf(false) }
@@ -313,14 +325,27 @@ fun ChatRoomScreen(
                     recordingSeconds++
                     if (recordingSeconds >= 60) {
                         isRecordingAudio = false
+                        val markViewOnce = sendNextAudioViewOnce
+                        sendNextAudioViewOnce = false
                         val result = voiceManager.stopRecording()
                         if (result != null) {
-                            onSendMessage("", result.first, "voice_${System.currentTimeMillis()}.m4a", "audio", 0L, result.second, replyToMessage, false, false, isSilentMode, false, selectedTopic)
+                            onSendMessage("", result.first, "voice_${System.currentTimeMillis()}.m4a", "audio", 0L, result.second, replyToMessage, false, false, isSilentMode, markViewOnce, selectedTopic)
                             replyToMessage = null
                         }
                     }
                 }
             }
+        }
+    }
+
+    LaunchedEffect(messages, p2pState) {
+        val waiting = p2pState as? P2pTransferUiState.WaitingForPeer ?: return@LaunchedEffect
+        val targetMsg = messages.firstOrNull { it.id == waiting.messageId } ?: return@LaunchedEffect
+        val remoteSignals = targetMsg.taskDoneBy.entries
+            .firstOrNull { it.key != currentUserId && it.value.isNotEmpty() }
+            ?.value
+        if (!remoteSignals.isNullOrEmpty()) {
+            p2pManager.applyRemoteAnswerAndCandidates(remoteSignals)
         }
     }
 
@@ -384,6 +409,42 @@ fun ChatRoomScreen(
         }
     }
 
+    val launchP2pFileSend: (Uri) -> Unit = { uri ->
+        scope.launch {
+            var fileName = "LargeFile_${System.currentTimeMillis()}"
+            var fileSize = 0L
+            withContext(Dispatchers.IO) {
+                try {
+                    context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (cursor.moveToFirst()) {
+                            if (nameIdx >= 0) fileName = cursor.getString(nameIdx) ?: fileName
+                            if (sizeIdx >= 0) fileSize = cursor.getLong(sizeIdx)
+                        }
+                    }
+                } catch (_: Throwable) {}
+            }
+            val mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream"
+            p2pManager.startSenderSession(
+                uri = uri,
+                fileName = fileName,
+                fileSize = fileSize,
+                mimeType = mimeType,
+                onOfferAndCandidatesReady = { offerSdp, candidates ->
+                    onSendP2pFileOffer(fileName, fileSize, mimeType, offerSdp, candidates)
+                }
+            )
+            snackbarHostState.showSnackbar("P2P link ready for $fileName — keep chat open until peer connects.")
+        }
+    }
+
+    val p2pFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        uri?.let(launchP2pFileSend)
+    }
+
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
@@ -395,7 +456,7 @@ fun ChatRoomScreen(
                     onSendMessage("", payload.base64, clipName, "video", payload.fileSize, 0, replyToMessage, false, false, isSilentMode, false, selectedTopic)
                     replyToMessage = null
                 } else {
-                    snackbarHostState.showSnackbar("Video clip must be under 700 KB to send directly.")
+                    launchP2pFileSend(it)
                 }
             }
         }
@@ -411,7 +472,7 @@ fun ChatRoomScreen(
                     onSendMessage("", payload.base64, payload.fileName, "document", payload.fileSize, 0, replyToMessage, false, false, isSilentMode, false, selectedTopic)
                     replyToMessage = null
                 } else {
-                    snackbarHostState.showSnackbar("File must be under 700 KB to share directly.")
+                    launchP2pFileSend(it)
                 }
             }
         }
@@ -995,6 +1056,88 @@ fun ChatRoomScreen(
                     .navigationBarsPadding()
                     .imePadding()
             ) {
+                // Live P2P Large-File Transfer Banner
+                AnimatedVisibility(visible = p2pState !is P2pTransferUiState.Idle) {
+                    val p2pCurrent = p2pState
+                    Surface(
+                        color = when (p2pCurrent) {
+                            is P2pTransferUiState.Failed -> MaterialTheme.colorScheme.errorContainer
+                            is P2pTransferUiState.Completed -> Color(0xFF064E3B)
+                            else -> MaterialTheme.colorScheme.secondaryContainer
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = when (p2pCurrent) {
+                                            is P2pTransferUiState.Completed -> Icons.Default.CheckCircle
+                                            is P2pTransferUiState.Failed -> Icons.Default.ErrorOutline
+                                            else -> Icons.Default.Bolt
+                                        },
+                                        contentDescription = "P2P Transfer Status",
+                                        tint = when (p2pCurrent) {
+                                            is P2pTransferUiState.Completed -> Color(0xFF34D399)
+                                            is P2pTransferUiState.Failed -> MaterialTheme.colorScheme.error
+                                            else -> MaterialTheme.colorScheme.primary
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    val statusText = when (p2pCurrent) {
+                                        is P2pTransferUiState.PreparingOffer -> "Preparing P2P stream: ${p2pCurrent.fileName}"
+                                        is P2pTransferUiState.WaitingForPeer -> "Waiting for peer to tap Receive (${p2pCurrent.fileName})"
+                                        is P2pTransferUiState.Connecting -> "Connecting direct P2P DataChannel..."
+                                        is P2pTransferUiState.Transferring -> {
+                                            val pct = if (p2pCurrent.totalBytes > 0L) ((p2pCurrent.bytesTransferred * 100L) / p2pCurrent.totalBytes).toInt().coerceIn(0, 100) else 0
+                                            val verb = if (p2pCurrent.isSending) "Sending" else "Receiving"
+                                            "$verb ${p2pCurrent.fileName} • $pct%"
+                                        }
+                                        is P2pTransferUiState.Completed -> if (p2pCurrent.isSending) "Sent ${p2pCurrent.fileName} via P2P!" else "Saved ${p2pCurrent.fileName} to Downloads/ChatWave"
+                                        is P2pTransferUiState.Failed -> p2pCurrent.reason
+                                        P2pTransferUiState.Idle -> ""
+                                    }
+                                    Text(
+                                        text = statusText,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (p2pCurrent is P2pTransferUiState.Completed) Color.White else MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { p2pManager.resetSession() },
+                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                ) {
+                                    Text(
+                                        text = if (p2pCurrent is P2pTransferUiState.Completed || p2pCurrent is P2pTransferUiState.Failed) "Dismiss" else "Cancel",
+                                        color = if (p2pCurrent is P2pTransferUiState.Completed) Color(0xFF6EE7B7) else MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            if (p2pCurrent is P2pTransferUiState.Transferring && p2pCurrent.totalBytes > 0L) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                LinearProgressIndicator(
+                                    progress = { (p2pCurrent.bytesTransferred.toFloat() / p2pCurrent.totalBytes.toFloat()).coerceIn(0f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Undo Send Safety Bar (4s)
                 AnimatedVisibility(visible = pendingUndoMessage != null) {
                     val undoItem = pendingUndoMessage
@@ -1149,6 +1292,7 @@ fun ChatRoomScreen(
                     ) {
                         IconButton(onClick = {
                             isRecordingAudio = false
+                            sendNextAudioViewOnce = false
                             voiceManager.cancelRecording()
                         }) {
                             Icon(Icons.Default.Delete, contentDescription = "Cancel Recording", tint = MaterialTheme.colorScheme.error)
@@ -1166,7 +1310,24 @@ fun ChatRoomScreen(
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.error
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (sendNextAudioViewOnce) Color(0xFFF43F5E) else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { sendNextAudioViewOnce = !sendNextAudioViewOnce }
+                        ) {
+                            Text(
+                                text = if (sendNextAudioViewOnce) "🔥 1x" else "1x",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (sendNextAudioViewOnce) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Row(
                             modifier = Modifier
                                 .weight(1f)
@@ -1189,10 +1350,12 @@ fun ChatRoomScreen(
                         FloatingActionButton(
                             onClick = {
                                 isRecordingAudio = false
+                                val markViewOnce = sendNextAudioViewOnce
+                                sendNextAudioViewOnce = false
                                 val recorded = voiceManager.stopRecording()
                                 if (recorded != null) {
                                     scope.launch {
-                                        onSendMessage("", recorded.first, "voice_${System.currentTimeMillis()}.m4a", "audio", 0L, recorded.second, replyToMessage, false, false, isSilentMode, false, selectedTopic)
+                                        onSendMessage("", recorded.first, "voice_${System.currentTimeMillis()}.m4a", "audio", 0L, recorded.second, replyToMessage, false, false, isSilentMode, markViewOnce, selectedTopic)
                                         replyToMessage = null
                                     }
                                 } else {
@@ -1815,18 +1978,63 @@ fun ChatRoomScreen(
                                             }
                                             Spacer(modifier = Modifier.height(4.dp))
                                         }
+                                        msg.fileType == "audio" && msg.viewOnce && (msg.viewOnceOpened || msg.fileData.isBlank()) -> {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(Icons.Default.MicOff, contentDescription = "Disappearing Audio Played", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text(
+                                                        text = "Disappearing Voice Note • Played",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                        }
                                         msg.fileType == "audio" && msg.fileData.isNotBlank() -> {
                                             val isPlaying = playingAudioMsgId == msg.id
                                             val transcript = audioTranscripts[msg.id]
                                             val isTranscribing = msg.id in transcribingIds
                                             Column(modifier = Modifier.widthIn(min = 215.dp)) {
+                                                if (msg.viewOnce) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = Color(0xFFF43F5E).copy(alpha = 0.16f),
+                                                        modifier = Modifier.padding(start = 8.dp, bottom = 4.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = "🔥 Disappearing 1x Audio",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = Color(0xFFF43F5E),
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     modifier = Modifier.fillMaxWidth()
                                                 ) {
                                                     IconButton(
                                                         onClick = {
-                                                            voiceManager.togglePlay(msg.id, msg.fileData) { playingId ->
+                                                            voiceManager.togglePlay(
+                                                                messageId = msg.id,
+                                                                base64Audio = msg.fileData,
+                                                                onCompleted = {
+                                                                    if (msg.viewOnce && msg.senderId != currentUserId) {
+                                                                        scope.launch { onMarkViewOnceOpened(msg.id) }
+                                                                    }
+                                                                }
+                                                            ) { playingId ->
                                                                 playingAudioMsgId = playingId
                                                             }
                                                         }
@@ -1933,6 +2141,82 @@ fun ChatRoomScreen(
                                                 }
                                             }
                                         }
+                                        msg.fileType == "p2p_file" -> {
+                                            val sizeMb = String.format(Locale.US, "%.2f MB", msg.fileSize / (1024.0 * 1024.0))
+                                            val peerAnswered = msg.taskDoneBy.any { it.key != msg.senderId && it.value.isNotEmpty() }
+                                            Surface(
+                                                color = Color(0xFF0F172A),
+                                                shape = RoundedCornerShape(14.dp),
+                                                border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.45f)),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(12.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Surface(
+                                                            shape = CircleShape,
+                                                            color = Color(0xFF10B981).copy(alpha = 0.2f),
+                                                            modifier = Modifier.size(40.dp)
+                                                        ) {
+                                                            Box(contentAlignment = Alignment.Center) {
+                                                                Icon(Icons.Default.Bolt, contentDescription = "P2P Direct File", tint = Color(0xFF34D399))
+                                                            }
+                                                        }
+                                                        Spacer(modifier = Modifier.width(10.dp))
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = msg.fileName.ifBlank { "Large P2P File" },
+                                                                style = MaterialTheme.typography.bodyMedium,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = Color.White,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            Text(
+                                                                text = "$sizeMb • Direct WebRTC DataChannel",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = Color(0xFF34D399)
+                                                            )
+                                                        }
+                                                    }
+                                                    if (isMe) {
+                                                        Text(
+                                                            text = if (peerAnswered) "⚡ Peer responded — keep chat open while streaming" else "⚡ Ready for direct P2P pickup — stay in chat",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = Color.White.copy(alpha = 0.78f)
+                                                        )
+                                                    } else {
+                                                        Button(
+                                                            onClick = {
+                                                                p2pManager.startReceiverSession(
+                                                                    fileName = msg.fileName,
+                                                                    fileSize = msg.fileSize,
+                                                                    offerSdp = msg.fileData,
+                                                                    senderCandidates = msg.taskItems,
+                                                                    onAnswerAndCandidatesReady = { signals ->
+                                                                        onPublishP2pAnswer(msg.id, signals)
+                                                                    }
+                                                                )
+                                                            },
+                                                            colors = ButtonDefaults.buttonColors(
+                                                                containerColor = Color(0xFF10B981),
+                                                                contentColor = Color.White
+                                                            ),
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .heightIn(min = 48.dp)
+                                                        ) {
+                                                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                            Spacer(modifier = Modifier.width(6.dp))
+                                                            Text("Receive via P2P", fontWeight = FontWeight.Bold)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                        }
                                         msg.fileType == "task" && msg.taskItems.isNotEmpty() -> {
                                             TaskChecklistBubbleContent(
                                                 msg = msg,
@@ -1960,7 +2244,7 @@ fun ChatRoomScreen(
                                         }
                                     }
 
-                                    if (msg.text.isNotBlank() && msg.fileType != "call") {
+                                    if (msg.text.isNotBlank() && msg.fileType != "call" && msg.fileType != "p2p_file") {
                                         val isE2eeMsg = remember(msg.text) { E2eeCryptoHelper.isEncryptedPayload(msg.text) }
                                         val resolvedText = remember(msg.text, peerE2eeKey, currentUserId) {
                                             if (isE2eeMsg) E2eeCryptoHelper.decryptMessage(context, currentUserId, peerE2eeKey, msg.text)
@@ -2335,6 +2619,15 @@ fun ChatRoomScreen(
                         onOpenThemeStudio()
                     }
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Start
+                ) {
+                    AttachGridItem(Icons.Default.Bolt, "P2P Big File", Color(0xFF10B981)) {
+                        showAttachSheet = false
+                        p2pFilePicker.launch(arrayOf("*/*"))
+                    }
+                }
             }
         }
     }
@@ -2373,8 +2666,18 @@ fun ChatRoomScreen(
             messages = messages,
             playingAudioMsgId = playingAudioMsgId,
             onPlayVoiceNote = { msg ->
-                voiceManager.togglePlay(msg.id, msg.fileData) { playingId ->
-                    playingAudioMsgId = playingId
+                if (!msg.viewOnce || !msg.viewOnceOpened) {
+                    voiceManager.togglePlay(
+                        messageId = msg.id,
+                        base64Audio = msg.fileData,
+                        onCompleted = {
+                            if (msg.viewOnce && msg.senderId != currentUserId) {
+                                scope.launch { onMarkViewOnceOpened(msg.id) }
+                            }
+                        }
+                    ) { playingId ->
+                        playingAudioMsgId = playingId
+                    }
                 }
             },
             onDownloadFile = { msg ->
@@ -2832,7 +3135,7 @@ fun ChatRoomScreen(
     // Full Screen Image Viewer (with Screenshot Protection + Wipe on View-Once)
     fullScreenImageMessage?.let { imgMsg ->
         DisposableEffect(imgMsg.id, imgMsg.viewOnce) {
-            val activity = context as? Activity
+            val activity = context.findActivity()
             if (imgMsg.viewOnce) {
                 try {
                     activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)

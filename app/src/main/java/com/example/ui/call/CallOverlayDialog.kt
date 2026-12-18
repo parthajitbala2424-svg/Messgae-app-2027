@@ -47,12 +47,15 @@ import com.example.LocalPipTrigger
 import com.example.LocalSetPipEligible
 import com.example.call.CallAudioRoute
 import com.example.call.CallAudioRouter
+import com.example.call.CallMeetingRecorder
+import com.example.call.VirtualBackgroundMode
 import com.example.call.WebRtcCallManager
 import com.example.call.WebRtcConnectionStage
 import com.example.model.CallSession
 import com.example.model.IceCandidateData
 import com.example.model.SketchStroke
 import com.example.service.ScreenShareService
+import com.example.ui.components.CallAiNotesDialog
 import com.example.ui.components.CallSketchboardOverlay
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.LocalChatWaveColors
@@ -84,6 +87,8 @@ fun CallOverlayDialog(
     onAddStroke: suspend (colorArgb: Long, strokeWidth: Float, points: List<String>) -> Unit = { _, _, _ -> },
     onClearStrokes: suspend () -> Unit = {},
     onToggleRaiseHand: suspend (currentlyRaised: Boolean) -> Unit = {},
+    onGenerateAiNotes: (suspend (title: String, durationSec: Long, participants: List<String>, notes: String) -> String)? = null,
+    onSendNotesTasksToChat: (suspend (chatId: String, title: String, items: List<String>, fullText: String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -148,6 +153,10 @@ fun CallOverlayDialog(
     val networkStatus by networkMonitor.status.collectAsState()
 
     val audioRouter = remember(callSession.id) { CallAudioRouter(context) }
+    val callRecorder = remember(callSession.id) { CallMeetingRecorder(context) }
+    var isRecordingCall by remember(callSession.id) { mutableStateOf(false) }
+    var showAiNotesDialog by remember(callSession.id) { mutableStateOf(false) }
+    var savedRecordingName by remember(callSession.id) { mutableStateOf<String?>(null) }
 
     val webrtcManager = remember(callSession.id) {
         WebRtcCallManager(
@@ -167,6 +176,9 @@ fun CallOverlayDialog(
                 if (onUpdateSnapshot != null) {
                     scope.launch { onUpdateSnapshot(base64) }
                 }
+            },
+            onAudioSamplesReady = { sr, ch, data ->
+                callRecorder.onPcmAudioSamples(sr, ch, data)
             }
         )
     }
@@ -177,6 +189,8 @@ fun CallOverlayDialog(
     val isDataSaver by webrtcManager.isDataSaver.collectAsState()
     val isScreenSharing by webrtcManager.isScreenSharing.collectAsState()
     val isMirrorEnabled by webrtcManager.isMirrorEnabled.collectAsState()
+    val aiNoiseEnabled by webrtcManager.aiNoiseSuppression.collectAsState()
+    val virtualBgMode by webrtcManager.virtualBgMode.collectAsState()
 
     val screenShareLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -223,6 +237,10 @@ fun CallOverlayDialog(
             audioRouter.release()
             ScreenShareService.stop(context)
             SoundEffectsEngine.stopRingtone()
+            if (callRecorder.isRecording()) {
+                callRecorder.stopAndSave("Call_${peerName}")
+            }
+            callRecorder.release()
             webrtcManager.dispose()
         }
     }
@@ -741,6 +759,153 @@ fun CallOverlayDialog(
 
                             Surface(
                                 shape = RoundedCornerShape(22.dp),
+                                color = if (aiNoiseEnabled) Color(0xFF10B981) else Color.Black.copy(alpha = 0.52f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .clickable {
+                                        val enabled = webrtcManager.toggleAiNoiseSuppression()
+                                        Toast.makeText(
+                                            context,
+                                            if (enabled) "AI Noise Filter ON" else "AI Noise Filter OFF",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.GraphicEq,
+                                        contentDescription = "AI Voice Noise Suppression",
+                                        tint = if (aiNoiseEnabled) Color(0xFF0F172A) else Color.White,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Text(
+                                        text = if (aiNoiseEnabled) "AI Voice" else "Raw Mic",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (aiNoiseEnabled) Color(0xFF0F172A) else Color.White
+                                    )
+                                }
+                            }
+
+                            if (isVideoCall && hasCameraPerm && !isScreenSharing) {
+                                val bgActive = virtualBgMode != VirtualBackgroundMode.NONE
+                                Surface(
+                                    shape = RoundedCornerShape(22.dp),
+                                    color = if (bgActive) Color(0xFF38BDF8) else Color.Black.copy(alpha = 0.52f),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(22.dp))
+                                        .clickable {
+                                            val next = webrtcManager.cycleVirtualBackgroundMode()
+                                            Toast.makeText(context, "Virtual BG: ${next.label}", Toast.LENGTH_SHORT).show()
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.BlurOn,
+                                            contentDescription = "Virtual Background",
+                                            tint = if (bgActive) Color(0xFF0F172A) else Color.White,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Text(
+                                            text = if (bgActive) "BG: ${virtualBgMode.badge}" else "Blur BG",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (bgActive) Color(0xFF0F172A) else Color.White
+                                        )
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = if (isRecordingCall) Color(0xFFEF4444) else Color.Black.copy(alpha = 0.52f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .clickable {
+                                        if (!isRecordingCall) {
+                                            if (callRecorder.startPcmCapture()) {
+                                                isRecordingCall = true
+                                                Toast.makeText(context, "Recording call audio...", Toast.LENGTH_SHORT).show()
+                                            }
+                                        } else {
+                                            isRecordingCall = false
+                                            val saved = callRecorder.stopAndSave("Call_${peerName}")
+                                            if (saved != null) {
+                                                savedRecordingName = saved.displayName
+                                                showAiNotesDialog = true
+                                            } else {
+                                                Toast.makeText(context, "Recording stopped (no audio captured)", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        if (isRecordingCall) Icons.Default.Stop else Icons.Default.FiberManualRecord,
+                                        contentDescription = "Record Call",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Text(
+                                        text = if (isRecordingCall) "Stop Rec" else "Record",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+
+                            if (onGenerateAiNotes != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(22.dp),
+                                    color = Color(0xFFA855F7).copy(alpha = 0.85f),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(22.dp))
+                                        .clickable { showAiNotesDialog = true }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.AutoAwesome,
+                                            contentDescription = "AI Notes & Tasks",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Text(
+                                            text = "AI Notes",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White
+                                        )
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
                                 color = if (isDataSaver) Color(0xFFF59E0B) else Color.Black.copy(alpha = 0.52f),
                                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
                                 modifier = Modifier
@@ -943,6 +1108,30 @@ fun CallOverlayDialog(
                     },
                     onClearAll = { scope.launch { onClearStrokes() } },
                     onClose = { showSketchboard = false }
+                )
+            }
+
+            if (showAiNotesDialog && onGenerateAiNotes != null) {
+                CallAiNotesDialog(
+                    sessionTitle = "Call with ${peerName.ifBlank { "Contact" }}",
+                    durationSec = elapsedSec,
+                    savedRecordingName = savedRecordingName,
+                    initialContextNotes = "",
+                    initialAiResult = null,
+                    onGenerateAiNotes = { notes ->
+                        onGenerateAiNotes(
+                            "Call with ${peerName.ifBlank { "Contact" }}",
+                            elapsedSec,
+                            listOf("You", peerName.ifBlank { "Contact" }),
+                            notes
+                        )
+                    },
+                    onSendTasksToChat = if (onSendNotesTasksToChat != null && callSession.chatId.isNotBlank()) {
+                        { title, items, fullText ->
+                            onSendNotesTasksToChat(callSession.chatId, title, items, fullText)
+                        }
+                    } else null,
+                    onDismiss = { showAiNotesDialog = false }
                 )
             }
         }

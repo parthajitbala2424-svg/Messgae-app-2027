@@ -216,12 +216,12 @@ object SoundEffectsEngine {
             track.play()
             val sleepMs = notes.sumOf { it.durationMs }.toLong() + 90L
             delay(sleepMs)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         } finally {
             try {
                 track?.stop()
                 track?.release()
-            } catch (_: Exception) {}
+            } catch (_: Throwable) {}
         }
     }
 }

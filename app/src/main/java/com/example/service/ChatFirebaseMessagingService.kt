@@ -22,16 +22,20 @@ class ChatFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        val uid = Firebase.auth.currentUser?.uid ?: return
+        val uid = try { Firebase.auth.currentUser?.uid } catch (_: Throwable) { null } ?: return
         serviceScope.launch {
             try {
                 val dbId = getString(R.string.firestore_database_id)
-                FirebaseFirestore.getInstance(dbId)
-                    .collection("users")
+                val fs = if (dbId.isNotBlank() && dbId != "(default)") {
+                    FirebaseFirestore.getInstance(dbId)
+                } else {
+                    FirebaseFirestore.getInstance()
+                }
+                fs.collection("users")
                     .document(uid)
                     .set(mapOf("fcmToken" to token), SetOptions.merge())
-            } catch (e: Exception) {
-                Log.w("ChatFCM", "Failed saving FCM token: ${e.message}")
+            } catch (t: Throwable) {
+                Log.w("ChatFCM", "Failed saving FCM token: ${t.message}")
             }
         }
     }

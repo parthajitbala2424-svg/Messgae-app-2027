@@ -172,7 +172,11 @@ fun AuthScreen(onSignInSuccess: () -> Unit = {}) {
                             isLoading = true
                             errorMessage = null
                             try {
-                                val activity = context.findActivity() ?: return@launch
+                                val activity = context.findActivity()
+                                if (activity == null) {
+                                    errorMessage = "Unable to access host screen. Please reopen the app."
+                                    return@launch
+                                }
                                 val credentialManager = CredentialManager.create(context)
                                 val webClientId = context.getString(R.string.default_web_client_id)
                                 val nonce = generateNonce()
@@ -198,9 +202,9 @@ fun AuthScreen(onSignInSuccess: () -> Unit = {}) {
                             } catch (e: GetCredentialCancellationException) {
                                 Log.w("Auth", "Sign-in cancelled by user")
                                 errorMessage = "Sign-in was cancelled."
-                            } catch (e: Exception) {
-                                Log.e("Auth", "Sign-in failed", e)
-                                errorMessage = e.localizedMessage ?: "Sign-in failed"
+                            } catch (t: Throwable) {
+                                Log.e("Auth", "Sign-in failed", t)
+                                errorMessage = t.localizedMessage ?: "Sign-in failed"
                             } finally {
                                 isLoading = false
                             }

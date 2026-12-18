@@ -1,3 +1,8 @@
 <resources>
     <string name="app_name">ChatWave</string>
+    <string name="widget_title">ChatWave</string>
+    <string name="widget_description">View latest messages and send quick replies right from your home screen.</string>
+    <string name="widget_empty">Open ChatWave to sync your latest chats here.</string>
+    <string name="widget_refresh_desc">Refresh widget messages</string>
+    <string name="widget_quick_reply_desc">Quick reply</string>
 </resources>

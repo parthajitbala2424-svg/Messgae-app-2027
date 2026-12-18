@@ -28,6 +28,7 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.example.data.AppLockPreferences
 import com.example.data.PinVerifyResult
+import com.example.ui.auth.findActivity
 import com.example.ui.theme.LocalChatWaveColors
 import com.example.util.SoundEffectsEngine
 
@@ -42,46 +43,48 @@ fun AppLockOverlay(
     var enteredPin by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
 
-    val canUseBio = remember(context, biometricEnabled) {
-        biometricEnabled && AppLockPreferences.isBiometricAvailable(context) && context is FragmentActivity
+    val hostFragmentActivity = remember(context) { context.findActivity() as? FragmentActivity }
+    val canUseBio = remember(context, biometricEnabled, hostFragmentActivity) {
+        biometricEnabled && hostFragmentActivity != null && AppLockPreferences.isBiometricAvailable(context)
     }
 
     fun launchBiometricPrompt() {
-        val activity = context as? FragmentActivity ?: return
+        val activity = hostFragmentActivity ?: return
+        if (activity.isFinishing || activity.isDestroyed) return
         val executor = ContextCompat.getMainExecutor(activity)
-        val prompt = BiometricPrompt(
-            activity,
-            executor,
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    super.onAuthenticationSucceeded(result)
-                    SoundEffectsEngine.vibrateTap(context)
-                    onUnlocked(false)
-                }
+        try {
+            val prompt = BiometricPrompt(
+                activity,
+                executor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        super.onAuthenticationSucceeded(result)
+                        SoundEffectsEngine.vibrateTap(context)
+                        onUnlocked(false)
+                    }
 
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    super.onAuthenticationError(errorCode, errString)
-                    if (errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON &&
-                        errorCode != BiometricPrompt.ERROR_USER_CANCELED
-                    ) {
-                        errorText = errString.toString()
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        super.onAuthenticationError(errorCode, errString)
+                        if (errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON &&
+                            errorCode != BiometricPrompt.ERROR_USER_CANCELED
+                        ) {
+                            errorText = errString.toString()
+                        }
                     }
                 }
-            }
-        )
-        val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Unlock ChatWave")
-            .setSubtitle("Use your fingerprint or face to open chats & vault")
-            .setNegativeButtonText("Use 4-Digit PIN")
-            .setAllowedAuthenticators(
-                BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                    BiometricManager.Authenticators.BIOMETRIC_WEAK
             )
-            .build()
-        try {
+            val info = BiometricPrompt.PromptInfo.Builder()
+                .setTitle("Unlock ChatWave")
+                .setSubtitle("Use your fingerprint or face to open chats & vault")
+                .setNegativeButtonText("Use 4-Digit PIN")
+                .setAllowedAuthenticators(
+                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        BiometricManager.Authenticators.BIOMETRIC_WEAK
+                )
+                .build()
             prompt.authenticate(info)
-        } catch (e: Exception) {
-            errorText = e.localizedMessage
+        } catch (t: Throwable) {
+            errorText = t.localizedMessage ?: "Biometric prompt unavailable"
         }
     }
 

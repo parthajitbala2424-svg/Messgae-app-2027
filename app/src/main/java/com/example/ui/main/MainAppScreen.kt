@@ -98,6 +98,8 @@ import com.example.util.LocationTrackerHelper
 import com.example.util.SocialBridge
 import com.example.util.SoundEffectsEngine
 import com.example.util.UpdateCheckResult
+import com.example.widget.ChatWaveWidgetProvider
+import com.example.widget.WidgetSnapshotPrefs
 import com.example.util.stringsForCode
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.messaging.FirebaseMessaging
@@ -377,6 +379,8 @@ fun MainAppScreen(
         chatRepository.observeChats(currentUserId).collectLatest { latestChats ->
             chats = latestChats
             launch { cacheRepo.cacheChats(currentUserId, latestChats) }
+            WidgetSnapshotPrefs.saveSnapshot(context, currentUserId, currentUserName, latestChats)
+            ChatWaveWidgetProvider.refreshAll(context)
             if (!initialSyncDone) {
                 latestChats.forEach { c -> seenChatTimestamps[c.id] = c.updatedAt?.toDate()?.time ?: 0L }
                 initialSyncDone = true
@@ -794,6 +798,27 @@ fun MainAppScreen(
                     onMarkViewOnceOpened = { msgId ->
                         chatRepository.markViewOnceOpened(screen.chatId, msgId)
                     },
+                    onSendP2pFileOffer = { fName, fSize, mime, offerSdp, cands ->
+                        SoundEffectsEngine.playMessageSent(notifConfig.sendReceiveSfxEnabled)
+                        chatRepository.sendP2pFileOfferMessage(
+                            chatId = screen.chatId,
+                            senderId = currentUserId,
+                            senderName = currentUserName,
+                            fileName = fName,
+                            fileSize = fSize,
+                            mimeType = mime,
+                            offerSdp = offerSdp,
+                            senderCandidates = cands
+                        )
+                    },
+                    onPublishP2pAnswer = { msgId, signals ->
+                        chatRepository.publishP2pAnswerSignals(
+                            chatId = screen.chatId,
+                            messageId = msgId,
+                            receiverId = currentUserId,
+                            signals = signals
+                        )
+                    },
                     onSendPoll = { question, options ->
                         SoundEffectsEngine.playMessageSent(notifConfig.sendReceiveSfxEnabled)
                         chatRepository.sendPollMessage(screen.chatId, currentUserId, currentUserName, question, options)
@@ -1171,6 +1196,8 @@ fun MainAppScreen(
                                             ChatBackgroundService.syncState(context, enabled = false, isSignedIn = false)
                                             chatRepository.updatePresence(currentUserId, false)
                                             cacheRepo.clearAllCache()
+                                            WidgetSnapshotPrefs.saveSnapshot(context, currentUserId, "", emptyList())
+                                            ChatWaveWidgetProvider.refreshAll(context)
                                             onSignOut()
                                         }
                                     }
@@ -1383,6 +1410,31 @@ fun MainAppScreen(
             onToggleRaiseHand = { currentlyRaised ->
                 chatRepository.toggleCallRaiseHand(call.id, currentUserId, currentlyRaised)
             },
+            onGenerateAiNotes = { title, durationSec, participants, notes ->
+                chatRepository.generateCallMeetingNotesWithAi(title, durationSec, participants, notes)
+            },
+            onSendNotesTasksToChat = { targetChatId, title, items, fullText ->
+                if (targetChatId.isNotBlank()) {
+                    if (items.isNotEmpty()) {
+                        chatRepository.sendTaskChecklistMessage(targetChatId, currentUserId, currentUserName, title, items)
+                    } else if (fullText.isNotBlank()) {
+                        chatRepository.sendMessage(
+                            chatId = targetChatId,
+                            senderId = currentUserId,
+                            senderName = currentUserName,
+                            text = fullText,
+                            fileData = "",
+                            fileName = "",
+                            fileType = "text",
+                            fileSize = 0L,
+                            audioDurationSec = 0,
+                            replyTo = null,
+                            forwarded = false
+                        )
+                    }
+                    snackbarHostState.showSnackbar("Call AI notes & tasks shared to chat!")
+                }
+            },
             onDismiss = {
                 SoundEffectsEngine.stopRingtone()
                 activeCallSession = null
@@ -1552,6 +1604,9 @@ fun MainAppScreen(
                 chatRepository.endMeeting(meeting.id)
                 activeMeetingId = null
                 activeMeetingSession = null
+            },
+            onGenerateBilingualNotes = { title, durationSec, participants, notes ->
+                chatRepository.generateCallMeetingNotesWithAi(title, durationSec, participants, notes)
             },
             onDismiss = {
                 activeMeetingId = null

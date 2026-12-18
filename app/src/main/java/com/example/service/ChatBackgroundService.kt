@@ -155,11 +155,15 @@ class ChatBackgroundService : Service() {
             try {
                 val intent = Intent(context, ChatBackgroundService::class.java)
                 if (enabled && isSignedIn) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !isAppInForeground) {
+                        return
+                    }
                     ContextCompat.startForegroundService(context, intent)
                 } else {
                     context.stopService(intent)
                 }
-            } catch (_: Exception) {
+            } catch (t: Throwable) {
+                android.util.Log.w("ChatBgService", "syncState failed cleanly: ${t.message}")
             }
         }
     }

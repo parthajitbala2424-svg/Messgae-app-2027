@@ -28,7 +28,7 @@ object ChatNotificationHelper {
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
         val msgChannel = NotificationChannel(
             CHANNEL_MESSAGES,
@@ -98,9 +98,10 @@ object ChatNotificationHelper {
         messagePreview: String,
         showPreview: Boolean
     ) {
-        if (!hasNotificationPermission(context)) return
+        if (!hasNotificationPermission(context) || chatId.isBlank()) return
         ensureChannels(context)
 
+        val notifId = (chatId.hashCode() and 0x7fffffff).coerceAtLeast(1000)
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_CHAT_ID, chatId)
@@ -108,7 +109,7 @@ object ChatNotificationHelper {
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
-            chatId.hashCode(),
+            notifId,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -126,8 +127,8 @@ object ChatNotificationHelper {
             .build()
 
         try {
-            NotificationManagerCompat.from(context).notify(chatId.hashCode(), notification)
-        } catch (_: SecurityException) {
+            NotificationManagerCompat.from(context).notify(notifId, notification)
+        } catch (_: Throwable) {
         }
     }
 
@@ -137,16 +138,17 @@ object ChatNotificationHelper {
         callerName: String,
         callType: String
     ) {
-        if (!hasNotificationPermission(context)) return
+        if (!hasNotificationPermission(context) || callId.isBlank()) return
         ensureChannels(context)
 
+        val notifId = ((callId.hashCode() and 0x3fffffff) + 5000)
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_CALL_ID, callId)
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
-            callId.hashCode(),
+            notifId,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -164,15 +166,17 @@ object ChatNotificationHelper {
             .build()
 
         try {
-            NotificationManagerCompat.from(context).notify(callId.hashCode() + 5000, notification)
-        } catch (_: SecurityException) {
+            NotificationManagerCompat.from(context).notify(notifId, notification)
+        } catch (_: Throwable) {
         }
     }
 
     fun cancelCallNotification(context: Context, callId: String) {
+        if (callId.isBlank()) return
         try {
-            NotificationManagerCompat.from(context).cancel(callId.hashCode() + 5000)
-        } catch (_: Exception) {
+            val notifId = ((callId.hashCode() and 0x3fffffff) + 5000)
+            NotificationManagerCompat.from(context).cancel(notifId)
+        } catch (_: Throwable) {
         }
     }
 
@@ -185,7 +189,8 @@ object ChatNotificationHelper {
         if (!hasNotificationPermission(context) || downloadUrl.isBlank()) return
         ensureChannels(context)
 
-        val browserIntent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(downloadUrl)).apply {
+        val parsedUri = try { android.net.Uri.parse(downloadUrl.trim()) } catch (_: Throwable) { null } ?: return
+        val browserIntent = Intent(Intent.ACTION_VIEW, parsedUri).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
         }
         val pendingIntent = PendingIntent.getActivity(

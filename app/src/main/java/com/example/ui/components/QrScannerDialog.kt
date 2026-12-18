@@ -191,12 +191,16 @@ fun QrScannerDialog(
 
                     onDispose {
                         try {
-                            cameraProviderFuture.get().unbindAll()
-                        } catch (_: Exception) {}
+                            if (cameraProviderFuture.isDone) {
+                                cameraProviderFuture.get().unbindAll()
+                            }
+                        } catch (_: Throwable) {}
                         try {
                             scanner.close()
-                        } catch (_: Exception) {}
-                        analyzerExecutor.shutdown()
+                        } catch (_: Throwable) {}
+                        try {
+                            analyzerExecutor.shutdown()
+                        } catch (_: Throwable) {}
                     }
                 }
 
@@ -291,12 +295,14 @@ fun QrScannerDialog(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (hasCameraPermission) {
+                    if (hasCameraPermission && boundCamera?.cameraInfo?.hasFlashUnit() == true) {
                         IconButton(
                             onClick = {
                                 val next = !torchEnabled
                                 torchEnabled = next
-                                boundCamera?.cameraControl?.enableTorch(next)
+                                try {
+                                    boundCamera?.cameraControl?.enableTorch(next)
+                                } catch (_: Throwable) {}
                             },
                             colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.6f))
                         ) {

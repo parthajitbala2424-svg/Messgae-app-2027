@@ -1196,6 +1196,46 @@ class ChatRepository(context: Context) {
         }
     }
 
+    suspend fun generateCallMeetingNotesWithAi(
+        sessionTitle: String,
+        durationSec: Long,
+        participants: List<String>,
+        notesOrChat: String
+    ): String {
+        val mins = durationSec / 60
+        val secs = durationSec % 60
+        val durLabel = "${mins}m ${secs}s"
+        val prompt = """
+            Create a structured bilingual (Bengali + English) Call/Meeting Notes & Actionable Task List.
+            Session: $sessionTitle
+            Duration: $durLabel
+            Participants: ${participants.joinToString(", ").ifBlank { "Participants" }}
+            Context / Discussion Notes:
+            ${notesOrChat.ifBlank { "General call / meeting session completed. Generate starter follow-up & review tasks." }}
+
+            Output cleanly using these exact section headers:
+            SUMMARY (EN):
+            - 2-3 concise bullet points
+
+            সারাংশ (বাংলা):
+            - ২-৩টি স্পষ্ট পয়েন্ট
+
+            TASKS:
+            - [Task 1 in English / বাংলা]
+            - [Task 2 in English / বাংলা]
+            - [Task 3 in English / বাংলা]
+        """.trimIndent()
+        return try {
+            runAiText(prompt).ifBlank {
+                "SUMMARY (EN):\n- Call completed ($durLabel)\n\nসারাংশ (বাংলা):\n- কল/মিটিং সম্পন্ন হয়েছে ($durLabel)\n\nTASKS:\n- Follow up on discussed points / আলোচিত বিষয়গুলো ফলো-আপ করুন"
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            "AI Notes unavailable: ${e.localizedMessage}"
+        }
+    }
+
     // --- Real-Time Raise Hand & Shared Sketchboard (Calls + Meetings) ---
 
     suspend fun toggleCallRaiseHand(callId: String, userId: String, currentlyRaised: Boolean) {
@@ -1396,6 +1436,7 @@ class ChatRepository(context: Context) {
         messageRef.set(msgMap).await()
 
         val summary = when {
+            viewOnce && fileType == "audio" -> "🔥 Disappearing Voice Note"
             viewOnce -> "👁️ View-Once Photo"
             spoiler -> "🔒 Secret Spoiler Message"
             text.startsWith("e2ee:") -> "🔐 Encrypted Message"
@@ -1486,6 +1527,84 @@ class ChatRepository(context: Context) {
                     )
                 ).await()
         } catch (_: Exception) {}
+    }
+
+    suspend fun sendP2pFileOfferMessage(
+        chatId: String,
+        senderId: String,
+        senderName: String,
+        fileName: String,
+        fileSize: Long,
+        mimeType: String,
+        offerSdp: String,
+        senderCandidates: List<String>
+    ): String {
+        val messageRef = firestore.collection("chats").document(chatId).collection("messages").document()
+        val msgMap = mapOf(
+            "senderId" to senderId,
+            "senderName" to senderName,
+            "text" to mimeType,
+            "fileData" to offerSdp,
+            "fileName" to fileName,
+            "fileType" to "p2p_file",
+            "fileSize" to fileSize,
+            "audioDurationSec" to 0,
+            "replyToId" to "",
+            "replyToSender" to "",
+            "replyToText" to "",
+            "reactions" to emptyMap<String, String>(),
+            "readBy" to listOf(senderId),
+            "starredBy" to emptyList<String>(),
+            "pollQuestion" to "",
+            "pollOptions" to emptyList<String>(),
+            "pollVotes" to emptyMap<String, Long>(),
+            "taskTitle" to fileName,
+            "taskItems" to senderCandidates,
+            "taskDoneBy" to emptyMap<String, List<String>>(),
+            "edited" to false,
+            "deleted" to false,
+            "forwarded" to false,
+            "spoiler" to false,
+            "silent" to false,
+            "viewOnce" to false,
+            "viewOnceOpened" to false,
+            "topicTag" to "",
+            "timestamp" to FieldValue.serverTimestamp()
+        )
+        messageRef.set(msgMap).await()
+        val mbText = String.format(java.util.Locale.US, "%.1f MB", fileSize / (1024.0 * 1024.0))
+        val preview = "⚡ P2P File: $fileName ($mbText)"
+        val chatDoc = firestore.collection("chats").document(chatId).get().await()
+        val participants = (chatDoc.get("participants") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+        val chatUpdates = mutableMapOf<String, Any>(
+            "lastMessage" to preview,
+            "lastSenderId" to senderId,
+            "lastMessageReadBy" to listOf(senderId),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        for (uid in participants) {
+            if (uid != senderId && uid != "chatwave_ai") {
+                chatUpdates["unreadCounts.$uid"] = FieldValue.increment(1)
+            }
+        }
+        firestore.collection("chats").document(chatId).update(chatUpdates).await()
+        return messageRef.id
+    }
+
+    suspend fun publishP2pAnswerSignals(
+        chatId: String,
+        messageId: String,
+        receiverId: String,
+        signals: List<String>
+    ) {
+        try {
+            firestore.collection("chats").document(chatId)
+                .collection("messages").document(messageId)
+                .update("taskDoneBy.$receiverId", signals)
+                .await()
+        } catch (e: Exception) {
+            Log.w("ChatRepo", "publishP2pAnswerSignals error: ${e.message}")
+        }
     }
 
     suspend fun getRecentMessagesOnce(chatId: String, limit: Long = 50): List<ChatMessage> {

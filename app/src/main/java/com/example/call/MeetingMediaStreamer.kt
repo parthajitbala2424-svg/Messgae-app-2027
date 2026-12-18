@@ -14,11 +14,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.webrtc.*
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Hardened camera + screen-share media streamer for multi-participant Meetings.
- * Supports adaptive network bitrate/resolution/FPS scaling, native MediaProjection
- * ScreenCapturerAndroid, and fail-safe snapshot broadcasting for all attendees.
+ * Supports adaptive network bitrate/resolution/FPS scaling, virtual background bokeh/studio filters,
+ * native MediaProjection ScreenCapturerAndroid, and fail-safe snapshot broadcasting for all attendees.
  */
 class MeetingMediaStreamer(
     private val context: Context,
@@ -46,6 +47,7 @@ class MeetingMediaStreamer(
     private var videoSource: VideoSource? = null
     private var localVideoTrack: VideoTrack? = null
     private var localRenderer: SurfaceViewRenderer? = null
+    private var bgCapturerObserver: VirtualBackgroundCapturerObserver? = null
     private val initializedRenderers = java.util.Collections.newSetFromMap(java.util.WeakHashMap<SurfaceViewRenderer, Boolean>())
 
     private val _isScreenSharing = MutableStateFlow(false)
@@ -54,15 +56,19 @@ class MeetingMediaStreamer(
     private val _isDataSaver = MutableStateFlow(false)
     val isDataSaver: StateFlow<Boolean> = _isDataSaver.asStateFlow()
 
+    private val _virtualBgMode = MutableStateFlow(VirtualBackgroundMode.NONE)
+    val virtualBgMode: StateFlow<VirtualBackgroundMode> = _virtualBgMode.asStateFlow()
+
     private var currentTier: AdaptiveQualityTier = AdaptiveQualityTier.BALANCED
     private var isFrontCamera = true
-    private var isDisposed = false
+    private val disposedFlag = AtomicBoolean(false)
+    private val disposeLock = Any()
     private var isStarted = false
     private var lastSnapshotMs = 0L
 
     private val snapshotSink = object : VideoSink {
         override fun onFrame(frame: VideoFrame) {
-            if (isDisposed || localVideoTrack?.enabled() != true) return
+            if (disposedFlag.get() || localVideoTrack?.enabled() != true) return
             val now = System.currentTimeMillis()
             if (now - lastSnapshotMs >= currentTier.snapshotIntervalMs) {
                 lastSnapshotMs = now
@@ -95,8 +101,20 @@ class MeetingMediaStreamer(
         }
     }
 
+    fun cycleVirtualBackgroundMode(): VirtualBackgroundMode {
+        val modes = VirtualBackgroundMode.entries
+        val next = modes[(modes.indexOf(_virtualBgMode.value) + 1) % modes.size]
+        setVirtualBackgroundMode(next)
+        return next
+    }
+
+    fun setVirtualBackgroundMode(mode: VirtualBackgroundMode) {
+        _virtualBgMode.value = mode
+        bgCapturerObserver?.setMode(mode)
+    }
+
     fun startCamera() {
-        if (isDisposed || isStarted || _isScreenSharing.value) return
+        if (disposedFlag.get() || isStarted || _isScreenSharing.value) return
         val f = factory ?: return
         val eglCtx = eglBase?.eglBaseContext ?: return
         val capturer = createCameraCapturer(preferFront = isFrontCamera) ?: return
@@ -105,7 +123,11 @@ class MeetingMediaStreamer(
             videoCapturer = capturer
             surfaceTextureHelper = SurfaceTextureHelper.create("MeetingCaptureThread", eglCtx)
             videoSource = f.createVideoSource(false)
-            capturer.initialize(surfaceTextureHelper, context.applicationContext, videoSource!!.capturerObserver)
+            val obs = VirtualBackgroundCapturerObserver(videoSource!!.capturerObserver).also {
+                it.setMode(_virtualBgMode.value)
+                bgCapturerObserver = it
+            }
+            capturer.initialize(surfaceTextureHelper, context.applicationContext, obs)
             try {
                 capturer.startCapture(currentTier.videoWidth, currentTier.videoHeight, currentTier.fps)
             } catch (e: Throwable) {
@@ -127,7 +149,7 @@ class MeetingMediaStreamer(
     }
 
     fun startScreenShare(mediaProjectionData: Intent): Boolean {
-        if (isDisposed) return false
+        if (disposedFlag.get()) return false
         val f = factory ?: return false
         val eglCtx = eglBase?.eglBaseContext ?: return false
 
@@ -137,6 +159,7 @@ class MeetingMediaStreamer(
                 videoCapturer?.dispose()
             } catch (_: Throwable) {}
             videoCapturer = null
+            bgCapturerObserver = null
             try {
                 surfaceTextureHelper?.dispose()
             } catch (_: Throwable) {}
@@ -214,7 +237,7 @@ class MeetingMediaStreamer(
         videoSource = null
         isStarted = false
 
-        if (!isDisposed && resumeCamera) {
+        if (!disposedFlag.get() && resumeCamera) {
             startCamera()
         }
     }
@@ -241,7 +264,7 @@ class MeetingMediaStreamer(
     }
 
     fun applyAdaptiveTier(tier: AdaptiveQualityTier) {
-        if (isDisposed) return
+        if (disposedFlag.get()) return
         currentTier = tier
         _isDataSaver.value = (tier == AdaptiveQualityTier.DATA_SAVER || tier == AdaptiveQualityTier.OFFLINE)
         try {
@@ -258,7 +281,7 @@ class MeetingMediaStreamer(
     }
 
     fun attachLocalRenderer(renderer: SurfaceViewRenderer) {
-        if (isDisposed || localRenderer === renderer) return
+        if (disposedFlag.get() || localRenderer === renderer) return
         val eglCtx = eglBase?.eglBaseContext ?: return
         val prev = localRenderer
         if (prev != null && prev !== renderer) {
@@ -290,7 +313,7 @@ class MeetingMediaStreamer(
     }
 
     fun switchCamera() {
-        if (_isScreenSharing.value) return
+        if (_isScreenSharing.value || disposedFlag.get()) return
         try {
             videoCapturer?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
                 override fun onCameraSwitchDone(isFront: Boolean) {
@@ -306,27 +329,34 @@ class MeetingMediaStreamer(
     }
 
     private fun encodeFrameSnapshot(frame: VideoFrame) {
+        if (disposedFlag.get()) return
         try {
             val i420 = frame.buffer.toI420() ?: return
             try {
                 val width = i420.width
                 val height = i420.height
-                val nv21 = ByteArray(width * height * 3 / 2)
+                if (width <= 0 || height <= 0 || i420.strideY < width) return
+                val ch = (height + 1) / 2
+                val cw = (width + 1) / 2
+                val nv21 = ByteArray(width * height + cw * ch * 2)
                 val yBuffer = i420.dataY
                 val uBuffer = i420.dataU
                 val vBuffer = i420.dataV
                 var pos = 0
                 for (r in 0 until height) {
-                    yBuffer.position(r * i420.strideY)
+                    val rowOff = r * i420.strideY
+                    if (rowOff + width > yBuffer.limit()) return
+                    yBuffer.position(rowOff)
                     yBuffer.get(nv21, pos, width)
                     pos += width
                 }
-                val ch = (height + 1) / 2
-                val cw = (width + 1) / 2
                 for (r in 0 until ch) {
+                    val vRow = r * i420.strideV
+                    val uRow = r * i420.strideU
+                    if (vRow + cw > vBuffer.limit() || uRow + cw > uBuffer.limit()) return
                     for (c in 0 until cw) {
-                        nv21[pos++] = vBuffer.get(r * i420.strideV + c)
-                        nv21[pos++] = uBuffer.get(r * i420.strideU + c)
+                        nv21[pos++] = vBuffer.get(vRow + c)
+                        nv21[pos++] = uBuffer.get(uRow + c)
                     }
                 }
                 val yuv = YuvImage(nv21, ImageFormat.NV21, width, height, null)
@@ -343,28 +373,29 @@ class MeetingMediaStreamer(
     }
 
     fun dispose() {
-        if (isDisposed) return
-        isDisposed = true
-        try {
-            localRenderer?.let { localVideoTrack?.removeSink(it) }
-            localVideoTrack?.removeSink(snapshotSink)
-        } catch (_: Throwable) {}
-        try {
-            screenCapturer?.stopCapture()
-            screenCapturer?.dispose()
-        } catch (_: Throwable) {}
-        try {
-            videoCapturer?.stopCapture()
-            videoCapturer?.dispose()
-        } catch (_: Throwable) {}
-        try {
-            screenTextureHelper?.dispose()
-            surfaceTextureHelper?.dispose()
-            localVideoTrack?.dispose()
-            videoSource?.dispose()
-            localRenderer?.release()
-            factory?.dispose()
-            eglBase?.release()
-        } catch (_: Throwable) {}
+        if (!disposedFlag.compareAndSet(false, true)) return
+        synchronized(disposeLock) {
+            try {
+                localRenderer?.let { localVideoTrack?.removeSink(it) }
+                localVideoTrack?.removeSink(snapshotSink)
+            } catch (_: Throwable) {}
+            try {
+                screenCapturer?.stopCapture()
+                screenCapturer?.dispose()
+            } catch (_: Throwable) {}
+            try {
+                videoCapturer?.stopCapture()
+                videoCapturer?.dispose()
+            } catch (_: Throwable) {}
+            try {
+                screenTextureHelper?.dispose()
+                surfaceTextureHelper?.dispose()
+                localVideoTrack?.dispose()
+                videoSource?.dispose()
+                localRenderer?.release()
+                factory?.dispose()
+                eglBase?.release()
+            } catch (_: Throwable) {}
+        }
     }
 }
