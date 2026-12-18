@@ -8,7 +8,7 @@ import com.google.firebase.firestore.IgnoreExtraProperties
 @Keep
 @IgnoreExtraProperties
 data class UserProfile(
-    @DocumentId val uid: String = "",
+    val uid: String = "",
     val name: String = "",
     val email: String = "",
     val username: String = "",

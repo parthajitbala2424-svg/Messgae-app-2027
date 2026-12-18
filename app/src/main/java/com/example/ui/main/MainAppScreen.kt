@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
@@ -294,44 +295,66 @@ fun MainAppScreen(
     }
 
     LaunchedEffect(user.uid) {
-        val myPubKey = E2eeCryptoHelper.getOrCreatePublicKeyBase64(context, user.uid)
-        var profile = chatRepository.getUser(user.uid)
-        if (profile == null) {
-            profile = UserProfile(
-                uid = user.uid,
-                name = user.displayName ?: "User",
-                email = user.email ?: "",
-                username = user.email?.substringBefore("@")?.lowercase() ?: "user_${user.uid.take(5)}",
-                phoneNumber = "",
-                instagramHandle = "",
-                photoUrl = user.photoUrl?.toString() ?: "",
-                online = true,
-                showReadReceipts = true,
-                showOnlineStatus = true,
-                e2eePublicKey = myPubKey
-            )
-            chatRepository.saveOrUpdateUser(profile)
-        } else {
-            if (profile.e2eePublicKey != myPubKey) {
-                profile = profile.copy(e2eePublicKey = myPubKey)
-                chatRepository.ensureUserE2eeKey(user.uid, myPubKey)
-            }
-            chatRepository.updatePresence(user.uid, profile.showOnlineStatus)
-        }
-        userProfile = profile
-        chatRepository.registerDeviceSession(
-            uid = user.uid,
-            deviceId = currentDeviceId,
-            deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
-            appVersion = BuildConfig.VERSION_NAME
-        )
         try {
-            FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
-                if (!token.isNullOrBlank()) {
-                    scope.launch { chatRepository.updateFcmToken(user.uid, token) }
+            val myPubKey = E2eeCryptoHelper.getOrCreatePublicKeyBase64(context, user.uid)
+            var profile = chatRepository.getUser(user.uid)
+            if (profile == null) {
+                profile = UserProfile(
+                    uid = user.uid,
+                    name = user.displayName ?: "User",
+                    email = user.email ?: "",
+                    username = user.email?.substringBefore("@")?.lowercase() ?: "user_${user.uid.take(5)}",
+                    phoneNumber = "",
+                    instagramHandle = "",
+                    photoUrl = user.photoUrl?.toString() ?: "",
+                    online = true,
+                    showReadReceipts = true,
+                    showOnlineStatus = true,
+                    e2eePublicKey = myPubKey
+                )
+                try {
+                    chatRepository.saveOrUpdateUser(profile)
+                } catch (e: Exception) {
+                    Log.w("MainAppScreen", "Initial user save skipped: ${e.message}")
                 }
+            } else {
+                if (profile.e2eePublicKey != myPubKey) {
+                    profile = profile.copy(e2eePublicKey = myPubKey)
+                    try {
+                        chatRepository.ensureUserE2eeKey(user.uid, myPubKey)
+                    } catch (_: Exception) {}
+                }
+                try {
+                    chatRepository.updatePresence(user.uid, profile.showOnlineStatus)
+                } catch (_: Exception) {}
             }
-        } catch (_: Exception) {}
+            userProfile = profile
+            try {
+                chatRepository.registerDeviceSession(
+                    uid = user.uid,
+                    deviceId = currentDeviceId,
+                    deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+                    appVersion = BuildConfig.VERSION_NAME
+                )
+            } catch (_: Exception) {}
+            try {
+                FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+                    if (!token.isNullOrBlank()) {
+                        scope.launch { chatRepository.updateFcmToken(user.uid, token) }
+                    }
+                }
+            } catch (_: Exception) {}
+        } catch (t: Throwable) {
+            Log.e("MainAppScreen", "Profile init caught exception: ${t.message}", t)
+            if (userProfile == null) {
+                userProfile = UserProfile(
+                    uid = user.uid,
+                    name = user.displayName ?: "User",
+                    email = user.email ?: "",
+                    photoUrl = user.photoUrl?.toString() ?: ""
+                )
+            }
+        }
     }
 
     LaunchedEffect(currentUserId) {

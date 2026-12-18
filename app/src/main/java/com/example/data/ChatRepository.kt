@@ -226,9 +226,46 @@ class ChatRepository(context: Context) {
         }
     }
 
+    fun DocumentSnapshot.toUserProfileSafe(): UserProfile? {
+        if (!exists()) return null
+        return try {
+            toObject(UserProfile::class.java)?.let { profile ->
+                if (profile.uid.isBlank()) profile.copy(uid = id) else profile
+            }
+        } catch (_: Exception) {
+            try {
+                val d = data ?: return null
+                UserProfile(
+                    uid = (d["uid"] as? String)?.takeIf { it.isNotBlank() } ?: id,
+                    name = d["name"] as? String ?: "",
+                    email = d["email"] as? String ?: "",
+                    username = d["username"] as? String ?: "",
+                    phoneNumber = d["phoneNumber"] as? String ?: "",
+                    instagramHandle = d["instagramHandle"] as? String ?: "",
+                    photoUrl = d["photoUrl"] as? String ?: "",
+                    status = d["status"] as? String ?: "Hey there! I am using ChatWave.",
+                    online = d["online"] as? Boolean ?: false,
+                    showReadReceipts = d["showReadReceipts"] as? Boolean ?: true,
+                    showOnlineStatus = d["showOnlineStatus"] as? Boolean ?: true,
+                    e2eePublicKey = d["e2eePublicKey"] as? String ?: "",
+                    blockedUserIds = (d["blockedUserIds"] as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
+                    lastSeen = d["lastSeen"] as? Timestamp
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
     suspend fun getUser(uid: String): UserProfile? {
-        val snapshot = firestore.collection("users").document(uid).get().await()
-        return snapshot.toObject(UserProfile::class.java)
+        if (uid.isBlank()) return null
+        return try {
+            val snapshot = firestore.collection("users").document(uid).get().await()
+            snapshot.toUserProfileSafe()
+        } catch (e: Exception) {
+            Log.w("ChatRepo", "getUser warning for $uid: ${e.message}")
+            null
+        }
     }
 
     suspend fun ensureUserE2eeKey(uid: String, publicKeyB64: String) {
@@ -307,7 +344,7 @@ class ChatRepository(context: Context) {
                     return@addSnapshotListener
                 }
                 val users = snapshot?.documents?.mapNotNull { doc ->
-                    try { doc.toObject(UserProfile::class.java) } catch (_: Exception) { null }
+                    doc.toUserProfileSafe()
                 }?.filter { it.uid != currentUserId }
                     ?.sortedByDescending { it.online } ?: emptyList()
                 trySend(users)
@@ -1010,42 +1047,36 @@ class ChatRepository(context: Context) {
     suspend fun createMeeting(hostUser: UserProfile, title: String): String {
         val meetingId = firestore.collection("meetings").document().id
         val randCode = "meet-" + (100..999).random() + "-" + (100..999).random()
-        val meeting = MeetingSession(
-            id = meetingId,
-            meetingCode = randCode,
-            title = title.ifBlank { "ChatWave Meeting" },
-            hostId = hostUser.uid,
-            hostName = hostUser.name,
-            hostPhoto = hostUser.photoUrl,
-            status = "active",
-            participants = listOf(hostUser.uid),
-            participantNames = mapOf(hostUser.uid to hostUser.name),
-            participantPhotos = mapOf(hostUser.uid to hostUser.photoUrl),
-            participantMuted = mapOf(hostUser.uid to false),
-            participantVideoOff = mapOf(hostUser.uid to false),
-            createdAt = Timestamp.now()
+        val data = mapOf(
+            "meetingCode" to randCode,
+            "title" to title.ifBlank { "ChatWave Meeting" },
+            "hostId" to hostUser.uid,
+            "hostName" to hostUser.name,
+            "hostPhoto" to hostUser.photoUrl,
+            "status" to "active",
+            "participants" to listOf(hostUser.uid),
+            "participantNames" to mapOf(hostUser.uid to hostUser.name),
+            "participantPhotos" to mapOf(hostUser.uid to hostUser.photoUrl),
+            "participantMuted" to mapOf(hostUser.uid to false),
+            "participantVideoOff" to mapOf(hostUser.uid to false),
+            "createdAt" to Timestamp.now()
         )
-        firestore.collection("meetings").document(meetingId).set(meeting).await()
+        firestore.collection("meetings").document(meetingId).set(data).await()
         return meetingId
     }
 
     suspend fun joinMeeting(codeOrId: String, user: UserProfile): MeetingSession? {
         val clean = codeOrId.trim()
-        val query = if (clean.startsWith("meet-")) {
+        val doc = if (clean.startsWith("meet-")) {
             firestore.collection("meetings")
                 .whereEqualTo("meetingCode", clean)
                 .whereEqualTo("status", "active")
                 .limit(1)
-                .get().await()
+                .get().await().documents.firstOrNull()
         } else {
-            firestore.collection("meetings")
-                .whereEqualTo("id", clean)
-                .whereEqualTo("status", "active")
-                .limit(1)
-                .get().await()
-        }
-
-        val doc = query.documents.firstOrNull() ?: return null
+            val d = firestore.collection("meetings").document(clean).get().await()
+            if (d.exists() && d.getString("status") == "active") d else null
+        } ?: return null
         val meeting = doc.toObject(MeetingSession::class.java)?.copy(id = doc.id) ?: return null
 
         firestore.collection("meetings").document(doc.id).update(
@@ -2266,17 +2297,17 @@ class ChatRepository(context: Context) {
         val byUsername = usersRef
             .whereGreaterThanOrEqualTo("username", trimmed)
             .whereLessThanOrEqualTo("username", trimmed + "\uf8ff")
-            .get().await().documents.mapNotNull { it.toObject(UserProfile::class.java) }
+            .get().await().documents.mapNotNull { it.toUserProfileSafe() }
 
         val byPhone = usersRef
             .whereGreaterThanOrEqualTo("phoneNumber", trimmed)
             .whereLessThanOrEqualTo("phoneNumber", trimmed + "\uf8ff")
-            .get().await().documents.mapNotNull { it.toObject(UserProfile::class.java) }
+            .get().await().documents.mapNotNull { it.toUserProfileSafe() }
 
         val byEmail = usersRef
             .whereGreaterThanOrEqualTo("email", trimmed)
             .whereLessThanOrEqualTo("email", trimmed + "\uf8ff")
-            .get().await().documents.mapNotNull { it.toObject(UserProfile::class.java) }
+            .get().await().documents.mapNotNull { it.toUserProfileSafe() }
 
         return (byUsername + byPhone + byEmail)
             .distinctBy { it.uid }

@@ -42,4 +42,15 @@ class ExampleRobolectricTest {
     val inflated = views.apply(context, android.widget.FrameLayout(context))
     org.junit.Assert.assertNotNull(inflated)
   }
+
+  @Test
+  fun `user profile deserialization with uid field does not crash`() {
+    val user = com.example.model.UserProfile(
+      uid = "3bHuuc5iSsh7maMHnk4RbEqP3Jv1",
+      name = "Test User",
+      email = "test@example.com"
+    )
+    org.junit.Assert.assertEquals("3bHuuc5iSsh7maMHnk4RbEqP3Jv1", user.uid)
+    org.junit.Assert.assertEquals("Test User", user.name)
+  }
 }

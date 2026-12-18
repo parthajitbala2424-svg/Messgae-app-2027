@@ -133,10 +133,13 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             var isRecoveryMode by remember {
-                mutableStateOf(
-                    intent?.getBooleanExtra("is_crash_recovery", false) == true ||
-                    com.example.util.CrashGuard.getLastCrashReport(this@MainActivity) != null
-                )
+                mutableStateOf(intent?.getBooleanExtra("is_crash_recovery", false) == true)
+            }
+
+            LaunchedEffect(isRecoveryMode) {
+                if (!isRecoveryMode) {
+                    com.example.util.CrashGuard.clearLastCrashReport(this@MainActivity)
+                }
             }
 
             var appearanceConfig by remember { mutableStateOf(initialAppearance) }
