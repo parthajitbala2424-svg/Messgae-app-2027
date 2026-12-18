@@ -150,3 +150,58 @@ test("Chats & Messages: participants can mark unread/read and update readBy; non
     charlieDb.collection("chats").doc("chat_1").get()
   );
 });
+
+test("View-Once wipe by recipient & User Cloud Backups/Sessions permissions", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const fsDb = ctx.firestore();
+    await fsDb.collection("chats").doc("chat_2").set({
+      participants: [ALICE_UID, BOB_UID],
+      group: false,
+    });
+    await fsDb.collection("chats").doc("chat_2").collection("messages").doc("vo_1").set({
+      senderId: ALICE_UID,
+      fileType: "image",
+      fileData: "secret_base64",
+      viewOnce: true,
+      viewOnceOpened: false,
+    });
+  });
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  // Recipient can mark view-once opened & wipe fileData
+  await assertSucceeds(
+    bobDb.collection("chats").doc("chat_2").collection("messages").doc("vo_1").update({
+      viewOnceOpened: true,
+      fileData: "",
+    })
+  );
+
+  // Recipient cannot mutate message text
+  await assertFails(
+    bobDb.collection("chats").doc("chat_2").collection("messages").doc("vo_1").update({
+      text: "Tampered",
+    })
+  );
+
+  // Owner can write/read backups and sessions; non-owner fails
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("backups").doc("latest").set({
+      updatedAt: 12345,
+      gmail: "alice@gmail.com",
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("backups").doc("latest").get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("sessions").doc("dev_1").set({
+      deviceName: "Pixel 9",
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("sessions").doc("dev_1").get()
+  );
+});
+

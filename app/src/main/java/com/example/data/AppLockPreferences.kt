@@ -3,6 +3,12 @@ package com.example.data
 import android.content.Context
 import androidx.biometric.BiometricManager
 
+enum class PinVerifyResult {
+    NONE,
+    PRIMARY,
+    DECOY
+}
+
 class AppLockPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("chatwave_app_lock", Context.MODE_PRIVATE)
 
@@ -12,13 +18,28 @@ class AppLockPreferences(context: Context) {
 
     fun getPin(): String = prefs.getString(KEY_PIN, "") ?: ""
 
-    fun enablePin(pin: String, useBiometric: Boolean = isBiometricEnabled()) {
+    fun getDecoyPin(): String = prefs.getString(KEY_DECOY_PIN, "") ?: ""
+
+    fun hasDecoyPin(): Boolean = getDecoyPin().length == 4
+
+    fun getAutoLockTimeoutSec(): Int = prefs.getInt(KEY_AUTO_LOCK_SEC, 30)
+
+    fun setAutoLockTimeoutSec(seconds: Int) {
+        prefs.edit().putInt(KEY_AUTO_LOCK_SEC, seconds).apply()
+    }
+
+    fun enablePin(pin: String, useBiometric: Boolean = isBiometricEnabled(), decoyPin: String = getDecoyPin()) {
         if (pin.length == 4 && pin.all { it.isDigit() }) {
-            prefs.edit()
+            val edit = prefs.edit()
                 .putString(KEY_PIN, pin)
                 .putBoolean(KEY_ENABLED, true)
                 .putBoolean(KEY_BIOMETRIC, useBiometric)
-                .apply()
+            if (decoyPin.length == 4 && decoyPin.all { it.isDigit() } && decoyPin != pin) {
+                edit.putString(KEY_DECOY_PIN, decoyPin)
+            } else if (decoyPin.isBlank()) {
+                edit.remove(KEY_DECOY_PIN)
+            }
+            edit.apply()
         }
     }
 
@@ -31,15 +52,43 @@ class AppLockPreferences(context: Context) {
             .putBoolean(KEY_ENABLED, false)
             .putBoolean(KEY_BIOMETRIC, false)
             .remove(KEY_PIN)
+            .remove(KEY_DECOY_PIN)
             .apply()
     }
 
     fun verifyPin(input: String): Boolean = getPin() == input
 
+    fun verifyPinMode(input: String): PinVerifyResult = when {
+        input.length != 4 -> PinVerifyResult.NONE
+        getPin() == input -> PinVerifyResult.PRIMARY
+        getDecoyPin().length == 4 && getDecoyPin() == input -> PinVerifyResult.DECOY
+        else -> PinVerifyResult.NONE
+    }
+
+    fun getLockedChatIds(): Set<String> =
+        prefs.getStringSet(KEY_LOCKED_CHATS, emptySet())?.toSet() ?: emptySet()
+
+    fun toggleChatLock(chatId: String): Set<String> {
+        val current = getLockedChatIds().toMutableSet()
+        if (chatId in current) current.remove(chatId) else current.add(chatId)
+        prefs.edit().putStringSet(KEY_LOCKED_CHATS, current).apply()
+        return current
+    }
+
+    fun getAppLanguage(): String = prefs.getString(KEY_LANGUAGE, "en") ?: "en"
+
+    fun setAppLanguage(lang: String) {
+        prefs.edit().putString(KEY_LANGUAGE, lang).apply()
+    }
+
     companion object {
         private const val KEY_ENABLED = "lock_enabled"
         private const val KEY_PIN = "lock_pin"
+        private const val KEY_DECOY_PIN = "lock_decoy_pin"
         private const val KEY_BIOMETRIC = "lock_biometric"
+        private const val KEY_AUTO_LOCK_SEC = "auto_lock_sec"
+        private const val KEY_LOCKED_CHATS = "locked_chat_ids"
+        private const val KEY_LANGUAGE = "app_language"
 
         fun isBiometricAvailable(context: Context): Boolean {
             return try {

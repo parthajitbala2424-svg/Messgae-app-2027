@@ -12,6 +12,14 @@ service cloud.firestore {
       allow read: if isSignedIn();
       allow create, update: if isOwner(userId);
       allow delete: if false;
+
+      match /backups/{backupId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      match /sessions/{sessionId} {
+        allow read, create, update, delete: if isOwner(userId);
+      }
     }
 
     match /chats/{chatId} {
@@ -39,7 +47,13 @@ service cloud.firestore {
           request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants &&
           (
             resource.data.senderId == request.auth.uid ||
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy', 'reactions', 'starredBy', 'pollVotes', 'taskDoneBy'])
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy', 'reactions', 'starredBy', 'pollVotes', 'taskDoneBy']) ||
+            (
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewOnceOpened', 'fileData']) &&
+              resource.data.viewOnce == true &&
+              request.resource.data.viewOnceOpened == true &&
+              request.resource.data.fileData == ""
+            )
           );
         allow delete: if isSignedIn() && resource.data.senderId == request.auth.uid;
       }

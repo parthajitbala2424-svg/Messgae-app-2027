@@ -16,9 +16,22 @@ data class WebLinkPreview(
     val description: String
 )
 
+enum class LinkSafetyLevel(val label: String) {
+    SAFE_HTTPS("Verified HTTPS"),
+    UNENCRYPTED_HTTP("Unencrypted HTTP"),
+    SUSPICIOUS_PHISHING("Potential Phishing Risk")
+}
+
+data class LinkSafetyReport(
+    val level: LinkSafetyLevel,
+    val reason: String
+)
+
 object LinkPreviewHelper {
     private val urlRegex = Regex("""(https?://[^\s<>"{}|\\^`\[\]]+|www\.[^\s<>"{}|\\^`\[\]]+)""", RegexOption.IGNORE_CASE)
     private val cache = ConcurrentHashMap<String, WebLinkPreview>()
+    private val ipLiteralRegex = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
+    private val riskyTlds = setOf("zip", "mov", "xyz", "top", "gq", "tk", "ml", "cf", "click", "work")
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(4, TimeUnit.SECONDS)
@@ -48,6 +61,55 @@ object LinkPreviewHelper {
             URI(url).host?.removePrefix("www.") ?: url
         } catch (_: Exception) {
             url
+        }
+    }
+
+    fun assessLinkSafety(rawUrl: String): LinkSafetyReport {
+        val url = if (rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true)) {
+            rawUrl
+        } else {
+            "https://$rawUrl"
+        }
+        return try {
+            val uri = URI(url)
+            val host = (uri.host ?: "").lowercase()
+            val tld = host.substringAfterLast('.', "")
+            val subdomainCount = host.split('.').size
+            val hasUserInfo = !uri.userInfo.isNullOrBlank() || url.contains('@')
+            val hasPunycode = host.contains("xn--")
+            val isIpHost = ipLiteralRegex.matches(host)
+            when {
+                hasUserInfo -> LinkSafetyReport(
+                    LinkSafetyLevel.SUSPICIOUS_PHISHING,
+                    "Contains '@' credential redirection which is a common phishing disguise."
+                )
+                hasPunycode -> LinkSafetyReport(
+                    LinkSafetyLevel.SUSPICIOUS_PHISHING,
+                    "Uses Punycode (xn--) characters that can mimic trusted domains."
+                )
+                isIpHost -> LinkSafetyReport(
+                    LinkSafetyLevel.SUSPICIOUS_PHISHING,
+                    "Points directly to a raw IP address instead of a verified domain."
+                )
+                subdomainCount >= 5 -> LinkSafetyReport(
+                    LinkSafetyLevel.SUSPICIOUS_PHISHING,
+                    "Excessive nested subdomains detected ($host)."
+                )
+                tld in riskyTlds -> LinkSafetyReport(
+                    LinkSafetyLevel.SUSPICIOUS_PHISHING,
+                    "Uses a high-risk top-level domain (.$tld). Verify sender before signing in."
+                )
+                uri.scheme.equals("http", ignoreCase = true) -> LinkSafetyReport(
+                    LinkSafetyLevel.UNENCRYPTED_HTTP,
+                    "Connection is unencrypted HTTP. Avoid entering passwords or OTPs."
+                )
+                else -> LinkSafetyReport(
+                    LinkSafetyLevel.SAFE_HTTPS,
+                    "Standard HTTPS domain ($host)."
+                )
+            }
+        } catch (_: Exception) {
+            LinkSafetyReport(LinkSafetyLevel.SUSPICIOUS_PHISHING, "Malformed URL syntax.")
         }
     }
 

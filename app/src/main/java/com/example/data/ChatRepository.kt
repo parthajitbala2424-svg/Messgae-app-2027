@@ -17,6 +17,7 @@ import com.example.model.CallSession
 import com.example.model.ChannelPost
 import com.example.model.ChatMessage
 import com.example.model.ChatThread
+import com.example.model.DeviceSession
 import com.example.model.IceCandidateData
 import com.example.model.MeetingChatMessage
 import com.example.model.MeetingSession
@@ -27,8 +28,10 @@ import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.ImagePart
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ResponseModality
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
@@ -136,7 +139,7 @@ class ChatRepository(context: Context) {
 
     suspend fun saveOrUpdateUser(user: UserProfile) {
         val cleanName = user.name.trim()
-        val data = mapOf(
+        val data = mutableMapOf<String, Any>(
             "uid" to user.uid,
             "name" to cleanName,
             "email" to user.email.lowercase(),
@@ -150,6 +153,9 @@ class ChatRepository(context: Context) {
             "showOnlineStatus" to user.showOnlineStatus,
             "lastSeen" to FieldValue.serverTimestamp()
         )
+        if (user.e2eePublicKey.isNotBlank()) {
+            data["e2eePublicKey"] = user.e2eePublicKey
+        }
         firestore.collection("users").document(user.uid).set(data, SetOptions.merge()).await()
 
         // Best-effort sync of updated DP and display name across user's chat threads
@@ -210,6 +216,71 @@ class ChatRepository(context: Context) {
     suspend fun getUser(uid: String): UserProfile? {
         val snapshot = firestore.collection("users").document(uid).get().await()
         return snapshot.toObject(UserProfile::class.java)
+    }
+
+    suspend fun ensureUserE2eeKey(uid: String, publicKeyB64: String) {
+        if (uid.isBlank() || publicKeyB64.isBlank()) return
+        try {
+            firestore.collection("users").document(uid)
+                .set(mapOf("e2eePublicKey" to publicKeyB64), SetOptions.merge())
+                .await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("ChatRepo", "E2EE key publish skipped: ${e.message}")
+        }
+    }
+
+    suspend fun registerDeviceSession(
+        uid: String,
+        deviceId: String,
+        deviceName: String,
+        appVersion: String
+    ) {
+        if (uid.isBlank() || deviceId.isBlank()) return
+        try {
+            val data = mapOf(
+                "deviceId" to deviceId,
+                "deviceName" to deviceName,
+                "platform" to "Android ${Build.VERSION.RELEASE}",
+                "appVersion" to appVersion,
+                "lastActive" to FieldValue.serverTimestamp()
+            )
+            firestore.collection("users").document(uid)
+                .collection("sessions").document(deviceId)
+                .set(data, SetOptions.merge())
+                .await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("ChatRepo", "Session sync skipped: ${e.message}")
+        }
+    }
+
+    fun observeDeviceSessions(uid: String): Flow<List<DeviceSession>> = callbackFlow {
+        if (uid.isBlank()) {
+            trySend(emptyList())
+            awaitClose { }
+            return@callbackFlow
+        }
+        val listener = firestore.collection("users").document(uid)
+            .collection("sessions")
+            .orderBy("lastActive", Query.Direction.DESCENDING)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) return@addSnapshotListener
+                val sessions = snapshot?.documents?.mapNotNull { doc ->
+                    try { doc.toObject(DeviceSession::class.java)?.copy(id = doc.id) } catch (_: Exception) { null }
+                } ?: emptyList()
+                trySend(sessions)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun revokeDeviceSession(uid: String, sessionId: String) {
+        if (uid.isBlank() || sessionId.isBlank()) return
+        firestore.collection("users").document(uid)
+            .collection("sessions").document(sessionId)
+            .delete().await()
     }
 
     fun observeAllUsers(currentUserId: String): Flow<List<UserProfile>> = callbackFlow {
@@ -539,6 +610,14 @@ class ChatRepository(context: Context) {
         if (newName.isBlank()) return
         firestore.collection("chats").document(chatId)
             .update("groupName", newName.trim())
+            .await()
+    }
+
+    suspend fun addGroupTopic(chatId: String, topicName: String) {
+        val clean = topicName.trim().removePrefix("#").take(24)
+        if (chatId.isBlank() || clean.isBlank()) return
+        firestore.collection("chats").document(chatId)
+            .update("topics", FieldValue.arrayUnion(clean))
             .await()
     }
 
@@ -1234,7 +1313,8 @@ class ChatRepository(context: Context) {
         forwarded: Boolean = false,
         spoiler: Boolean = false,
         silent: Boolean = false,
-        viewOnce: Boolean = false
+        viewOnce: Boolean = false,
+        topicTag: String = ""
     ): String {
         val messageRef = firestore.collection("chats").document(chatId).collection("messages").document()
         val msgMap = mapOf(
@@ -1253,6 +1333,7 @@ class ChatRepository(context: Context) {
                     it.deleted -> "Deleted message"
                     it.spoiler -> "🔒 Secret message"
                     it.viewOnce -> "👁️ View-once photo"
+                    it.text.startsWith("e2ee:") -> "🔐 Encrypted message"
                     it.text.isNotBlank() -> it.text.take(80)
                     it.fileType == "image" -> "📷 Photo"
                     it.fileType == "audio" -> "🎤 Voice message"
@@ -1272,6 +1353,7 @@ class ChatRepository(context: Context) {
             "silent" to silent,
             "viewOnce" to viewOnce,
             "viewOnceOpened" to false,
+            "topicTag" to topicTag,
             "timestamp" to FieldValue.serverTimestamp()
         )
         messageRef.set(msgMap).await()
@@ -1279,6 +1361,7 @@ class ChatRepository(context: Context) {
         val summary = when {
             viewOnce -> "👁️ View-Once Photo"
             spoiler -> "🔒 Secret Spoiler Message"
+            text.startsWith("e2ee:") -> "🔐 Encrypted Message"
             text.isNotBlank() -> if (silent) "🔕 $text" else text
             fileType == "image" -> "📷 Photo"
             fileType == "video" -> "🎬 Video Clip"
@@ -1917,6 +2000,38 @@ class ChatRepository(context: Context) {
             throw e
         } catch (e: Exception) {
             "Transcription failed: ${e.localizedMessage ?: "AI error"}"
+        }
+    }
+
+    suspend fun generateAiImageWithGemini(prompt: String): String? {
+        if (prompt.isBlank()) return null
+        return try {
+            val imageModel = Firebase.ai.generativeModel(
+                modelName = "gemini-nano-banana-2.1",
+                generationConfig = generationConfig {
+                    responseModalities = listOf(ResponseModality.IMAGE)
+                }
+            )
+            val response = withTimeout(60_000L) {
+                imageModel.generateContent(prompt.trim())
+            }
+            val bitmap = response.candidates.firstOrNull()
+                ?.content?.parts
+                ?.filterIsInstance<ImagePart>()
+                ?.firstOrNull()
+                ?.image
+                ?: return null
+            val b64 = com.example.util.BitmapSafeUtils.compressBitmapToBase64(
+                bitmap = bitmap,
+                quality = 78,
+                maxBytes = 720_000
+            )
+            b64
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("ChatRepo", "AI image generation failed: ${e.message}")
+            throw e
         }
     }
 

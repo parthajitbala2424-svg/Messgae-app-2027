@@ -19,6 +19,7 @@ data class UserProfile(
     val online: Boolean = false,
     val showReadReceipts: Boolean = true,
     val showOnlineStatus: Boolean = true,
+    val e2eePublicKey: String = "",
     val lastSeen: Timestamp? = null
 )
 
@@ -45,7 +46,8 @@ data class ChatThread(
     val pinnedMessageText: String = "",
     val disappearSeconds: Long = 0L,
     val lastMessageReadBy: List<String> = emptyList(),
-    val savedVault: Boolean = false
+    val savedVault: Boolean = false,
+    val topics: List<String> = emptyList()
 )
 
 @Keep
@@ -83,7 +85,19 @@ data class ChatMessage(
     val liveLocationUntilMs: Long = 0L,
     val viewOnce: Boolean = false,
     val viewOnceOpened: Boolean = false,
+    val topicTag: String = "",
     val timestamp: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class DeviceSession(
+    @DocumentId val id: String = "",
+    val deviceId: String = "",
+    val deviceName: String = "",
+    val platform: String = "Android",
+    val appVersion: String = "",
+    val lastActive: Timestamp? = null
 )
 
 @Keep

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.util.Log
 import androidx.core.content.FileProvider
+import com.example.R
 import com.example.model.ChatThread
 import com.example.ui.theme.AppAppearanceConfig
 import com.example.ui.theme.BubbleCornerStyle
@@ -30,7 +31,9 @@ data class BackupOperationResult(
 
 class ChatBackupManager(
     private val context: Context,
-    private val firestore: FirebaseFirestore = FirebaseFirestore.getInstance()
+    private val firestore: FirebaseFirestore = FirebaseFirestore.getInstance(
+        context.getString(R.string.firestore_database_id)
+    )
 ) {
     private val prefs = context.getSharedPreferences("chatwave_backup_prefs", Context.MODE_PRIVATE)
 

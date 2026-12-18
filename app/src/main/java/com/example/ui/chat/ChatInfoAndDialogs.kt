@@ -423,7 +423,7 @@ fun ChatVaultInfoSheet(
                                     },
                                     headlineContent = {
                                         Text(
-                                            if (doc.fileType == "audio") "Voice note (0:${doc.audioDurationSec.toString().padStart(2, '0')})"
+                                            if (doc.fileType == "audio") "Voice note (${com.example.util.formatDurationSec(doc.audioDurationSec)})"
                                             else doc.fileName.ifBlank { "Document" },
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis

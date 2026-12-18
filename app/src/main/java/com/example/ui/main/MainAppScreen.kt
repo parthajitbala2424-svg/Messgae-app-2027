@@ -1,13 +1,18 @@
 package com.example.ui.main
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.provider.Settings
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
+import com.example.BuildConfig
 import com.example.MainActivity
 import com.example.R
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -43,14 +48,17 @@ import com.example.data.AppUpdatePreferences
 import com.example.data.ChatRepository
 import com.example.data.CustomFoldersPreferences
 import com.example.data.NotificationSoundPreferences
+import com.example.data.PinVerifyResult
 import com.example.data.QuickTemplatesPreferences
 import com.example.data.ScheduledMessagesPreferences
 import com.example.data.WebBookmarksPreferences
+import com.example.data.local.ChatCacheRepository
 import com.example.model.BroadcastChannel
 import com.example.model.CallSession
 import com.example.model.ChannelPost
 import com.example.model.ChatMessage
 import com.example.model.ChatThread
+import com.example.model.DeviceSession
 import com.example.model.IceCandidateData
 import com.example.model.MeetingChatMessage
 import com.example.model.MeetingSession
@@ -82,16 +90,20 @@ import com.example.ui.theme.AppAppearanceConfig
 import com.example.ui.theme.ThemeStudioSheet
 import com.example.util.AppUpdateChecker
 import com.example.util.ChatNotificationHelper
+import com.example.util.E2eeCryptoHelper
 import com.example.util.InAppUpdateDownloader
+import com.example.util.LocalAppStrings
 import com.example.util.LocationTrackerHelper
 import com.example.util.SocialBridge
 import com.example.util.SoundEffectsEngine
 import com.example.util.UpdateCheckResult
+import com.example.util.stringsForCode
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 sealed class Screen {
     object MainNav : Screen()
@@ -162,7 +174,32 @@ fun MainAppScreen(
     val appLockPrefs = remember { AppLockPreferences(context) }
     var isAppLockEnabled by remember { mutableStateOf(appLockPrefs.isLockEnabled()) }
     var isBiometricEnabled by remember { mutableStateOf(appLockPrefs.isBiometricEnabled()) }
+    var autoLockTimeoutSec by remember { mutableIntStateOf(appLockPrefs.getAutoLockTimeoutSec()) }
+    var hasDecoyPin by remember { mutableStateOf(appLockPrefs.hasDecoyPin()) }
+    var isDecoyMode by remember { mutableStateOf(false) }
+    var lockedChatIds by remember { mutableStateOf(appLockPrefs.getLockedChatIds()) }
+    var appLanguage by remember { mutableStateOf(appLockPrefs.getAppLanguage()) }
     var isAppUnlocked by remember { mutableStateOf(!appLockPrefs.isLockEnabled()) }
+    var lastBackgroundMs by remember { mutableLongStateOf(0L) }
+    var pendingUnlockChat by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    val cacheRepo = remember { ChatCacheRepository(context) }
+    var deviceSessions by remember { mutableStateOf<List<DeviceSession>>(emptyList()) }
+    @SuppressLint("HardwareIds")
+    val currentDeviceId = remember {
+        val sp = context.getSharedPreferences("chatwave_device_meta", Context.MODE_PRIVATE)
+        val existing = sp.getString("device_id", null)
+        if (!existing.isNullOrBlank()) {
+            existing
+        } else {
+            val androidId = try {
+                Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
+            } catch (_: Exception) { null }
+            val resolved = androidId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+            sp.edit().putString("device_id", resolved).apply()
+            resolved
+        }
+    }
 
     val quickTemplatesPrefs = remember { QuickTemplatesPreferences(context) }
     var quickTemplates by remember { mutableStateOf(quickTemplatesPrefs.loadTemplates()) }
@@ -220,9 +257,17 @@ fun MainAppScreen(
         }
     }
 
+    val openChatWithLockCheck: (String, String) -> Unit = { chatId, title ->
+        if (chatId in lockedChatIds && isAppLockEnabled) {
+            pendingUnlockChat = chatId to title
+        } else {
+            currentScreen = Screen.Room(chatId, title)
+        }
+    }
+
     LaunchedEffect(deepLinkChat) {
         if (deepLinkChat != null) {
-            currentScreen = Screen.Room(deepLinkChat.first, deepLinkChat.second)
+            openChatWithLockCheck(deepLinkChat.first, deepLinkChat.second)
             onConsumeDeepLinkChat()
         }
     }
@@ -243,6 +288,7 @@ fun MainAppScreen(
     }
 
     LaunchedEffect(user.uid) {
+        val myPubKey = E2eeCryptoHelper.getOrCreatePublicKeyBase64(context, user.uid)
         var profile = chatRepository.getUser(user.uid)
         if (profile == null) {
             profile = UserProfile(
@@ -255,13 +301,24 @@ fun MainAppScreen(
                 photoUrl = user.photoUrl?.toString() ?: "",
                 online = true,
                 showReadReceipts = true,
-                showOnlineStatus = true
+                showOnlineStatus = true,
+                e2eePublicKey = myPubKey
             )
             chatRepository.saveOrUpdateUser(profile)
         } else {
+            if (profile.e2eePublicKey != myPubKey) {
+                profile = profile.copy(e2eePublicKey = myPubKey)
+                chatRepository.ensureUserE2eeKey(user.uid, myPubKey)
+            }
             chatRepository.updatePresence(user.uid, profile.showOnlineStatus)
         }
         userProfile = profile
+        chatRepository.registerDeviceSession(
+            uid = user.uid,
+            deviceId = currentDeviceId,
+            deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+            appVersion = BuildConfig.VERSION_NAME
+        )
         try {
             FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
                 if (!token.isNullOrBlank()) {
@@ -271,16 +328,27 @@ fun MainAppScreen(
         } catch (_: Exception) {}
     }
 
-    DisposableEffect(lifecycleOwner, currentUserId, onlineVisibilityEnabled) {
+    LaunchedEffect(currentUserId) {
+        chatRepository.observeDeviceSessions(currentUserId).collectLatest { deviceSessions = it }
+    }
+
+    DisposableEffect(lifecycleOwner, currentUserId, onlineVisibilityEnabled, isAppLockEnabled, autoLockTimeoutSec) {
         val observer = LifecycleEventObserver { _, event ->
             scope.launch {
                 when (event) {
                     Lifecycle.Event.ON_RESUME -> {
                         ChatBackgroundService.isAppInForeground = true
+                        if (isAppLockEnabled && autoLockTimeoutSec >= 0 && lastBackgroundMs > 0L) {
+                            val elapsedMs = System.currentTimeMillis() - lastBackgroundMs
+                            if (elapsedMs >= autoLockTimeoutSec * 1000L) {
+                                isAppUnlocked = false
+                            }
+                        }
                         chatRepository.updatePresence(currentUserId, onlineVisibilityEnabled)
                     }
                     Lifecycle.Event.ON_PAUSE -> {
                         ChatBackgroundService.isAppInForeground = false
+                        lastBackgroundMs = System.currentTimeMillis()
                         chatRepository.updatePresence(currentUserId, false)
                     }
                     else -> Unit
@@ -294,12 +362,17 @@ fun MainAppScreen(
         }
     }
 
-    // Observe chats & trigger custom chimes + dynamic floating banners for new messages
+    // Observe chats (Room offline-first pre-load + cache sync) & trigger custom chimes + dynamic floating banners
     val seenChatTimestamps = remember { mutableMapOf<String, Long>() }
     LaunchedEffect(currentUserId) {
+        val cached = cacheRepo.getCachedChats(currentUserId)
+        if (cached.isNotEmpty() && chats.isEmpty()) {
+            chats = cached
+        }
         var initialSyncDone = false
         chatRepository.observeChats(currentUserId).collectLatest { latestChats ->
             chats = latestChats
+            launch { cacheRepo.cacheChats(currentUserId, latestChats) }
             if (!initialSyncDone) {
                 latestChats.forEach { c -> seenChatTimestamps[c.id] = c.updatedAt?.toDate()?.time ?: 0L }
                 initialSyncDone = true
@@ -513,12 +586,17 @@ fun MainAppScreen(
     val activeRoom = currentScreen as? Screen.Room
     LaunchedEffect(activeRoom?.chatId) {
         if (activeRoom != null) {
+            val cachedMsgs = cacheRepo.getCachedMessages(activeRoom.chatId)
+            if (cachedMsgs.isNotEmpty()) {
+                messages = cachedMsgs
+            }
             launch {
                 chatRepository.observeChat(activeRoom.chatId).collectLatest { activeChatThread = it }
             }
             launch {
                 chatRepository.observeMessages(activeRoom.chatId).collectLatest { list ->
                     messages = list
+                    launch { cacheRepo.cacheMessages(activeRoom.chatId, list) }
                 }
             }
         } else {
@@ -562,12 +640,16 @@ fun MainAppScreen(
     )
 
     val handleOpenSavedVault: () -> Unit = {
-        scope.launch {
-            try {
-                val vaultId = chatRepository.getOrCreateSavedVault(fallbackProfile)
-                currentScreen = Screen.Room(vaultId, "Saved Vault")
-            } catch (e: Exception) {
-                snackbarHostState.showSnackbar("Could not open Saved Vault: ${e.localizedMessage}")
+        if (isDecoyMode) {
+            scope.launch { snackbarHostState.showSnackbar("Saved Vault is hidden in Decoy mode.") }
+        } else {
+            scope.launch {
+                try {
+                    val vaultId = chatRepository.getOrCreateSavedVault(fallbackProfile)
+                    openChatWithLockCheck(vaultId, "Saved Vault")
+                } catch (e: Exception) {
+                    snackbarHostState.showSnackbar("Could not open Saved Vault: ${e.localizedMessage}")
+                }
             }
         }
     }
@@ -658,7 +740,10 @@ fun MainAppScreen(
     }
 
     val availableUpdate = (latestUpdateResult as? UpdateCheckResult.UpdateAvailable)?.release
+    val localizedStrings = remember(appLanguage) { stringsForCode(appLanguage) }
 
+    CompositionLocalProvider(LocalAppStrings provides localizedStrings) {
+    val strings = LocalAppStrings.current
     Box(modifier = Modifier.fillMaxSize()) {
         when (val screen = currentScreen) {
             is Screen.Room -> {
@@ -678,7 +763,7 @@ fun MainAppScreen(
                     quickTemplates = quickTemplates,
                     onAddQuickTemplate = { phrase -> quickTemplates = quickTemplatesPrefs.addTemplate(phrase) },
                     onRemoveQuickTemplate = { phrase -> quickTemplates = quickTemplatesPrefs.removeTemplate(phrase) },
-                    onSendMessage = { text, fileData, fileName, fileType, fileSize, duration, replyTo, forwarded, spoiler, silent, viewOnce ->
+                    onSendMessage = { text, fileData, fileName, fileType, fileSize, duration, replyTo, forwarded, spoiler, silent, viewOnce, topicTag ->
                         if (!silent) {
                             SoundEffectsEngine.playMessageSent(notifConfig.sendReceiveSfxEnabled)
                         }
@@ -696,7 +781,8 @@ fun MainAppScreen(
                             forwarded = forwarded,
                             spoiler = spoiler,
                             silent = silent,
-                            viewOnce = viewOnce
+                            viewOnce = viewOnce,
+                            topicTag = topicTag
                         )
                     },
                     onMarkViewOnceOpened = { msgId ->
@@ -718,6 +804,7 @@ fun MainAppScreen(
                     onSetDisappearTimer = { secs -> chatRepository.setDisappearingTimer(screen.chatId, secs) },
                     onAddGroupMember = { member -> chatRepository.addMemberToGroup(screen.chatId, member) },
                     onRenameGroup = { newName -> chatRepository.renameGroupChat(screen.chatId, newName) },
+                    onAddGroupTopic = { topic -> chatRepository.addGroupTopic(screen.chatId, topic) },
                     onEditMessage = { msgId, newText -> chatRepository.editMessage(screen.chatId, msgId, newText) },
                     onDeleteMessage = { msgId -> chatRepository.deleteMessage(screen.chatId, msgId) },
                     onForwardMessage = { targetChatId, orig ->
@@ -739,6 +826,7 @@ fun MainAppScreen(
                     onRewriteTone = { draft, tone -> chatRepository.rewriteMessageToneWithAi(draft, tone) },
                     onSummarizeChat = { msgs -> chatRepository.summarizeChatWithAi(msgs) },
                     onGenerateSmartReplies = { txt -> chatRepository.generateSmartReplies(txt) },
+                    onGenerateAiImage = { prompt -> chatRepository.generateAiImageWithGemini(prompt) },
                     readReceiptsEnabled = readReceiptsEnabled,
                     onToggleReadReceipts = toggleReadReceiptsQuick,
                     onOpenThemeStudio = { showThemeStudio = true },
@@ -843,7 +931,7 @@ fun MainAppScreen(
                                     allUsers = allUsers,
                                     statuses = statuses,
                                     readReceiptsEnabled = readReceiptsEnabled,
-                                    onChatClick = { chat, title -> currentScreen = Screen.Room(chat.id, title) },
+                                    onChatClick = { chat, title -> openChatWithLockCheck(chat.id, title) },
                                     onStartAiChat = {
                                         scope.launch {
                                             val aiChatId = chatRepository.getOrCreateAiChat(fallbackProfile)
@@ -853,7 +941,7 @@ fun MainAppScreen(
                                     onSearchUser = { q -> chatRepository.searchUsers(q, currentUserId) },
                                     onStartDirectChat = { other ->
                                         val chatId = chatRepository.getOrCreateChat(fallbackProfile, other)
-                                        currentScreen = Screen.Room(chatId, other.name.ifBlank { other.username })
+                                        openChatWithLockCheck(chatId, other.name.ifBlank { other.username })
                                     },
                                     onCreateGroupChat = { groupName, members ->
                                         val chatId = chatRepository.createGroupChat(fallbackProfile, groupName, members)
@@ -893,7 +981,19 @@ fun MainAppScreen(
                                     },
                                     onOpenChannels = { selectedTab = 1 },
                                     onOpenQrScanner = { showQrScanner = true },
-                                    onPinChatShortcut = { chat, title -> pinChatShortcut(chat.id, title) }
+                                    onPinChatShortcut = { chat, title -> pinChatShortcut(chat.id, title) },
+                                    lockedChatIds = lockedChatIds,
+                                    isDecoyMode = isDecoyMode,
+                                    onToggleChatLock = { chatId ->
+                                        if (!isAppLockEnabled) {
+                                            scope.launch { snackbarHostState.showSnackbar("Set a 4-digit PIN in Profile -> Privacy Lock first!") }
+                                        } else {
+                                            val updated = appLockPrefs.toggleChatLock(chatId)
+                                            lockedChatIds = updated
+                                            val msg = if (chatId in updated) "Chat locked with PIN / Biometrics" else "Chat unlocked"
+                                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                                        }
+                                    }
                                 )
                                 1 -> ChannelsScreen(
                                     currentUser = fallbackProfile,
@@ -967,10 +1067,16 @@ fun MainAppScreen(
                                     onOpenUpdateSheet = { showUpdateSheet = true },
                                     isAppLockEnabled = isAppLockEnabled,
                                     isBiometricEnabled = isBiometricEnabled,
-                                    onEnableAppLock = { pin, useBio ->
-                                        appLockPrefs.enablePin(pin, useBio)
+                                    autoLockTimeoutSec = autoLockTimeoutSec,
+                                    hasDecoyPin = hasDecoyPin,
+                                    onEnableAppLock = { pin, decoyPin, useBio, timeoutSec ->
+                                        appLockPrefs.enablePin(pin, useBio, decoyPin)
+                                        appLockPrefs.setAutoLockTimeoutSec(timeoutSec)
                                         isAppLockEnabled = true
                                         isBiometricEnabled = useBio
+                                        autoLockTimeoutSec = timeoutSec
+                                        hasDecoyPin = appLockPrefs.hasDecoyPin()
+                                        isDecoyMode = false
                                         isAppUnlocked = true
                                         scope.launch {
                                             snackbarHostState.showSnackbar(
@@ -982,8 +1088,33 @@ fun MainAppScreen(
                                         appLockPrefs.disableLock()
                                         isAppLockEnabled = false
                                         isBiometricEnabled = false
+                                        hasDecoyPin = false
+                                        isDecoyMode = false
                                         isAppUnlocked = true
                                         scope.launch { snackbarHostState.showSnackbar("Privacy Lock disabled.") }
+                                    },
+                                    onLockNow = {
+                                        if (isAppLockEnabled) {
+                                            currentScreen = Screen.MainNav
+                                            isAppUnlocked = false
+                                        }
+                                    },
+                                    appLanguage = appLanguage,
+                                    onChangeLanguage = { lang ->
+                                        appLockPrefs.setAppLanguage(lang)
+                                        appLanguage = lang
+                                    },
+                                    deviceSessions = deviceSessions,
+                                    currentDeviceId = currentDeviceId,
+                                    onRevokeSession = { sessionId ->
+                                        scope.launch {
+                                            try {
+                                                chatRepository.revokeDeviceSession(currentUserId, sessionId)
+                                                snackbarHostState.showSnackbar("Device session revoked")
+                                            } catch (e: Exception) {
+                                                snackbarHostState.showSnackbar("Could not revoke session: ${e.localizedMessage}")
+                                            }
+                                        }
                                     },
                                     onOpenQrScanner = { showQrScanner = true },
                                     onOpenSavedVault = handleOpenSavedVault,
@@ -1034,34 +1165,34 @@ fun MainAppScreen(
                                                 }
                                             }
                                         ) {
-                                            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Chats")
+                                            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = strings.tabChats)
                                         }
                                     },
-                                    label = { Text("Chats") }
+                                    label = { Text(strings.tabChats) }
                                 )
                                 NavigationRailItem(
                                     selected = selectedTab == 1,
                                     onClick = { selectedTab = 1 },
-                                    icon = { Icon(Icons.Default.Campaign, contentDescription = "Channels") },
-                                    label = { Text("Channels") }
+                                    icon = { Icon(Icons.Default.Campaign, contentDescription = strings.tabChannels) },
+                                    label = { Text(strings.tabChannels) }
                                 )
                                 NavigationRailItem(
                                     selected = selectedTab == 2,
                                     onClick = { selectedTab = 2 },
-                                    icon = { Icon(Icons.Default.AutoAwesomeMotion, contentDescription = "Status") },
-                                    label = { Text("Status") }
+                                    icon = { Icon(Icons.Default.AutoAwesomeMotion, contentDescription = strings.tabStatus) },
+                                    label = { Text(strings.tabStatus) }
                                 )
                                 NavigationRailItem(
                                     selected = selectedTab == 3,
                                     onClick = { selectedTab = 3 },
-                                    icon = { Icon(Icons.Default.Contacts, contentDescription = "People") },
-                                    label = { Text("People") }
+                                    icon = { Icon(Icons.Default.Contacts, contentDescription = strings.tabPeople) },
+                                    label = { Text(strings.tabPeople) }
                                 )
                                 NavigationRailItem(
                                     selected = selectedTab == 4,
                                     onClick = { selectedTab = 4 },
-                                    icon = { Icon(Icons.Default.Person, contentDescription = "Profile") },
-                                    label = { Text("Profile") }
+                                    icon = { Icon(Icons.Default.Person, contentDescription = strings.tabProfile) },
+                                    label = { Text(strings.tabProfile) }
                                 )
                             }
                             tabContent(Modifier.weight(1f).fillMaxHeight().navigationBarsPadding())
@@ -1100,7 +1231,7 @@ fun MainAppScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     DockNavItem(
-                                        label = "Chats",
+                                        label = strings.tabChats,
                                         icon = Icons.AutoMirrored.Filled.Chat,
                                         selected = selectedTab == 0,
                                         badgeCount = totalUnread,
@@ -1108,28 +1239,28 @@ fun MainAppScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                     DockNavItem(
-                                        label = "Channels",
+                                        label = strings.tabChannels,
                                         icon = Icons.Default.Campaign,
                                         selected = selectedTab == 1,
                                         onClick = { selectedTab = 1 },
                                         modifier = Modifier.weight(1f)
                                     )
                                     DockNavItem(
-                                        label = "Status",
+                                        label = strings.tabStatus,
                                         icon = Icons.Default.AutoAwesomeMotion,
                                         selected = selectedTab == 2,
                                         onClick = { selectedTab = 2 },
                                         modifier = Modifier.weight(1f)
                                     )
                                     DockNavItem(
-                                        label = "People",
+                                        label = strings.tabPeople,
                                         icon = Icons.Default.Contacts,
                                         selected = selectedTab == 3,
                                         onClick = { selectedTab = 3 },
                                         modifier = Modifier.weight(1f)
                                     )
                                     DockNavItem(
-                                        label = "Profile",
+                                        label = strings.tabProfile,
                                         icon = Icons.Default.Person,
                                         selected = selectedTab == 4,
                                         onClick = { selectedTab = 4 },
@@ -1148,7 +1279,7 @@ fun MainAppScreen(
             banner = floatingBanner,
             onOpenChat = { banner ->
                 floatingBanner = null
-                currentScreen = Screen.Room(banner.chatId, banner.chatTitle)
+                openChatWithLockCheck(banner.chatId, banner.chatTitle)
             },
             onDismiss = { floatingBanner = null },
             modifier = Modifier.align(Alignment.TopCenter)
@@ -1457,10 +1588,43 @@ fun MainAppScreen(
     if (isAppLockEnabled && !isAppUnlocked) {
         AppLockOverlay(
             biometricEnabled = isBiometricEnabled,
-            onVerifyPin = { input -> appLockPrefs.verifyPin(input) },
-            onUnlocked = { isAppUnlocked = true }
+            onVerifyPin = { input -> appLockPrefs.verifyPinMode(input) },
+            onUnlocked = { decoy ->
+                isDecoyMode = decoy
+                if (decoy && currentScreen is Screen.Room) {
+                    currentScreen = Screen.MainNav
+                }
+                isAppUnlocked = true
+            }
         )
+    } else if (pendingUnlockChat != null) {
+        BackHandler { pendingUnlockChat = null }
+        val (lockedId, lockedTitle) = pendingUnlockChat!!
+        Box(modifier = Modifier.fillMaxSize()) {
+            AppLockOverlay(
+                biometricEnabled = isBiometricEnabled,
+                onVerifyPin = { input ->
+                    if (appLockPrefs.verifyPin(input)) PinVerifyResult.PRIMARY else PinVerifyResult.NONE
+                },
+                onUnlocked = { decoy ->
+                    if (!decoy) {
+                        pendingUnlockChat = null
+                        currentScreen = Screen.Room(lockedId, lockedTitle)
+                    }
+                }
+            )
+            TextButton(
+                onClick = { pendingUnlockChat = null },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(16.dp)
+            ) {
+                Text("Cancel", color = Color.White, fontWeight = FontWeight.SemiBold)
+            }
+        }
     }
+    } // CompositionLocalProvider(LocalAppStrings)
 }
 
 @Composable

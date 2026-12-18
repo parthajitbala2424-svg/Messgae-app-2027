@@ -38,6 +38,7 @@ import com.example.ui.components.UserAvatar
 import com.example.ui.theme.LocalChatWaveColors
 import com.example.util.AppReleaseInfo
 import com.example.util.InAppUpdateDownloader
+import com.example.util.LocalAppStrings
 import com.example.util.UpdateDownloadState
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -87,7 +88,10 @@ fun ChatListScreen(
     onDeleteCustomFolder: (String) -> Unit = {},
     onOpenChannels: () -> Unit = {},
     onOpenQrScanner: () -> Unit = {},
-    onPinChatShortcut: (ChatThread, String) -> Unit = { _, _ -> }
+    onPinChatShortcut: (ChatThread, String) -> Unit = { _, _ -> },
+    lockedChatIds: Set<String> = emptySet(),
+    isDecoyMode: Boolean = false,
+    onToggleChatLock: (String) -> Unit = {}
 ) {
     var searchFilter by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
@@ -131,8 +135,10 @@ fun ChatListScreen(
         customFolders.firstOrNull { it.id == selectedCustomFolderId }
     }
 
-    val filteredChats = remember(chats, usersById, searchFilter, selectedFolder, activeCustomFolder, currentUserId) {
+    val strings = LocalAppStrings.current
+    val filteredChats = remember(chats, usersById, searchFilter, selectedFolder, activeCustomFolder, currentUserId, isDecoyMode, lockedChatIds) {
         chats.filter { chat ->
+            if (isDecoyMode && (chat.savedVault || chat.id in lockedChatIds)) return@filter false
             val isArchived = currentUserId in chat.archivedBy
             val folderMatch = if (activeCustomFolder != null) {
                 !isArchived && chat.id in activeCustomFolder.chatIds
@@ -215,7 +221,7 @@ fun ChatListScreen(
             } else {
                 val onlineCount = allUsers.count { it.online && it.showOnlineStatus }
                 ChatWaveMainHeader(
-                    title = "ChatWave",
+                    title = strings.appTitle,
                     subtitle = "$onlineCount online • ${if (unseenCount > 0) "$unseenCount unseen" else "All caught up"}",
                     badgeText = if (!readReceiptsEnabled) "Stealth" else null,
                     actions = {
@@ -734,6 +740,7 @@ fun ChatListScreen(
                     val isOtherOnline = otherUid != null && (onlineMap[otherUid] == true)
                     val isPinned = currentUserId in chat.pinnedBy
                     val isMuted = currentUserId in chat.mutedBy
+                    val isChatLocked = chat.id in lockedChatIds
                     val unread = chat.unreadCounts[currentUserId] ?: 0
                     val anyoneTyping = chat.typingUsers.any { it.key != currentUserId && it.value }
                     val timeStr = chat.updatedAt?.toDate()?.let {
@@ -789,6 +796,15 @@ fun ChatListScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    if (isChatLocked) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Icon(
+                                            imageVector = Icons.Default.Lock,
+                                            contentDescription = "Locked Chat",
+                                            modifier = Modifier.size(14.dp),
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                     if (isPinned) {
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Icon(
@@ -824,7 +840,7 @@ fun ChatListScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    if (!anyoneTyping && chat.lastSenderId == currentUserId && !chat.aiChat) {
+                                    if (!anyoneTyping && !isChatLocked && chat.lastSenderId == currentUserId && !chat.aiChat) {
                                         val isSeenByPeer = chat.lastMessageReadBy.any { it != currentUserId && it != "chatwave_ai" }
                                         Icon(
                                             imageVector = if (isSeenByPeer) Icons.Default.DoneAll else Icons.Default.Done,
@@ -835,7 +851,12 @@ fun ChatListScreen(
                                         Spacer(modifier = Modifier.width(4.dp))
                                     }
                                     Text(
-                                        text = if (anyoneTyping) "typing..." else chat.lastMessage,
+                                        text = when {
+                                            isChatLocked -> "🔒 Locked Chat • Tap to unlock"
+                                            anyoneTyping -> "typing..."
+                                            chat.lastMessage.startsWith("e2ee:") -> "🔐 Encrypted Message"
+                                            else -> chat.lastMessage
+                                        },
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = if (anyoneTyping) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                         fontWeight = if (anyoneTyping || unread > 0) FontWeight.SemiBold else FontWeight.Normal,
@@ -981,6 +1002,21 @@ fun ChatListScreen(
                                     snackbarHostState.showSnackbar("Failed: ${e.localizedMessage}")
                                 }
                             }
+                        }
+                    )
+                    val isLockedTarget = targetChat.id in lockedChatIds
+                    ListItem(
+                        leadingContent = {
+                            Icon(
+                                if (isLockedTarget) Icons.Default.LockOpen else Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        headlineContent = { Text(if (isLockedTarget) "Unlock Chat" else "Lock Chat") },
+                        modifier = Modifier.clickable {
+                            actionTargetChat = null
+                            onToggleChatLock(targetChat.id)
                         }
                     )
                     ListItem(

@@ -51,11 +51,13 @@ import com.example.data.ChatBackupManager
 import com.example.data.ChatRepository
 import com.example.data.NotificationSettingsConfig
 import com.example.model.ChatThread
+import com.example.model.DeviceSession
 import com.example.model.UserProfile
 import com.example.ui.components.ChatWaveMainHeader
 import com.example.ui.components.FuturisticAvatarPresets
 import com.example.ui.components.HeaderFrostedIconButton
 import com.example.ui.components.SetupAppLockDialog
+import com.example.ui.components.StorageManagerSheet
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.AppAppearanceConfig
 import com.example.ui.theme.DarkModeOption
@@ -63,10 +65,13 @@ import com.example.ui.theme.LocalChatWaveColors
 import com.example.util.AdaptiveNetworkMonitor
 import com.example.util.BitmapSafeUtils
 import com.example.util.CrashGuard
+import com.example.util.LocalAppStrings
 import com.example.util.NetworkOverrideMode
 import com.example.util.SocialBridge
 import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,8 +88,16 @@ fun ProfileScreen(
     onOpenUpdateSheet: () -> Unit = {},
     isAppLockEnabled: Boolean = false,
     isBiometricEnabled: Boolean = false,
-    onEnableAppLock: (String, Boolean) -> Unit = { _, _ -> },
+    autoLockTimeoutSec: Int = 30,
+    hasDecoyPin: Boolean = false,
+    onEnableAppLock: (String, String, Boolean, Int) -> Unit = { _, _, _, _ -> },
     onDisableAppLock: () -> Unit = {},
+    onLockNow: () -> Unit = {},
+    appLanguage: String = "en",
+    onChangeLanguage: (String) -> Unit = {},
+    deviceSessions: List<DeviceSession> = emptyList(),
+    currentDeviceId: String = "",
+    onRevokeSession: (String) -> Unit = {},
     onOpenQrScanner: () -> Unit = {},
     onOpenSavedVault: () -> Unit = {},
     chatsForBackup: List<ChatThread> = emptyList(),
@@ -106,6 +119,7 @@ fun ProfileScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val chatColors = LocalChatWaveColors.current
+    val strings = LocalAppStrings.current
     val snackbarHostState = remember { SnackbarHostState() }
 
     val googleDefaultPhoto = user.photoUrl?.toString() ?: ""
@@ -132,6 +146,8 @@ fun ProfileScreen(
     var showQrPassDialog by remember { mutableStateOf(false) }
     var showBackupSheet by remember { mutableStateOf(false) }
     var showCrashDialog by remember { mutableStateOf(false) }
+    var showStorageSheet by remember { mutableStateOf(false) }
+    var showSessionsSheet by remember { mutableStateOf(false) }
 
     val backupManager = remember(context) { ChatBackupManager(context) }
     var backupGmail by remember(user.email) { mutableStateOf(backupManager.getBackupGmail(user.email ?: "")) }
@@ -703,6 +719,81 @@ fun ProfileScreen(
                     }
                 }
 
+                // Storage & Cache Manager Card
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showStorageSheet = true }
+                        .testTag("open_storage_manager_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF8B5CF6).copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.SdStorage, contentDescription = null, tint = Color(0xFF8B5CF6))
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(strings.storageManager, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "Manage Room offline DB, temp media & voice cache",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Open Storage Manager")
+                    }
+                }
+
+                // Active Devices & Sessions Card
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showSessionsSheet = true }
+                        .testTag("open_sessions_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Devices, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(strings.activeDevices, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "${deviceSessions.size.coerceAtLeast(1)} signed-in device(s) • Tap to manage",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Manage Devices")
+                    }
+                }
+
                 // App Health & Crash Guard Diagnostics Card
                 Card(
                     modifier = Modifier
@@ -764,7 +855,7 @@ fun ProfileScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.DarkMode, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Spacer(modifier = Modifier.width(10.dp))
-                                Text("Dark Theme", fontWeight = FontWeight.Medium)
+                                Text(strings.darkTheme, fontWeight = FontWeight.Medium)
                             }
                             Switch(
                                 checked = appearanceConfig.darkMode == DarkModeOption.DARK ||
@@ -783,10 +874,34 @@ fun ProfileScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Icon(Icons.Default.Translate, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(strings.appLanguage, fontWeight = FontWeight.Medium)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(
+                                    selected = appLanguage == "en",
+                                    onClick = { onChangeLanguage("en") },
+                                    label = { Text("EN", style = MaterialTheme.typography.labelSmall) }
+                                )
+                                FilterChip(
+                                    selected = appLanguage == "bn",
+                                    onClick = { onChangeLanguage("bn") },
+                                    label = { Text("বাংলা", style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                        HorizontalDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Icon(Icons.Default.DoneAll, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column {
-                                    Text("Read Receipts (Seen / Unseen)", fontWeight = FontWeight.Medium)
+                                    Text(strings.readReceipts, fontWeight = FontWeight.Medium)
                                     Text(
                                         text = if (showReadReceipts) "Others see when you read messages" else "Stealth mode: read without Seen ticks",
                                         style = MaterialTheme.typography.labelSmall,
@@ -816,7 +931,7 @@ fun ProfileScreen(
                                 Icon(Icons.Default.Visibility, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column {
-                                    Text("Show Online & Last Seen", fontWeight = FontWeight.Medium)
+                                    Text(strings.onlineStatus, fontWeight = FontWeight.Medium)
                                     Text(
                                         text = if (showOnlineStatus) "Online dot & last seen visible" else "Online & last seen hidden",
                                         style = MaterialTheme.typography.labelSmall,
@@ -848,11 +963,11 @@ fun ProfileScreen(
                                 Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column {
-                                    Text("Privacy & Biometric Lock", fontWeight = FontWeight.Medium)
+                                    Text(strings.privacyLock, fontWeight = FontWeight.Medium)
                                     Text(
                                         text = when {
-                                            isAppLockEnabled && isBiometricEnabled -> "Enabled (PIN + Fingerprint/Face)"
-                                            isAppLockEnabled -> "Enabled (4-Digit PIN) • Tap to add Biometrics"
+                                            isAppLockEnabled && isBiometricEnabled -> "Enabled (PIN + Biometrics${if (hasDecoyPin) " + Decoy" else ""})"
+                                            isAppLockEnabled -> "Enabled (4-Digit PIN${if (hasDecoyPin) " + Decoy" else ""})"
                                             else -> "Off • Tap to set PIN & Fingerprint/Face lock"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
@@ -860,10 +975,17 @@ fun ProfileScreen(
                                     )
                                 }
                             }
-                            Badge(
-                                containerColor = if (isAppLockEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
-                            ) {
-                                Text(if (isAppLockEnabled) "ON" else "OFF", modifier = Modifier.padding(horizontal = 4.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (isAppLockEnabled) {
+                                    TextButton(onClick = onLockNow) {
+                                        Text("Lock Now", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                Badge(
+                                    containerColor = if (isAppLockEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
+                                ) {
+                                    Text(if (isAppLockEnabled) "ON" else "OFF", modifier = Modifier.padding(horizontal = 4.dp))
+                                }
                             }
                         }
                     }
@@ -963,9 +1085,9 @@ fun ProfileScreen(
                         .testTag("sign_out_button"),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = "Sign Out")
+                    Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = strings.signOut)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Sign Out", fontWeight = FontWeight.Bold)
+                    Text(strings.signOut, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -1268,10 +1390,78 @@ fun ProfileScreen(
         SetupAppLockDialog(
             currentlyEnabled = isAppLockEnabled,
             biometricEnabled = isBiometricEnabled,
+            currentTimeoutSec = autoLockTimeoutSec,
+            hasDecoyPin = hasDecoyPin,
             onEnablePin = onEnableAppLock,
             onDisablePin = onDisableAppLock,
             onDismiss = { showPinSetupDialog = false }
         )
+    }
+
+    if (showStorageSheet) {
+        StorageManagerSheet(
+            onFeedback = { msg ->
+                scope.launch { snackbarHostState.showSnackbar(msg) }
+            },
+            onDismiss = { showStorageSheet = false }
+        )
+    }
+
+    if (showSessionsSheet) {
+        val fmt = remember { SimpleDateFormat("MMM dd, hh:mm a", Locale.getDefault()) }
+        ModalBottomSheet(onDismissRequest = { showSessionsSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Active Devices & Sessions", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Devices recently signed in with your ChatWave account.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (deviceSessions.isEmpty()) {
+                    Text("Current Android device active.", style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    deviceSessions.forEach { sess ->
+                        val isCurrent = sess.id == currentDeviceId || sess.deviceId == currentDeviceId
+                        val lastStr = sess.lastActive?.toDate()?.let { fmt.format(it) } ?: "Active now"
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.PhoneAndroid, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isCurrent) "${sess.deviceName} (This device)" else sess.deviceName.ifBlank { "Android Device" },
+                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    Text(
+                                        text = "${sess.platform} • ${sess.appVersion} • $lastStr",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (!isCurrent) {
+                                    TextButton(onClick = { onRevokeSession(sess.id) }) {
+                                        Text("Revoke", color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (showBackupSheet) {

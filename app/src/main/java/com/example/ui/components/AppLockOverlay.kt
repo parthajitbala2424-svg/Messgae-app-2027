@@ -27,14 +27,15 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import com.example.data.AppLockPreferences
+import com.example.data.PinVerifyResult
 import com.example.ui.theme.LocalChatWaveColors
 import com.example.util.SoundEffectsEngine
 
 @Composable
 fun AppLockOverlay(
     biometricEnabled: Boolean = false,
-    onVerifyPin: (String) -> Boolean,
-    onUnlocked: () -> Unit
+    onVerifyPin: (String) -> PinVerifyResult,
+    onUnlocked: (isDecoy: Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val chatColors = LocalChatWaveColors.current
@@ -55,7 +56,7 @@ fun AppLockOverlay(
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     super.onAuthenticationSucceeded(result)
                     SoundEffectsEngine.vibrateTap(context)
-                    onUnlocked()
+                    onUnlocked(false)
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
@@ -97,11 +98,19 @@ fun AppLockOverlay(
         enteredPin = next
         errorText = null
         if (next.length == 4) {
-            if (onVerifyPin(next)) {
-                onUnlocked()
-            } else {
-                errorText = "Incorrect PIN. Try again."
-                enteredPin = ""
+            when (onVerifyPin(next)) {
+                PinVerifyResult.PRIMARY -> {
+                    enteredPin = ""
+                    onUnlocked(false)
+                }
+                PinVerifyResult.DECOY -> {
+                    enteredPin = ""
+                    onUnlocked(true)
+                }
+                PinVerifyResult.NONE -> {
+                    errorText = "Incorrect PIN. Try again."
+                    enteredPin = ""
+                }
             }
         }
     }
@@ -263,7 +272,9 @@ fun AppLockOverlay(
 fun SetupAppLockDialog(
     currentlyEnabled: Boolean,
     biometricEnabled: Boolean = false,
-    onEnablePin: (pin: String, useBiometric: Boolean) -> Unit,
+    currentTimeoutSec: Int = 30,
+    hasDecoyPin: Boolean = false,
+    onEnablePin: (pin: String, decoyPin: String, useBiometric: Boolean, timeoutSec: Int) -> Unit,
     onDisablePin: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -271,23 +282,35 @@ fun SetupAppLockDialog(
     val bioHardwareAvailable = remember(context) { AppLockPreferences.isBiometricAvailable(context) }
     var pinInput by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
+    var decoyPinInput by remember { mutableStateOf("") }
     var useBiometric by remember { mutableStateOf(biometricEnabled || bioHardwareAvailable) }
+    var timeoutSec by remember { mutableIntStateOf(currentTimeoutSec) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val timeoutOptions = listOf(
+        0 to "Immediate",
+        30 to "30s",
+        120 to "2m",
+        -1 to "Never"
+    )
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (currentlyEnabled) "Manage Privacy & Biometric Lock" else "Set Privacy & Biometric Lock") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Text(
-                    text = "Protect your chats, calls, and Saved Vault with a 4-digit PIN and optional fingerprint or face unlock.",
+                    text = "Protect your chats, calls, and Saved Vault with a 4-digit PIN, optional Decoy PIN, auto-relock timer, and biometrics.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedTextField(
                     value = pinInput,
                     onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) pinInput = it },
-                    label = { Text("New 4-Digit PIN") },
+                    label = { Text("Primary 4-Digit PIN") },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -295,11 +318,40 @@ fun SetupAppLockDialog(
                 OutlinedTextField(
                     value = confirmPin,
                     onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) confirmPin = it },
-                    label = { Text("Confirm 4-Digit PIN") },
+                    label = { Text("Confirm Primary PIN") },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = decoyPinInput,
+                    onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) decoyPinInput = it },
+                    label = {
+                        Text(if (hasDecoyPin) "Decoy PIN (4 digits, blank clears)" else "Optional 4-Digit Decoy PIN")
+                    },
+                    supportingText = {
+                        Text("Decoy PIN hides Saved Vault & locked chats on unlock")
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Auto-Relock After Background", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        timeoutOptions.forEach { (sec, label) ->
+                            FilterChip(
+                                selected = timeoutSec == sec,
+                                onClick = { timeoutSec = sec },
+                                label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
                 if (bioHardwareAvailable) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -326,10 +378,12 @@ fun SetupAppLockDialog(
             Button(
                 onClick = {
                     when {
-                        pinInput.length != 4 -> errorMsg = "PIN must be exactly 4 digits."
-                        pinInput != confirmPin -> errorMsg = "PINs do not match."
+                        pinInput.length != 4 -> errorMsg = "Primary PIN must be exactly 4 digits."
+                        pinInput != confirmPin -> errorMsg = "Primary PINs do not match."
+                        decoyPinInput.isNotEmpty() && decoyPinInput.length != 4 -> errorMsg = "Decoy PIN must be 4 digits or left blank."
+                        decoyPinInput.isNotEmpty() && decoyPinInput == pinInput -> errorMsg = "Decoy PIN must differ from Primary PIN."
                         else -> {
-                            onEnablePin(pinInput, bioHardwareAvailable && useBiometric)
+                            onEnablePin(pinInput, decoyPinInput, bioHardwareAvailable && useBiometric, timeoutSec)
                             onDismiss()
                         }
                     }

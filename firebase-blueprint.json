@@ -15,7 +15,29 @@
         "online": { "type": "boolean" },
         "showReadReceipts": { "type": "boolean" },
         "showOnlineStatus": { "type": "boolean" },
+        "e2eePublicKey": { "type": "string" },
         "lastSeen": { "type": "string", "format": "date-time" }
+      }
+    },
+    "DeviceSession": {
+      "title": "DeviceSession",
+      "description": "Active signed-in device session for a user",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "platform": { "type": "string" },
+        "appVersion": { "type": "string" },
+        "lastActive": { "type": "string", "format": "date-time" }
+      }
+    },
+    "ChatBackup": {
+      "title": "ChatBackup",
+      "description": "User cloud backup snapshot",
+      "type": "object",
+      "properties": {
+        "backupJson": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       }
     },
     "ChatThread": {
@@ -31,6 +53,7 @@
         "adminId": { "type": "string" },
         "aiChat": { "type": "boolean" },
         "savedVault": { "type": "boolean" },
+        "topics": { "type": "array" },
         "lastMessage": { "type": "string" },
         "lastSenderId": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" },
@@ -47,12 +70,13 @@
     },
     "ChatMessage": {
       "title": "ChatMessage",
-      "description": "Message inside a chat thread including polls, checklists, and live locations",
+      "description": "Message inside a chat thread including polls, checklists, topics, and live locations",
       "type": "object",
       "properties": {
         "senderId": { "type": "string" },
         "senderName": { "type": "string" },
         "text": { "type": "string" },
+        "topicTag": { "type": "string" },
         "fileData": { "type": "string" },
         "fileName": { "type": "string" },
         "fileType": { "type": "string" },
@@ -74,6 +98,8 @@
         "longitude": { "type": "number" },
         "locationLabel": { "type": "string" },
         "liveLocationUntilMs": { "type": "integer" },
+        "viewOnce": { "type": "boolean" },
+        "viewOnceOpened": { "type": "boolean" },
         "edited": { "type": "boolean" },
         "deleted": { "type": "boolean" },
         "forwarded": { "type": "boolean" },
@@ -201,6 +227,14 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "User profiles"
+    },
+    "/users/{userId}/backups/{backupId}": {
+      "schema": { "$ref": "#/entities/ChatBackup" },
+      "description": "User cloud backups"
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/DeviceSession" },
+      "description": "User active device sessions"
     },
     "/chats/{chatId}": {
       "schema": { "$ref": "#/entities/ChatThread" },

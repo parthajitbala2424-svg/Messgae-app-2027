@@ -15,6 +15,7 @@ class VoiceNoteManager(private val context: Context) {
 
     private var player: MediaPlayer? = null
     private var playingMessageId: String? = null
+    private var activePlaybackFile: File? = null
     var playbackSpeed: Float = 1.0f
         private set
 
@@ -60,6 +61,7 @@ class VoiceNoteManager(private val context: Context) {
         val mr = recorder ?: return null
         val file = outputFile
         recorder = null
+        outputFile = null
         return try {
             mr.stop()
             mr.release()
@@ -154,6 +156,7 @@ class VoiceNoteManager(private val context: Context) {
             val bytes = Base64.decode(base64Audio, Base64.DEFAULT)
             val tempFile = File(context.cacheDir, "play_${messageId}.m4a")
             tempFile.writeBytes(bytes)
+            activePlaybackFile = tempFile
             val mp = MediaPlayer().apply {
                 setDataSource(tempFile.absolutePath)
                 prepare()
@@ -187,5 +190,16 @@ class VoiceNoteManager(private val context: Context) {
         } catch (_: Exception) {}
         player = null
         playingMessageId = null
+        try {
+            activePlaybackFile?.delete()
+        } catch (_: Exception) {}
+        activePlaybackFile = null
     }
+}
+
+fun formatDurationSec(seconds: Int): String {
+    val safe = seconds.coerceAtLeast(0)
+    val m = safe / 60
+    val s = safe % 60
+    return "$m:${s.toString().padStart(2, '0')}"
 }
