@@ -1,7 +1,5 @@
 package com.example.ui.components
 
-import android.graphics.BitmapFactory
-import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -26,6 +24,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.example.model.ChatMessage
+import com.example.util.BitmapSafeUtils
 import kotlinx.coroutines.launch
 
 private val GALLERY_URL_REGEX = Regex("https?://[\\w\\-._~:/?#\\[\\]@!$&'()*+,;=%]+", RegexOption.IGNORE_CASE)
@@ -100,10 +99,7 @@ fun SharedMediaGallerySheet(
                         ) {
                             items(mediaMsgs, key = { it.id }) { msg ->
                                 val bmp = remember(msg.fileData) {
-                                    try {
-                                        val bytes = Base64.decode(msg.fileData, Base64.DEFAULT)
-                                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                                    } catch (_: Exception) { null }
+                                    BitmapSafeUtils.decodeBase64Safe(msg.fileData, maxDim = 360)
                                 }
                                 if (bmp != null) {
                                     Image(
@@ -212,10 +208,7 @@ fun SharedMediaGallerySheet(
 
     zoomImageBase64?.let { b64 ->
         val bmp = remember(b64) {
-            try {
-                val bytes = Base64.decode(b64, Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            } catch (_: Exception) { null }
+            BitmapSafeUtils.decodeBase64Safe(b64, maxDim = 1280)
         }
         if (bmp != null) {
             Dialog(onDismissRequest = { zoomImageBase64 = null }) {

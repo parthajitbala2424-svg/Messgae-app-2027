@@ -1,8 +1,6 @@
 package com.example.ui.channels
 
-import android.graphics.BitmapFactory
 import android.net.Uri
-import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -40,6 +38,7 @@ import com.example.model.UserProfile
 import com.example.ui.components.ChatWaveMainHeader
 import com.example.ui.components.HeaderFrostedIconButton
 import com.example.ui.theme.LocalChatWaveColors
+import com.example.util.BitmapSafeUtils
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -561,10 +560,7 @@ private fun ChannelPostCard(
     }
     val decodedBitmap = remember(post.imageData) {
         if (post.imageData.isNotBlank()) {
-            try {
-                val bytes = Base64.decode(post.imageData, Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            } catch (_: Exception) { null }
+            BitmapSafeUtils.decodeBase64Safe(post.imageData, maxDim = 1024)
         } else null
     }
 

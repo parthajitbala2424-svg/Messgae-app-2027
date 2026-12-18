@@ -1,7 +1,5 @@
 package com.example.ui.components
 
-import android.graphics.BitmapFactory
-import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -41,6 +39,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.ui.theme.LocalChatWaveColors
+import com.example.util.BitmapSafeUtils
 
 data class AvatarPresetStyle(
     val id: String,
@@ -118,17 +117,7 @@ fun UserAvatar(
         if (trimmedUrl.isBlank() || isRemoteUrl || preset != null) {
             null
         } else {
-            try {
-                val payload = if (trimmedUrl.contains(",")) {
-                    trimmedUrl.substringAfter(",")
-                } else {
-                    trimmedUrl
-                }
-                val bytes = Base64.decode(payload, Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-            } catch (_: Exception) {
-                null
-            }
+            BitmapSafeUtils.decodeBase64Safe(trimmedUrl, maxDim = 256)?.asImageBitmap()
         }
     }
 

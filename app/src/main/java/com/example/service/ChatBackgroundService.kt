@@ -31,27 +31,28 @@ class ChatBackgroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val prefs = NotificationSoundPreferences(this).load()
-        if (!prefs.backgroundAlertsEnabled) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
-        val uid = Firebase.auth.currentUser?.uid
-        if (uid.isNullOrBlank()) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
         val notification = ChatNotificationHelper.buildBackgroundServiceNotification(this)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                ChatNotificationHelper.FOREGROUND_SERVICE_NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            startForeground(ChatNotificationHelper.FOREGROUND_SERVICE_NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    ChatNotificationHelper.FOREGROUND_SERVICE_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(ChatNotificationHelper.FOREGROUND_SERVICE_NOTIFICATION_ID, notification)
+            }
+        } catch (t: Throwable) {
+            android.util.Log.w("ChatBgService", "startForeground skipped: ${t.message}")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val prefs = NotificationSoundPreferences(this).load()
+        val uid = try { Firebase.auth.currentUser?.uid } catch (_: Exception) { null }
+        if (!prefs.backgroundAlertsEnabled || uid.isNullOrBlank()) {
+            stopSelf()
+            return START_NOT_STICKY
         }
 
         startMonitoring(uid)
@@ -64,16 +65,17 @@ class ChatBackgroundService : Service() {
 
         monitorJob = serviceScope.launch {
             launch {
-                var initialLoaded = false
-                repo.observeChats(uid).collectLatest { chats ->
-                    val settings = NotificationSoundPreferences(applicationContext).load()
-                    if (!initialLoaded) {
-                        chats.forEach { c ->
-                            lastNotifiedChatTimes[c.id] = c.updatedAt?.toDate()?.time ?: 0L
+                try {
+                    var initialLoaded = false
+                    repo.observeChats(uid).collectLatest { chats ->
+                        val settings = NotificationSoundPreferences(applicationContext).load()
+                        if (!initialLoaded) {
+                            chats.forEach { c ->
+                                lastNotifiedChatTimes[c.id] = c.updatedAt?.toDate()?.time ?: 0L
+                            }
+                            initialLoaded = true
+                            return@collectLatest
                         }
-                        initialLoaded = true
-                        return@collectLatest
-                    }
 
                     if (!settings.backgroundAlertsEnabled) return@collectLatest
 
@@ -106,32 +108,35 @@ class ChatBackgroundService : Service() {
                         lastNotifiedChatTimes[chat.id] = updatedMs
                     }
                 }
+                } catch (_: Throwable) {}
             }
 
             launch {
-                repo.observeIncomingCalls(uid).collectLatest { calls ->
-                    val settings = NotificationSoundPreferences(applicationContext).load()
-                    val activeRinging = calls.filter { it.status == "ringing" }
-                    for (call in activeRinging) {
-                        if (call.id !in notifiedCallIds && !isAppInForeground) {
-                            notifiedCallIds.add(call.id)
-                            ChatNotificationHelper.showIncomingCallNotification(
-                                context = applicationContext,
-                                callId = call.id,
-                                callerName = call.callerName,
-                                callType = call.callType
-                            )
-                            SoundEffectsEngine.startRingtone(
-                                context = applicationContext,
-                                preset = settings.ringtonePreset,
-                                vibrate = settings.vibrationEnabled
-                            )
+                try {
+                    repo.observeIncomingCalls(uid).collectLatest { calls ->
+                        val settings = NotificationSoundPreferences(applicationContext).load()
+                        val activeRinging = calls.filter { it.status == "ringing" }
+                        for (call in activeRinging) {
+                            if (call.id !in notifiedCallIds && !isAppInForeground) {
+                                notifiedCallIds.add(call.id)
+                                ChatNotificationHelper.showIncomingCallNotification(
+                                    context = applicationContext,
+                                    callId = call.id,
+                                    callerName = call.callerName,
+                                    callType = call.callType
+                                )
+                                SoundEffectsEngine.startRingtone(
+                                    context = applicationContext,
+                                    preset = settings.ringtonePreset,
+                                    vibrate = settings.vibrationEnabled
+                                )
+                            }
+                        }
+                        if (activeRinging.isEmpty() && !isAppInForeground) {
+                            SoundEffectsEngine.stopRingtone()
                         }
                     }
-                    if (activeRinging.isEmpty() && !isAppInForeground) {
-                        SoundEffectsEngine.stopRingtone()
-                    }
-                }
+                } catch (_: Throwable) {}
             }
         }
     }

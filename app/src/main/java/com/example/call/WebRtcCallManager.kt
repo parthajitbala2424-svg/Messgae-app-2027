@@ -1,13 +1,16 @@
 package com.example.call
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.graphics.YuvImage
+import android.media.projection.MediaProjection
 import android.util.Base64
 import android.util.Log
 import com.example.data.TurnConfigPreferences
 import com.example.model.IceCandidateData
+import com.example.util.AdaptiveQualityTier
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,7 +43,12 @@ class WebRtcCallManager(
         private var factoryInitialized = false
     }
 
-    val eglBase: EglBase = EglBase.create()
+    private var eglBase: EglBase? = try {
+        EglBase.create()
+    } catch (t: Throwable) {
+        Log.e(TAG, "EglBase.create failed: ${t.message}", t)
+        null
+    }
 
     private val _stage = MutableStateFlow(WebRtcConnectionStage.INITIALIZING)
     val stage: StateFlow<WebRtcConnectionStage> = _stage.asStateFlow()
@@ -57,6 +65,9 @@ class WebRtcCallManager(
     private val _isScreenSharing = MutableStateFlow(false)
     val isScreenSharing: StateFlow<Boolean> = _isScreenSharing.asStateFlow()
 
+    private val _isMirrorEnabled = MutableStateFlow(true)
+    val isMirrorEnabled: StateFlow<Boolean> = _isMirrorEnabled.asStateFlow()
+
     private var peerConnectionFactory: PeerConnectionFactory? = null
     private var peerConnection: PeerConnection? = null
     private var audioSource: AudioSource? = null
@@ -65,7 +76,10 @@ class WebRtcCallManager(
     private var localVideoTrack: VideoTrack? = null
     private var remoteVideoTrack: VideoTrack? = null
     private var videoCapturer: CameraVideoCapturer? = null
+    private var screenCapturer: VideoCapturer? = null
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
+    private var screenTextureHelper: SurfaceTextureHelper? = null
+    private var videoSender: RtpSender? = null
 
     private var localRenderer: SurfaceViewRenderer? = null
     private var remoteRenderer: SurfaceViewRenderer? = null
@@ -79,9 +93,21 @@ class WebRtcCallManager(
     private var offerSent = false
     private var answerSent = false
     private var isFrontCamera = true
+    private var hasCameraPermCached = false
 
+    private var currentTier: AdaptiveQualityTier = AdaptiveQualityTier.BALANCED
     private var lastSnapshotTimestamp = 0L
-    private val snapshotIntervalMs = 2500L
+
+    private val snapshotSink = object : VideoSink {
+        override fun onFrame(frame: VideoFrame) {
+            if (isDisposed || localVideoTrack?.enabled() != true) return
+            val now = System.currentTimeMillis()
+            if (now - lastSnapshotTimestamp >= currentTier.snapshotIntervalMs) {
+                lastSnapshotTimestamp = now
+                processFailSafeSnapshot(frame)
+            }
+        }
+    }
 
     init {
         initFactory()
@@ -107,14 +133,17 @@ class WebRtcCallManager(
                 JavaAudioDeviceModule.builder(context.applicationContext).createAudioDeviceModule()
             }
 
+            val eglCtx = eglBase?.eglBaseContext
             val encoderFactory: VideoEncoderFactory = try {
-                DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true)
+                if (eglCtx != null) DefaultVideoEncoderFactory(eglCtx, true, true)
+                else SoftwareVideoEncoderFactory()
             } catch (_: Throwable) {
                 SoftwareVideoEncoderFactory()
             }
 
             val decoderFactory: VideoDecoderFactory = try {
-                DefaultVideoDecoderFactory(eglBase.eglBaseContext)
+                if (eglCtx != null) DefaultVideoDecoderFactory(eglCtx)
+                else SoftwareVideoDecoderFactory()
             } catch (_: Throwable) {
                 SoftwareVideoDecoderFactory()
             }
@@ -125,213 +154,375 @@ class WebRtcCallManager(
                 .setVideoDecoderFactory(decoderFactory)
                 .createPeerConnectionFactory()
 
-            audioModule.release()
+            try {
+                audioModule.release()
+            } catch (_: Throwable) {}
         } catch (e: Throwable) {
             Log.e(TAG, "WebRTC factory initialization error: ${e.message}", e)
         }
     }
 
-    fun toggleDataSaver(): Boolean {
-        val next = !_isDataSaver.value
-        _isDataSaver.value = next
+    fun applyAdaptiveTier(tier: AdaptiveQualityTier) {
+        if (isDisposed) return
+        currentTier = tier
+        _isDataSaver.value = (tier == AdaptiveQualityTier.DATA_SAVER || tier == AdaptiveQualityTier.OFFLINE)
+
         try {
-            if (next) {
-                videoCapturer?.changeCaptureFormat(320, 240, 15)
-                _networkModeLabel.value = "Data Saver • 240p Low Data"
+            if (!_isScreenSharing.value) {
+                videoCapturer?.changeCaptureFormat(tier.videoWidth, tier.videoHeight, tier.fps)
             } else {
-                videoCapturer?.changeCaptureFormat(480, 360, 24)
-                _networkModeLabel.value = "HD WebRTC • Auto ICE"
+                screenCapturer?.changeCaptureFormat(
+                    maxOf(tier.videoWidth, 480),
+                    maxOf(tier.videoHeight, 800),
+                    minOf(tier.fps, 18)
+                )
             }
-        } catch (_: Exception) {}
-        return next
+        } catch (t: Throwable) {
+            Log.w(TAG, "changeCaptureFormat ignored: ${t.message}")
+        }
+
+        // Apply real WebRTC RtpSender bitrate cap
+        try {
+            val sender = videoSender ?: peerConnection?.senders?.firstOrNull { it.track()?.kind() == "video" }
+            if (sender != null) {
+                val params = sender.parameters
+                if (params.encodings != null && params.encodings.isNotEmpty()) {
+                    params.encodings.forEach { enc ->
+                        enc.maxBitrateBps = tier.maxBitrateBps
+                        enc.maxFramerate = tier.fps
+                    }
+                    sender.parameters = params
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "RtpSender bitrate cap ignored: ${t.message}")
+        }
+
+        if (_isScreenSharing.value) {
+            _networkModeLabel.value = "Screen Share • ${tier.shortBadge}"
+        } else {
+            _networkModeLabel.value = tier.shortBadge
+        }
     }
 
-    fun setScreenSharing(active: Boolean) {
-        _isScreenSharing.value = active
-        if (active) {
-            _networkModeLabel.value = "Screen Share Active • Live"
-        } else {
-            _networkModeLabel.value = if (_isDataSaver.value) "Data Saver • Low Data" else "HD WebRTC • Auto ICE"
-        }
+    fun toggleMirror(): Boolean {
+        val next = !_isMirrorEnabled.value
+        _isMirrorEnabled.value = next
+        try {
+            if (!_isScreenSharing.value) {
+                localRenderer?.setMirror(next && isFrontCamera)
+            }
+        } catch (_: Throwable) {}
+        return next
     }
 
     private fun createPeerConnection() {
         val factory = peerConnectionFactory ?: return
-        val turnCfg = TurnConfigPreferences(context).load()
-        val iceServers = mutableListOf<PeerConnection.IceServer>()
+        try {
+            val turnCfg = TurnConfigPreferences(context).load()
+            val iceServers = mutableListOf<PeerConnection.IceServer>()
 
-        if (turnCfg.customTurnUrl.isNotBlank()) {
-            val builder = PeerConnection.IceServer.builder(turnCfg.customTurnUrl.trim())
-            if (turnCfg.username.isNotBlank()) builder.setUsername(turnCfg.username.trim())
-            if (turnCfg.password.isNotBlank()) builder.setPassword(turnCfg.password)
-            iceServers.add(builder.createIceServer())
-        }
-
-        iceServers.addAll(
-            listOf(
-                PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
-                PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
-                PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer(),
-                PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
-                PeerConnection.IceServer.builder("turn:openrelay.metered.ca:80")
-                    .setUsername("openrelay")
-                    .setPassword("openrelay")
-                    .createIceServer(),
-                PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443")
-                    .setUsername("openrelay")
-                    .setPassword("openrelay")
-                    .createIceServer(),
-                PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443?transport=tcp")
-                    .setUsername("openrelay")
-                    .setPassword("openrelay")
-                    .createIceServer()
-            )
-        )
-
-        _networkModeLabel.value = when {
-            turnCfg.customTurnUrl.isNotBlank() && turnCfg.relayOnlyMode -> "Custom TURN • Strict"
-            turnCfg.customTurnUrl.isNotBlank() -> "Custom TURN • Hybrid"
-            turnCfg.relayOnlyMode -> "Cloud Relay • Strict"
-            else -> "HD WebRTC • Auto ICE"
-        }
-
-        val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
-            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
-            iceTransportsType = if (turnCfg.relayOnlyMode) {
-                PeerConnection.IceTransportsType.RELAY
-            } else {
-                PeerConnection.IceTransportsType.ALL
+            if (turnCfg.customTurnUrl.isNotBlank()) {
+                val builder = PeerConnection.IceServer.builder(turnCfg.customTurnUrl.trim())
+                if (turnCfg.username.isNotBlank()) builder.setUsername(turnCfg.username.trim())
+                if (turnCfg.password.isNotBlank()) builder.setPassword(turnCfg.password)
+                iceServers.add(builder.createIceServer())
             }
-        }
 
-        peerConnection = factory.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
-            override fun onSignalingChange(newState: PeerConnection.SignalingState?) {}
+            iceServers.addAll(
+                listOf(
+                    PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
+                    PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
+                    PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer(),
+                    PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer(),
+                    PeerConnection.IceServer.builder("turn:openrelay.metered.ca:80")
+                        .setUsername("openrelay")
+                        .setPassword("openrelay")
+                        .createIceServer(),
+                    PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443")
+                        .setUsername("openrelay")
+                        .setPassword("openrelay")
+                        .createIceServer(),
+                    PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443?transport=tcp")
+                        .setUsername("openrelay")
+                        .setPassword("openrelay")
+                        .createIceServer()
+                )
+            )
 
-            override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
-                when (newState) {
-                    PeerConnection.IceConnectionState.CHECKING -> {
-                        _stage.value = WebRtcConnectionStage.CONNECTING
-                    }
-                    PeerConnection.IceConnectionState.CONNECTED,
-                    PeerConnection.IceConnectionState.COMPLETED -> {
-                        _stage.value = WebRtcConnectionStage.CONNECTED
-                    }
-                    PeerConnection.IceConnectionState.DISCONNECTED -> {
-                        _stage.value = WebRtcConnectionStage.RECONNECTING
-                    }
-                    PeerConnection.IceConnectionState.FAILED,
-                    PeerConnection.IceConnectionState.CLOSED -> {
-                        _stage.value = WebRtcConnectionStage.DISCONNECTED
-                    }
-                    else -> {}
+            _networkModeLabel.value = when {
+                turnCfg.customTurnUrl.isNotBlank() && turnCfg.relayOnlyMode -> "Custom TURN • Strict"
+                turnCfg.customTurnUrl.isNotBlank() -> "Custom TURN • Hybrid"
+                turnCfg.relayOnlyMode -> "Cloud Relay • Strict"
+                else -> currentTier.shortBadge
+            }
+
+            val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
+                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+                continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+                iceTransportsType = if (turnCfg.relayOnlyMode) {
+                    PeerConnection.IceTransportsType.RELAY
+                } else {
+                    PeerConnection.IceTransportsType.ALL
                 }
             }
 
-            override fun onIceConnectionReceivingChange(receiving: Boolean) {}
+            peerConnection = factory.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
+                override fun onSignalingChange(newState: PeerConnection.SignalingState?) {}
 
-            override fun onIceGatheringChange(newState: PeerConnection.IceGatheringState?) {}
+                override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
+                    when (newState) {
+                        PeerConnection.IceConnectionState.CHECKING -> _stage.value = WebRtcConnectionStage.CONNECTING
+                        PeerConnection.IceConnectionState.CONNECTED,
+                        PeerConnection.IceConnectionState.COMPLETED -> _stage.value = WebRtcConnectionStage.CONNECTED
+                        PeerConnection.IceConnectionState.DISCONNECTED -> _stage.value = WebRtcConnectionStage.RECONNECTING
+                        PeerConnection.IceConnectionState.FAILED,
+                        PeerConnection.IceConnectionState.CLOSED -> _stage.value = WebRtcConnectionStage.DISCONNECTED
+                        else -> {}
+                    }
+                }
 
-            override fun onIceCandidate(candidate: IceCandidate?) {
-                candidate ?: return
-                onIceCandidateGenerated(
-                    IceCandidateData(
-                        senderId = currentUserId,
-                        sdpMid = candidate.sdpMid ?: "",
-                        sdpMLineIndex = candidate.sdpMLineIndex,
-                        sdp = candidate.sdp
+                override fun onIceConnectionReceivingChange(receiving: Boolean) {}
+                override fun onIceGatheringChange(newState: PeerConnection.IceGatheringState?) {}
+
+                override fun onIceCandidate(candidate: IceCandidate?) {
+                    candidate ?: return
+                    onIceCandidateGenerated(
+                        IceCandidateData(
+                            senderId = currentUserId,
+                            sdpMid = candidate.sdpMid ?: "",
+                            sdpMLineIndex = candidate.sdpMLineIndex,
+                            sdp = candidate.sdp
+                        )
                     )
-                )
-            }
+                }
 
-            override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {}
+                override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {}
 
-            override fun onAddStream(stream: MediaStream?) {
-                val track = stream?.videoTracks?.firstOrNull() ?: return
-                bindRemoteVideoTrack(track)
-            }
-
-            override fun onRemoveStream(stream: MediaStream?) {}
-
-            override fun onDataChannel(dataChannel: DataChannel?) {}
-
-            override fun onRenegotiationNeeded() {}
-
-            override fun onTrack(transceiver: RtpTransceiver?) {
-                val track = transceiver?.receiver?.track()
-                if (track is VideoTrack) {
+                override fun onAddStream(stream: MediaStream?) {
+                    val track = stream?.videoTracks?.firstOrNull() ?: return
                     bindRemoteVideoTrack(track)
                 }
-            }
-        })
+
+                override fun onRemoveStream(stream: MediaStream?) {}
+                override fun onDataChannel(dataChannel: DataChannel?) {}
+                override fun onRenegotiationNeeded() {}
+
+                override fun onTrack(transceiver: RtpTransceiver?) {
+                    val track = transceiver?.receiver?.track()
+                    if (track is VideoTrack) {
+                        bindRemoteVideoTrack(track)
+                    }
+                }
+            })
+        } catch (t: Throwable) {
+            Log.e(TAG, "createPeerConnection error: ${t.message}", t)
+        }
     }
 
     private fun bindRemoteVideoTrack(track: VideoTrack) {
         if (isDisposed) return
         remoteVideoTrack = track
-        track.setEnabled(true)
-        remoteRenderer?.let { renderer ->
-            try {
+        try {
+            track.setEnabled(true)
+            remoteRenderer?.let { renderer ->
                 track.removeSink(renderer)
                 track.addSink(renderer)
-            } catch (_: Exception) {}
+            }
+            _hasRemoteVideo.value = true
+        } catch (t: Throwable) {
+            Log.w(TAG, "bindRemoteVideoTrack error: ${t.message}")
         }
-        _hasRemoteVideo.value = true
     }
 
     fun startLocalMedia(hasAudioPerm: Boolean, hasCameraPerm: Boolean) {
         if (isDisposed) return
+        hasCameraPermCached = hasCameraPerm
         val factory = peerConnectionFactory ?: return
         val pc = peerConnection ?: return
 
         if (hasAudioPerm && localAudioTrack == null) {
-            val constraints = MediaConstraints().apply {
-                mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
-                mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
-                mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
-            }
-            audioSource = factory.createAudioSource(constraints)
-            localAudioTrack = factory.createAudioTrack("ARDAMSa0", audioSource).apply {
-                setEnabled(true)
-            }
-            pc.addTrack(localAudioTrack, listOf("ARDAMS"))
-        }
-
-        if (isVideoCall && hasCameraPerm && localVideoTrack == null) {
-            val capturer = createCameraCapturer(preferFront = true)
-            if (capturer != null) {
-                videoCapturer = capturer
-                surfaceTextureHelper = SurfaceTextureHelper.create("CaptureThread", eglBase.eglBaseContext)
-                videoSource = factory.createVideoSource(capturer.isScreencast)
-                capturer.initialize(surfaceTextureHelper, context.applicationContext, videoSource!!.capturerObserver)
-                try {
-                    capturer.startCapture(480, 360, 24)
-                } catch (e: Exception) {
-                    Log.w(TAG, "Camera startCapture failed: ${e.message}")
+            try {
+                val constraints = MediaConstraints().apply {
+                    mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+                    mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
+                    mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
                 }
-                localVideoTrack = factory.createVideoTrack("ARDAMSv0", videoSource).apply {
+                audioSource = factory.createAudioSource(constraints)
+                localAudioTrack = factory.createAudioTrack("ARDAMSa0", audioSource).apply {
                     setEnabled(true)
                 }
-                localRenderer?.let { renderer ->
-                    localVideoTrack?.addSink(renderer)
-                }
-
-                // Add snapshot generator sink to periodically extract fail-safe camera frame
-                if (onLocalSnapshotReady != null) {
-                    localVideoTrack?.addSink(object : VideoSink {
-                        override fun onFrame(frame: VideoFrame) {
-                            val now = System.currentTimeMillis()
-                            if (now - lastSnapshotTimestamp > snapshotIntervalMs) {
-                                lastSnapshotTimestamp = now
-                                processFailSafeSnapshot(frame)
-                            }
-                        }
-                    })
-                }
-
-                pc.addTrack(localVideoTrack, listOf("ARDAMS"))
+                pc.addTrack(localAudioTrack, listOf("ARDAMS"))
+            } catch (t: Throwable) {
+                Log.w(TAG, "Audio track init error: ${t.message}")
             }
         }
+
+        if (isVideoCall && hasCameraPerm && localVideoTrack == null && !_isScreenSharing.value) {
+            startCameraTrackInternal()
+        }
+    }
+
+    private fun startCameraTrackInternal() {
+        val factory = peerConnectionFactory ?: return
+        val pc = peerConnection ?: return
+        val eglCtx = eglBase?.eglBaseContext ?: return
+        try {
+            val capturer = createCameraCapturer(preferFront = isFrontCamera) ?: return
+            videoCapturer = capturer
+            surfaceTextureHelper = SurfaceTextureHelper.create("CaptureThread", eglCtx)
+            if (videoSource == null) {
+                videoSource = factory.createVideoSource(false)
+            }
+            capturer.initialize(surfaceTextureHelper, context.applicationContext, videoSource!!.capturerObserver)
+            try {
+                capturer.startCapture(currentTier.videoWidth, currentTier.videoHeight, currentTier.fps)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Camera startCapture failed: ${t.message}")
+            }
+            if (localVideoTrack == null) {
+                val track = factory.createVideoTrack("ARDAMSv0", videoSource).apply {
+                    setEnabled(true)
+                }
+                localVideoTrack = track
+                localRenderer?.let { renderer ->
+                    renderer.setMirror(_isMirrorEnabled.value && isFrontCamera)
+                    track.addSink(renderer)
+                }
+                if (onLocalSnapshotReady != null) {
+                    track.addSink(snapshotSink)
+                }
+                videoSender = pc.addTrack(track, listOf("ARDAMS"))
+                applyAdaptiveTier(currentTier)
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "startCameraTrackInternal failed: ${t.message}", t)
+        }
+    }
+
+    fun startScreenShare(mediaProjectionData: Intent): Boolean {
+        if (isDisposed) return false
+        val factory = peerConnectionFactory ?: return false
+        val pc = peerConnection ?: return false
+        val eglCtx = eglBase?.eglBaseContext ?: return false
+
+        return try {
+            // Stop active camera cleanly before switching source
+            try {
+                videoCapturer?.stopCapture()
+                videoCapturer?.dispose()
+            } catch (_: Throwable) {}
+            videoCapturer = null
+            try {
+                surfaceTextureHelper?.dispose()
+            } catch (_: Throwable) {}
+            surfaceTextureHelper = null
+
+            val capturer = ScreenCapturerAndroid(
+                mediaProjectionData,
+                object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        stopScreenShare(resumeCamera = isVideoCall && hasCameraPermCached)
+                    }
+                }
+            )
+            screenCapturer = capturer
+            screenTextureHelper = SurfaceTextureHelper.create("ScreenCaptureThread", eglCtx)
+            val scrSource = factory.createVideoSource(true)
+            capturer.initialize(screenTextureHelper, context.applicationContext, scrSource.capturerObserver)
+            capturer.startCapture(720, 1280, minOf(currentTier.fps, 18))
+
+            val newTrack = factory.createVideoTrack("ARDAMSvScreen", scrSource).apply {
+                setEnabled(true)
+            }
+            val oldTrack = localVideoTrack
+            if (oldTrack != null) {
+                try {
+                    localRenderer?.let { oldTrack.removeSink(it) }
+                    oldTrack.removeSink(snapshotSink)
+                } catch (_: Throwable) {}
+            }
+            localVideoTrack = newTrack
+            localRenderer?.let { renderer ->
+                renderer.setMirror(false)
+                newTrack.addSink(renderer)
+            }
+            if (onLocalSnapshotReady != null) {
+                newTrack.addSink(snapshotSink)
+            }
+
+            if (videoSender != null) {
+                videoSender?.setTrack(newTrack, true)
+            } else {
+                videoSender = pc.addTrack(newTrack, listOf("ARDAMS"))
+            }
+
+            try { oldTrack?.dispose() } catch (_: Throwable) {}
+            try { videoSource?.dispose() } catch (_: Throwable) {}
+            videoSource = scrSource
+
+            _isScreenSharing.value = true
+            _networkModeLabel.value = "Screen Share • ${currentTier.shortBadge}"
+            true
+        } catch (t: Throwable) {
+            Log.e(TAG, "startScreenShare failed: ${t.message}", t)
+            _isScreenSharing.value = false
+            false
+        }
+    }
+
+    fun stopScreenShare(resumeCamera: Boolean = true) {
+        if (!_isScreenSharing.value && screenCapturer == null) return
+        _isScreenSharing.value = false
+        try {
+            screenCapturer?.stopCapture()
+            screenCapturer?.dispose()
+        } catch (_: Throwable) {}
+        screenCapturer = null
+        try {
+            screenTextureHelper?.dispose()
+        } catch (_: Throwable) {}
+        screenTextureHelper = null
+
+        if (isDisposed) return
+        val factory = peerConnectionFactory
+        val eglCtx = eglBase?.eglBaseContext
+        if (resumeCamera && factory != null && eglCtx != null && isVideoCall) {
+            try {
+                val capturer = createCameraCapturer(preferFront = isFrontCamera)
+                if (capturer != null) {
+                    videoCapturer = capturer
+                    surfaceTextureHelper = SurfaceTextureHelper.create("CaptureThread", eglCtx)
+                    val camSource = factory.createVideoSource(false)
+                    capturer.initialize(surfaceTextureHelper, context.applicationContext, camSource.capturerObserver)
+                    capturer.startCapture(currentTier.videoWidth, currentTier.videoHeight, currentTier.fps)
+                    val camTrack = factory.createVideoTrack("ARDAMSv0", camSource).apply { setEnabled(true) }
+
+                    val oldTrack = localVideoTrack
+                    if (oldTrack != null) {
+                        try {
+                            localRenderer?.let { oldTrack.removeSink(it) }
+                            oldTrack.removeSink(snapshotSink)
+                        } catch (_: Throwable) {}
+                    }
+                    localVideoTrack = camTrack
+                    localRenderer?.let { renderer ->
+                        renderer.setMirror(_isMirrorEnabled.value && isFrontCamera)
+                        camTrack.addSink(renderer)
+                    }
+                    if (onLocalSnapshotReady != null) {
+                        camTrack.addSink(snapshotSink)
+                    }
+                    videoSender?.setTrack(camTrack, true)
+                    try { oldTrack?.dispose() } catch (_: Throwable) {}
+                    try { videoSource?.dispose() } catch (_: Throwable) {}
+                    videoSource = camSource
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to resume camera after screen share: ${t.message}")
+            }
+        }
+        _networkModeLabel.value = currentTier.shortBadge
     }
 
     private fun processFailSafeSnapshot(frame: VideoFrame) {
@@ -342,17 +533,17 @@ class WebRtcCallManager(
                 val nv21 = i420ToNv21(i420)
                 val yuvImage = YuvImage(nv21, ImageFormat.NV21, i420.width, i420.height, null)
                 val out = ByteArrayOutputStream()
-                yuvImage.compressToJpeg(Rect(0, 0, i420.width, i420.height), 45, out)
+                yuvImage.compressToJpeg(Rect(0, 0, i420.width, i420.height), currentTier.jpegQuality, out)
                 val bytes = out.toByteArray()
-                if (bytes.isNotEmpty() && bytes.size < 60_000) {
+                if (bytes.isNotEmpty() && bytes.size < 65_000) {
                     val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
                     onLocalSnapshotReady?.invoke(base64)
                 }
             } finally {
                 i420.release()
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Fail-safe snapshot capture error: ${e.message}")
+        } catch (t: Throwable) {
+            Log.w(TAG, "Fail-safe snapshot capture error: ${t.message}")
         }
     }
 
@@ -394,7 +585,7 @@ class WebRtcCallManager(
             } else {
                 Camera1Enumerator(true)
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.w(TAG, "Camera2 check failed, falling back to Camera1: ${e.message}")
             Camera1Enumerator(true)
         }
@@ -411,6 +602,7 @@ class WebRtcCallManager(
 
     fun attachLocalRenderer(renderer: SurfaceViewRenderer) {
         if (isDisposed) return
+        val eglCtx = eglBase?.eglBaseContext ?: return
         if (localRenderer === renderer) return
         val old = localRenderer
         if (old != null && old !== renderer) {
@@ -423,21 +615,22 @@ class WebRtcCallManager(
         localRenderer = renderer
         try {
             if (!initializedRenderers.contains(renderer)) {
-                renderer.init(eglBase.eglBaseContext, null)
+                renderer.init(eglCtx, null)
                 initializedRenderers.add(renderer)
             }
             renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
             renderer.setEnableHardwareScaler(true)
             renderer.setZOrderMediaOverlay(true)
-            renderer.setMirror(isFrontCamera)
+            renderer.setMirror(!_isScreenSharing.value && _isMirrorEnabled.value && isFrontCamera)
             localVideoTrack?.addSink(renderer)
-        } catch (e: Throwable) {
-            Log.w(TAG, "attachLocalRenderer error: ${e.message}")
+        } catch (t: Throwable) {
+            Log.w(TAG, "attachLocalRenderer error: ${t.message}")
         }
     }
 
     fun attachRemoteRenderer(renderer: SurfaceViewRenderer) {
         if (isDisposed) return
+        val eglCtx = eglBase?.eglBaseContext ?: return
         if (remoteRenderer === renderer) return
         val old = remoteRenderer
         if (old != null && old !== renderer) {
@@ -450,15 +643,15 @@ class WebRtcCallManager(
         remoteRenderer = renderer
         try {
             if (!initializedRenderers.contains(renderer)) {
-                renderer.init(eglBase.eglBaseContext, null)
+                renderer.init(eglCtx, null)
                 initializedRenderers.add(renderer)
             }
             renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
             renderer.setEnableHardwareScaler(true)
             renderer.setMirror(false)
             remoteVideoTrack?.addSink(renderer)
-        } catch (e: Throwable) {
-            Log.w(TAG, "attachRemoteRenderer error: ${e.message}")
+        } catch (t: Throwable) {
+            Log.w(TAG, "attachRemoteRenderer error: ${t.message}")
         }
     }
 
@@ -537,7 +730,7 @@ class WebRtcCallManager(
 
             val candidate = IceCandidate(item.sdpMid, item.sdpMLineIndex, item.sdp)
             if (remoteDescriptionSet) {
-                peerConnection?.addIceCandidate(candidate)
+                try { peerConnection?.addIceCandidate(candidate) } catch (_: Throwable) {}
             } else {
                 pendingIceCandidates.add(candidate)
             }
@@ -567,27 +760,34 @@ class WebRtcCallManager(
 
     private fun flushPendingIceCandidates() {
         val pc = peerConnection ?: return
-        pendingIceCandidates.forEach { pc.addIceCandidate(it) }
+        pendingIceCandidates.forEach {
+            try { pc.addIceCandidate(it) } catch (_: Throwable) {}
+        }
         pendingIceCandidates.clear()
     }
 
     fun setMicMuted(muted: Boolean) {
-        localAudioTrack?.setEnabled(!muted)
+        try { localAudioTrack?.setEnabled(!muted) } catch (_: Throwable) {}
     }
 
     fun setVideoEnabled(enabled: Boolean) {
-        localVideoTrack?.setEnabled(enabled)
+        try { localVideoTrack?.setEnabled(enabled) } catch (_: Throwable) {}
     }
 
     fun switchCamera() {
-        videoCapturer?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
-            override fun onCameraSwitchDone(isFront: Boolean) {
-                isFrontCamera = isFront
-                localRenderer?.setMirror(isFront)
-            }
+        if (_isScreenSharing.value) return
+        try {
+            videoCapturer?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+                override fun onCameraSwitchDone(isFront: Boolean) {
+                    isFrontCamera = isFront
+                    try {
+                        localRenderer?.setMirror(_isMirrorEnabled.value && isFront)
+                    } catch (_: Throwable) {}
+                }
 
-            override fun onCameraSwitchError(errorDescription: String?) {}
-        })
+                override fun onCameraSwitchError(errorDescription: String?) {}
+            })
+        } catch (_: Throwable) {}
     }
 
     fun dispose() {
@@ -597,32 +797,36 @@ class WebRtcCallManager(
         try {
             localRenderer?.let { localVideoTrack?.removeSink(it) }
             remoteRenderer?.let { remoteVideoTrack?.removeSink(it) }
-        } catch (_: Exception) {}
+            localVideoTrack?.removeSink(snapshotSink)
+        } catch (_: Throwable) {}
+        try {
+            screenCapturer?.stopCapture()
+            screenCapturer?.dispose()
+        } catch (_: Throwable) {}
         try {
             videoCapturer?.stopCapture()
-        } catch (_: Exception) {}
-        try {
             videoCapturer?.dispose()
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
         try {
+            screenTextureHelper?.dispose()
             surfaceTextureHelper?.dispose()
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
         try {
             localAudioTrack?.dispose()
             localVideoTrack?.dispose()
             audioSource?.dispose()
             videoSource?.dispose()
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
         try {
             localRenderer?.release()
             remoteRenderer?.release()
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
         try {
             peerConnection?.close()
             peerConnection?.dispose()
             peerConnectionFactory?.dispose()
-            eglBase.release()
-        } catch (_: Exception) {}
+            eglBase?.release()
+        } catch (_: Throwable) {}
     }
 
     private open class SimpleSdpObserver : SdpObserver {

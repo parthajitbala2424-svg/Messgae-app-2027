@@ -167,6 +167,7 @@ fun ShareLocationSheet(
     var hasPerm by remember { mutableStateOf(LocationTrackerHelper.hasLocationPermission(context)) }
     var isFetching by remember { mutableStateOf(false) }
     var captured by remember { mutableStateOf<CapturedLocation?>(null) }
+    var customLabel by remember { mutableStateOf("") }
     var statusError by remember { mutableStateOf<String?>(null) }
     var selectedLiveMinutes by remember { mutableIntStateOf(15) }
 
@@ -185,7 +186,9 @@ fun ShareLocationSheet(
             statusError = null
             val loc = LocationTrackerHelper.getCurrentLocation(context)
             captured = loc
-            if (loc == null) {
+            if (loc != null) {
+                customLabel = loc.label
+            } else {
                 statusError = if (!LocationTrackerHelper.isLocationEnabled(context)) {
                     "Device GPS is turned off. Turn on Location and tap Refresh."
                 } else {
@@ -231,11 +234,13 @@ fun ShareLocationSheet(
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             if (isFetching) {
-                                Text("Locking GPS coordinates...", fontWeight = FontWeight.SemiBold)
+                                Text("Locking GPS & Network coordinates...", fontWeight = FontWeight.SemiBold)
                             } else if (captured != null) {
-                                Text(captured!!.label, fontWeight = FontWeight.Bold)
+                                val loc = captured!!
+                                Text(loc.label, fontWeight = FontWeight.Bold)
+                                val accTxt = if (loc.accuracyMeters > 0f) " • ±${loc.accuracyMeters.toInt()}m" else ""
                                 Text(
-                                    "%.5f, %.5f".format(captured!!.latitude, captured!!.longitude),
+                                    "%.5f, %.5f%s".format(loc.latitude, loc.longitude, accTxt),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -247,14 +252,29 @@ fun ShareLocationSheet(
                             scope.launch {
                                 isFetching = true
                                 statusError = null
-                                captured = LocationTrackerHelper.getCurrentLocation(context)
-                                if (captured == null) statusError = "GPS unavailable. Ensure device Location is enabled."
+                                val loc = LocationTrackerHelper.getCurrentLocation(context)
+                                captured = loc
+                                if (loc != null) {
+                                    customLabel = loc.label
+                                } else {
+                                    statusError = "GPS unavailable. Ensure device Location is enabled."
+                                }
                                 isFetching = false
                             }
                         }) {
                             Icon(Icons.Default.Refresh, contentDescription = "Refresh GPS")
                         }
                     }
+                }
+
+                if (captured != null && !isFetching) {
+                    OutlinedTextField(
+                        value = customLabel,
+                        onValueChange = { customLabel = it },
+                        label = { Text("Place Name / Note (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
 
                 Text("Live Location Duration:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
@@ -272,7 +292,8 @@ fun ShareLocationSheet(
                     enabled = captured != null && !isFetching,
                     onClick = {
                         captured?.let {
-                            onSendLocation(it.latitude, it.longitude, it.label, selectedLiveMinutes)
+                            val finalLabel = customLabel.trim().ifBlank { it.label }
+                            onSendLocation(it.latitude, it.longitude, finalLabel, selectedLiveMinutes)
                             onDismiss()
                         }
                     },

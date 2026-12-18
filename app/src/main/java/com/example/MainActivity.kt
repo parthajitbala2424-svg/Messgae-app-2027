@@ -95,6 +95,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.example.util.CrashGuard.install(this)
         enableEdgeToEdge()
 
         configureAppCheck(this, intent)

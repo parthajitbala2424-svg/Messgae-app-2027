@@ -81,6 +81,8 @@ data class ChatMessage(
     val longitude: Double = 0.0,
     val locationLabel: String = "",
     val liveLocationUntilMs: Long = 0L,
+    val viewOnce: Boolean = false,
+    val viewOnceOpened: Boolean = false,
     val timestamp: Timestamp? = null
 )
 
@@ -156,6 +158,9 @@ data class MeetingSession(
     val participantSnapshots: Map<String, String> = emptyMap(),
     val offerSdp: String = "",
     val raisedHands: List<String> = emptyList(),
+    val activeReaction: String = "",
+    val reactionSenderName: String = "",
+    val screenSharingUid: String = "",
     val createdAt: Timestamp? = null
 )
 

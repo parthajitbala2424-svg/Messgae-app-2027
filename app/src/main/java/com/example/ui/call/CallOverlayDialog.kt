@@ -1,12 +1,12 @@
 package com.example.ui.call
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
-import android.media.AudioManager
+import android.media.projection.MediaProjectionManager
 import android.os.Build
-import android.util.Base64
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,7 +17,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -39,23 +41,29 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import com.example.LocalIsInPipMode
 import com.example.LocalPipTrigger
 import com.example.LocalSetPipEligible
+import com.example.call.CallAudioRoute
+import com.example.call.CallAudioRouter
 import com.example.call.WebRtcCallManager
 import com.example.call.WebRtcConnectionStage
 import com.example.model.CallSession
 import com.example.model.IceCandidateData
 import com.example.model.SketchStroke
+import com.example.service.ScreenShareService
 import com.example.ui.components.CallSketchboardOverlay
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.LocalChatWaveColors
+import com.example.util.AdaptiveNetworkMonitor
+import com.example.util.BitmapSafeUtils
+import com.example.util.NetworkOverrideMode
 import com.example.util.SoundEffectsEngine
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.webrtc.SurfaceViewRenderer
 
 @Composable
@@ -103,7 +111,9 @@ fun CallOverlayDialog(
 
     var micMuted by remember(callSession.id) { mutableStateOf(false) }
     var videoEnabled by remember(callSession.id) { mutableStateOf(isVideoCall) }
-    var speakerOn by remember(callSession.id) { mutableStateOf(isVideoCall) }
+    var audioRoute by remember(callSession.id) {
+        mutableStateOf(if (isVideoCall) CallAudioRoute.SPEAKER else CallAudioRoute.EARPIECE)
+    }
     var showSketchboard by remember(callSession.id) { mutableStateOf(false) }
     var elapsedSec by remember(callSession.id) { mutableStateOf(0L) }
 
@@ -134,6 +144,11 @@ fun CallOverlayDialog(
         }
     }
 
+    val networkMonitor = remember(callSession.id) { AdaptiveNetworkMonitor(context) }
+    val networkStatus by networkMonitor.status.collectAsState()
+
+    val audioRouter = remember(callSession.id) { CallAudioRouter(context) }
+
     val webrtcManager = remember(callSession.id) {
         WebRtcCallManager(
             context = context,
@@ -159,17 +174,61 @@ fun CallOverlayDialog(
     val connectionStage by webrtcManager.stage.collectAsState()
     val hasRemoteVideo by webrtcManager.hasRemoteVideo.collectAsState()
     val networkModeLabel by webrtcManager.networkModeLabel.collectAsState()
+    val isDataSaver by webrtcManager.isDataSaver.collectAsState()
+    val isScreenSharing by webrtcManager.isScreenSharing.collectAsState()
+    val isMirrorEnabled by webrtcManager.isMirrorEnabled.collectAsState()
+
+    val screenShareLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            scope.launch {
+                ScreenShareService.start(context)
+                val ready = withTimeoutOrNull(3500L) {
+                    ScreenShareService.isForegroundReady.first { it }
+                } == true
+                if (ready) {
+                    val ok = webrtcManager.startScreenShare(data)
+                    if (ok) {
+                        videoEnabled = true
+                        onToggleMediaState(isCaller, micMuted, true)
+                        Toast.makeText(context, "Live screen share started", Toast.LENGTH_SHORT).show()
+                    } else {
+                        ScreenShareService.stop(context)
+                        Toast.makeText(context, "Could not start screen capture on this device", Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    ScreenShareService.stop(context)
+                    Toast.makeText(context, "Screen share service failed to initialize", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     LaunchedEffect(callSession.status) {
         setPipEligible(callSession.status == "active" || callSession.status == "ringing")
     }
 
+    LaunchedEffect(networkStatus.effectiveTier) {
+        webrtcManager.applyAdaptiveTier(networkStatus.effectiveTier)
+    }
+
     DisposableEffect(callSession.id) {
+        networkMonitor.start()
+        audioRouter.enterCallMode()
         onDispose {
             setPipEligible(false)
+            networkMonitor.stop()
+            audioRouter.release()
+            ScreenShareService.stop(context)
             SoundEffectsEngine.stopRingtone()
             webrtcManager.dispose()
         }
+    }
+
+    LaunchedEffect(audioRoute) {
+        audioRouter.applyRoute(audioRoute)
     }
 
     // Start local media & SDP exchange when ready
@@ -187,28 +246,24 @@ fun CallOverlayDialog(
         }
     }
 
-    // Apply peer's answer SDP on Caller side
     LaunchedEffect(callSession.answerSdp, isCaller) {
         if (isCaller && callSession.answerSdp.isNotBlank()) {
             webrtcManager.handleRemoteAnswer(callSession.answerSdp)
         }
     }
 
-    // Apply incoming ICE candidates from subcollection
     LaunchedEffect(remoteIceCandidates) {
         if (remoteIceCandidates.isNotEmpty()) {
             webrtcManager.addRemoteIceCandidates(remoteIceCandidates)
         }
     }
 
-    // Apply incoming ICE candidates from CallSession document array (fail-safe sync)
     LaunchedEffect(peerCandidates) {
         peerCandidates.forEach { raw ->
             webrtcManager.addCandidateFromRaw(raw, if (isCaller) callSession.calleeId else callSession.callerId)
         }
     }
 
-    // Caller ringback tone while ringing
     LaunchedEffect(isCaller, callSession.status) {
         if (isCaller && callSession.status == "ringing") {
             SoundEffectsEngine.startRingbackTone()
@@ -217,24 +272,6 @@ fun CallOverlayDialog(
         }
     }
 
-    // Android AudioManager call routing
-    DisposableEffect(speakerOn) {
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        val previousMode = audioManager?.mode ?: AudioManager.MODE_NORMAL
-        val previousSpeaker = audioManager?.isSpeakerphoneOn ?: false
-        try {
-            audioManager?.mode = AudioManager.MODE_IN_COMMUNICATION
-            audioManager?.isSpeakerphoneOn = speakerOn
-        } catch (_: Exception) {}
-        onDispose {
-            try {
-                audioManager?.isSpeakerphoneOn = previousSpeaker
-                audioManager?.mode = previousMode
-            } catch (_: Exception) {}
-        }
-    }
-
-    // Live call timer & auto-close on end
     LaunchedEffect(callSession.status) {
         if (callSession.status == "active") {
             while (true) {
@@ -243,12 +280,12 @@ fun CallOverlayDialog(
             }
         } else if (callSession.status == "ended" || callSession.status == "declined" || callSession.status == "missed") {
             SoundEffectsEngine.stopRingtone()
+            ScreenShareService.stop(context)
             delay(900)
             onDismiss()
         }
     }
 
-    // Outgoing ring timeout after 45s
     LaunchedEffect(callSession.id, callSession.status, isCaller) {
         if (isCaller && callSession.status == "ringing") {
             delay(45_000)
@@ -281,19 +318,11 @@ fun CallOverlayDialog(
     }
 
     val peerVideoOn = if (isCaller) callSession.calleeVideoOn else callSession.callerVideoOn
-    val showLocalVideo = isVideoCall && videoEnabled && hasCameraPerm && (callSession.status == "active" || isCaller)
+    val showLocalVideo = (isVideoCall && videoEnabled && hasCameraPerm || isScreenSharing) && (callSession.status == "active" || isCaller)
     val hasValidPeerSnapshot = peerSnapshot.isNotBlank() && peerVideoOn
 
-    // Decode peer live video snapshot for fail-safe fallback
     val peerSnapshotBitmap = remember(peerSnapshot) {
-        if (peerSnapshot.isNotBlank()) {
-            try {
-                val bytes = Base64.decode(peerSnapshot, Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            } catch (_: Exception) {
-                null
-            }
-        } else null
+        if (peerSnapshot.isNotBlank()) BitmapSafeUtils.decodeBase64Safe(peerSnapshot, maxDim = 960) else null
     }
 
     Box(
@@ -310,151 +339,180 @@ fun CallOverlayDialog(
                 )
             )
     ) {
-            // Fullscreen Remote Video Track (always mounted for video calls so native surface stays active)
-            if (isVideoCall) {
-                AndroidView(
-                    factory = { ctx ->
-                        SurfaceViewRenderer(ctx).also { webrtcManager.attachRemoteRenderer(it) }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
+        if (isVideoCall || hasRemoteVideo || hasValidPeerSnapshot) {
+            AndroidView(
+                factory = { ctx ->
+                    SurfaceViewRenderer(ctx).also { webrtcManager.attachRemoteRenderer(it) }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
 
-                // Fail-Safe Video Layer: If WebRTC track hasn't rendered yet but peer sent live frame snapshots, display peer camera
-                if (!hasRemoteVideo && peerSnapshotBitmap != null && callSession.status == "active") {
-                    Image(
-                        bitmap = peerSnapshotBitmap.asImageBitmap(),
-                        contentDescription = "Peer live camera feed",
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop
-                    )
-                }
-
-                // Semi-transparent gradient scrim over video for legibility of controls
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color.Black.copy(alpha = 0.55f),
-                                    Color.Transparent,
-                                    Color.Black.copy(alpha = 0.72f)
-                                )
-                            )
-                        )
+            if (!hasRemoteVideo && peerSnapshotBitmap != null && callSession.status == "active") {
+                Image(
+                    bitmap = peerSnapshotBitmap.asImageBitmap(),
+                    contentDescription = "Peer live video",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
                 )
             }
 
-            if (isInPipMode) {
-                // Ultra-clean Picture-in-Picture floating window layout
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(8.dp)
-                ) {
-                    if (!isVideoCall || (!hasRemoteVideo && !hasValidPeerSnapshot)) {
-                        Column(
-                            modifier = Modifier.align(Alignment.Center),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            UserAvatar(
-                                name = peerName.ifBlank { "ChatWave User" },
-                                photoUrl = peerPhoto,
-                                size = 54.dp,
-                                isOnline = true
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.Black.copy(alpha = 0.55f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.72f)
                             )
-                            Text(
-                                text = peerName.ifBlank { "Call" },
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color.Black.copy(alpha = 0.60f),
-                        modifier = Modifier.align(Alignment.BottomCenter)
+                        )
+                    )
+            )
+        }
+
+        if (isInPipMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(8.dp)
+            ) {
+                if ((!hasRemoteVideo && !hasValidPeerSnapshot)) {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        UserAvatar(
+                            name = peerName.ifBlank { "ChatWave User" },
+                            photoUrl = peerPhoto,
+                            size = 54.dp,
+                            isOnline = true
+                        )
                         Text(
-                            text = statusText,
+                            text = peerName.ifBlank { "Call" },
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF34D399),
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-            } else {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Black.copy(alpha = 0.60f),
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                ) {
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF34D399),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        } else {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Top Header Row + Local Camera PiP Tile
+                // Top Header Row + Adaptive Network Pill + Local PiP
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.Top
                 ) {
-                    // Call Status Pill
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = Color.Black.copy(alpha = 0.50f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f))
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        // Adaptive Network / Data Saver Pill (Tap to cycle Auto / Data Saver / Ultra HD)
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (isDataSaver) Color(0xFFF59E0B).copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.55f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isDataSaver) Color(0xFFF59E0B) else Color.White.copy(alpha = 0.20f)
+                            ),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable {
+                                    val next = when (networkStatus.overrideMode) {
+                                        NetworkOverrideMode.AUTO -> NetworkOverrideMode.DATA_SAVER
+                                        NetworkOverrideMode.DATA_SAVER -> NetworkOverrideMode.ULTRA_HD
+                                        NetworkOverrideMode.ULTRA_HD -> NetworkOverrideMode.AUTO
+                                    }
+                                    networkMonitor.setOverrideMode(next)
+                                    Toast.makeText(context, "Network Mode: ${next.label}", Toast.LENGTH_SHORT).show()
+                                }
                         ) {
-                            Icon(
-                                imageVector = if (isVideoCall) Icons.Default.Videocam else Icons.Default.Call,
-                                contentDescription = null,
-                                tint = Color(0xFF34D399),
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = when {
-                                    connectionStage == WebRtcConnectionStage.CONNECTED -> networkModeLabel
-                                    hasValidPeerSnapshot -> "Fail-Safe Video • Live"
-                                    else -> connectionStage.label
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = when {
+                                        isScreenSharing -> Icons.Default.ScreenShare
+                                        isDataSaver -> Icons.Default.DataSaverOn
+                                        isVideoCall -> Icons.Default.Videocam
+                                        else -> Icons.Default.Call
+                                    },
+                                    contentDescription = null,
+                                    tint = if (isDataSaver) Color(0xFFFBBF24) else Color(0xFF34D399),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "${networkStatus.transportLabel} • $networkModeLabel",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
 
-                    // Camera Controls & Local PiP Window
+                    // Camera & PiP Controls + Local PiP Window
                     Column(
                         horizontalAlignment = Alignment.End,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && callSession.status == "active") {
                                 IconButton(
                                     onClick = { triggerPip() },
-                                    colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.50f)),
+                                    colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.55f)),
                                     modifier = Modifier.size(48.dp).testTag("call_pip_button")
                                 ) {
                                     Icon(Icons.Default.PictureInPictureAlt, contentDescription = "Picture in Picture", tint = Color.White)
                                 }
                             }
-                            if (isVideoCall && hasCameraPerm && callSession.status != "ended") {
+                            if (isVideoCall && hasCameraPerm && !isScreenSharing && callSession.status != "ended") {
+                                IconButton(
+                                    onClick = {
+                                        val mirror = webrtcManager.toggleMirror()
+                                        Toast.makeText(context, if (mirror) "Camera Mirror On" else "Camera Mirror Off", Toast.LENGTH_SHORT).show()
+                                    },
+                                    colors = IconButtonDefaults.iconButtonColors(
+                                        containerColor = if (isMirrorEnabled) Color.Black.copy(alpha = 0.55f) else Color(0xFF38BDF8).copy(alpha = 0.55f)
+                                    ),
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(Icons.Default.Flip, contentDescription = "Toggle Mirror", tint = Color.White)
+                                }
                                 IconButton(
                                     onClick = { webrtcManager.switchCamera() },
-                                    colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.50f)),
+                                    colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.55f)),
                                     modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(Icons.Default.Cameraswitch, contentDescription = "Switch Camera", tint = Color.White)
@@ -462,46 +520,65 @@ fun CallOverlayDialog(
                             }
                         }
 
-                        // Local User Video PiP (stays mounted and never recycled improperly)
                         if (showLocalVideo) {
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.55f)),
+                                border = BorderStroke(
+                                    1.5.dp,
+                                    if (isScreenSharing) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.55f)
+                                ),
                                 shadowElevation = 10.dp,
                                 modifier = Modifier
-                                    .width(108.dp)
-                                    .height(148.dp)
+                                    .width(96.dp)
+                                    .height(132.dp)
                                     .clip(RoundedCornerShape(16.dp))
                             ) {
-                                AndroidView(
-                                    factory = { ctx ->
-                                        SurfaceViewRenderer(ctx).also { webrtcManager.attachLocalRenderer(it) }
-                                    },
-                                    modifier = Modifier.fillMaxSize()
-                                )
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    AndroidView(
+                                        factory = { ctx ->
+                                            SurfaceViewRenderer(ctx).also { webrtcManager.attachLocalRenderer(it) }
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    if (isScreenSharing) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = Color(0xFF0284C7).copy(alpha = 0.9f),
+                                            modifier = Modifier.align(Alignment.BottomCenter).padding(4.dp)
+                                        ) {
+                                            Text(
+                                                "SCREEN",
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                // Center Stage: Caller Profile & Audio Details
+                // Center Stage: Caller Profile & Status
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (!hasRemoteVideo && !hasValidPeerSnapshot) {
                         Box(contentAlignment = Alignment.Center) {
                             if (callSession.status == "ringing" || callSession.status == "active") {
                                 Box(
                                     modifier = Modifier
-                                        .size(144.dp)
+                                        .size(134.dp)
                                         .scale(pulseScale)
                                         .clip(CircleShape)
                                         .background(Color.White.copy(alpha = 0.10f))
                                 )
                                 Box(
                                     modifier = Modifier
-                                        .size(126.dp)
+                                        .size(118.dp)
                                         .clip(CircleShape)
                                         .border(2.dp, Color(0xFF34D399).copy(alpha = 0.6f), CircleShape)
                                 )
@@ -509,14 +586,14 @@ fun CallOverlayDialog(
                             UserAvatar(
                                 name = peerName.ifBlank { "ChatWave User" },
                                 photoUrl = peerPhoto,
-                                size = 112.dp
+                                size = 104.dp
                             )
                         }
                     }
 
                     Text(
                         text = peerName.ifBlank { "ChatWave User" },
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
@@ -529,14 +606,13 @@ fun CallOverlayDialog(
                     ) {
                         Text(
                             text = statusText,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleSmall,
                             color = if (callSession.status == "active") Color(0xFF34D399) else Color.White.copy(alpha = 0.92f),
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                         )
                     }
 
-                    // Raise Hand live alert pill
                     AnimatedVisibility(visible = isPeerHandRaised || isSelfHandRaised) {
                         Surface(
                             shape = RoundedCornerShape(18.dp),
@@ -557,7 +633,6 @@ fun CallOverlayDialog(
                         }
                     }
 
-                    // Floating Reaction Animation
                     AnimatedVisibility(
                         visible = callSession.activeReaction.isNotBlank(),
                         enter = scaleIn(tween(250)) + fadeIn(),
@@ -570,7 +645,7 @@ fun CallOverlayDialog(
                         ) {
                             Text(
                                 text = callSession.activeReaction,
-                                fontSize = 38.sp,
+                                fontSize = 36.sp,
                                 modifier = Modifier.padding(14.dp)
                             )
                         }
@@ -592,16 +667,18 @@ fun CallOverlayDialog(
                     }
                 }
 
-                // In-Call Quick Reaction Bar & Bottom Call Controls Dock
+                // Bottom Pro Tools & Responsive Controls Dock
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Quick In-Call Pro Tools (Raise Hand + Sketchboard) & Reactions Bar (only when active)
                     if (callSession.status == "active") {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Surface(
@@ -614,7 +691,7 @@ fun CallOverlayDialog(
                                     .clickable { scope.launch { onToggleRaiseHand(isSelfHandRaised) } }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
@@ -622,7 +699,7 @@ fun CallOverlayDialog(
                                         Icons.Default.PanTool,
                                         contentDescription = "Raise Hand",
                                         tint = if (isSelfHandRaised) Color(0xFF0F172A) else Color.White,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(17.dp)
                                     )
                                     Text(
                                         text = if (isSelfHandRaised) "Hand Up" else "Raise Hand",
@@ -643,7 +720,7 @@ fun CallOverlayDialog(
                                     .clickable { showSketchboard = !showSketchboard }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
@@ -651,13 +728,45 @@ fun CallOverlayDialog(
                                         Icons.Default.Brush,
                                         contentDescription = "Sketchboard",
                                         tint = if (showSketchboard || strokes.isNotEmpty()) Color(0xFF0F172A) else Color.White,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(17.dp)
                                     )
                                     Text(
                                         text = if (strokes.isNotEmpty()) "Sketch (${strokes.size})" else "Sketch",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = if (showSketchboard || strokes.isNotEmpty()) Color(0xFF0F172A) else Color.White
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = if (isDataSaver) Color(0xFFF59E0B) else Color.Black.copy(alpha = 0.52f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .clickable {
+                                        val next = if (isDataSaver) NetworkOverrideMode.AUTO else NetworkOverrideMode.DATA_SAVER
+                                        networkMonitor.setOverrideMode(next)
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.DataSaverOn,
+                                        contentDescription = "Data Saver",
+                                        tint = if (isDataSaver) Color(0xFF0F172A) else Color.White,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Text(
+                                        text = if (isDataSaver) "Saver On" else "Data Saver",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isDataSaver) Color(0xFF0F172A) else Color.White
                                     )
                                 }
                             }
@@ -670,7 +779,9 @@ fun CallOverlayDialog(
                                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f))
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 10.dp, vertical = 4.dp),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -685,7 +796,7 @@ fun CallOverlayDialog(
                                                 .padding(6.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Text(text = emoji, fontSize = 22.sp)
+                                            Text(text = emoji, fontSize = 20.sp)
                                         }
                                     }
                                 }
@@ -693,7 +804,6 @@ fun CallOverlayDialog(
                         }
                     }
 
-                    // Main Calling Action Buttons
                     if (!isCaller && callSession.status == "ringing") {
                         Row(
                             modifier = Modifier
@@ -744,22 +854,29 @@ fun CallOverlayDialog(
                     } else {
                         Surface(
                             shape = RoundedCornerShape(32.dp),
-                            color = Color.Black.copy(alpha = 0.58f),
+                            color = Color.Black.copy(alpha = 0.62f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 14.dp),
-                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 CallControlPill(
-                                    icon = if (speakerOn) Icons.Default.VolumeUp else Icons.Default.VolumeDown,
-                                    label = "Speaker",
-                                    active = speakerOn,
-                                    onClick = { speakerOn = !speakerOn }
+                                    icon = when (audioRoute) {
+                                        CallAudioRoute.SPEAKER -> Icons.Default.VolumeUp
+                                        CallAudioRoute.BLUETOOTH -> Icons.Default.BluetoothAudio
+                                        CallAudioRoute.EARPIECE -> Icons.Default.PhoneInTalk
+                                    },
+                                    label = audioRoute.label,
+                                    active = audioRoute != CallAudioRoute.EARPIECE,
+                                    onClick = { audioRoute = audioRouter.nextRoute(audioRoute) }
                                 )
+
                                 CallControlPill(
                                     icon = if (micMuted) Icons.Default.MicOff else Icons.Default.Mic,
                                     label = if (micMuted) "Unmute" else "Mute",
@@ -770,6 +887,7 @@ fun CallOverlayDialog(
                                         scope.launch { onToggleMediaState(isCaller, micMuted, videoEnabled) }
                                     }
                                 )
+
                                 if (isVideoCall) {
                                     CallControlPill(
                                         icon = if (videoEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
@@ -782,14 +900,34 @@ fun CallOverlayDialog(
                                         }
                                     )
                                 }
+
+                                if (callSession.status == "active" && isVideoCall) {
+                                    CallControlPill(
+                                        icon = if (isScreenSharing) Icons.Default.StopScreenShare else Icons.Default.ScreenShare,
+                                        label = if (isScreenSharing) "Stop" else "Screen",
+                                        active = isScreenSharing,
+                                        onClick = {
+                                            if (isScreenSharing) {
+                                                webrtcManager.stopScreenShare(resumeCamera = hasCameraPerm && videoEnabled)
+                                                ScreenShareService.stop(context)
+                                            } else {
+                                                val mgr = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                                                if (mgr != null) {
+                                                    screenShareLauncher.launch(mgr.createScreenCaptureIntent())
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+
                                 FloatingActionButton(
                                     onClick = { scope.launch { onEndCall(elapsedSec) } },
                                     containerColor = Color(0xFFEF4444),
                                     contentColor = Color.White,
                                     shape = CircleShape,
-                                    modifier = Modifier.size(58.dp).testTag("end_call_button")
+                                    modifier = Modifier.size(56.dp).testTag("end_call_button")
                                 ) {
-                                    Icon(Icons.Default.CallEnd, contentDescription = "End Call", modifier = Modifier.size(28.dp))
+                                    Icon(Icons.Default.CallEnd, contentDescription = "End Call", modifier = Modifier.size(26.dp))
                                 }
                             }
                         }
@@ -807,7 +945,7 @@ fun CallOverlayDialog(
                     onClose = { showSketchboard = false }
                 )
             }
-            }
+        }
     }
 }
 
@@ -825,11 +963,11 @@ private fun CallControlPill(
                 containerColor = if (active) Color.White else Color.White.copy(alpha = 0.18f),
                 contentColor = if (active) Color(0xFF0F172A) else Color.White
             ),
-            modifier = Modifier.size(50.dp)
+            modifier = Modifier.size(48.dp)
         ) {
-            Icon(icon, contentDescription = label)
+            Icon(icon, contentDescription = label, modifier = Modifier.size(21.dp))
         }
         Spacer(modifier = Modifier.height(4.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.9f))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.9f), fontSize = 10.sp)
     }
 }

@@ -219,11 +219,11 @@ class ChatRepository(context: Context) {
                 com.google.firebase.firestore.MetadataChanges.EXCLUDE
             ) { snapshot, error ->
                 if (error != null) {
-                    close(error)
+                    Log.w("ChatRepo", "observeAllUsers error: ${error.message}")
                     return@addSnapshotListener
                 }
                 val users = snapshot?.documents?.mapNotNull { doc ->
-                    doc.toObject(UserProfile::class.java)
+                    try { doc.toObject(UserProfile::class.java) } catch (_: Exception) { null }
                 }?.filter { it.uid != currentUserId }
                     ?.sortedByDescending { it.online } ?: emptyList()
                 trySend(users)
@@ -232,21 +232,28 @@ class ChatRepository(context: Context) {
     }
 
     fun observeChats(currentUserId: String): Flow<List<ChatThread>> = callbackFlow {
+        if (currentUserId.isBlank()) {
+            trySend(emptyList())
+            awaitClose { }
+            return@callbackFlow
+        }
         val listener = firestore.collection("chats")
             .whereArrayContains("participants", currentUserId)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
-                    close(error)
+                    Log.w("ChatRepo", "observeChats error: ${error.message}")
                     return@addSnapshotListener
                 }
                 val chats = snapshot?.documents?.mapNotNull { doc ->
-                    val rawAi = doc.getBoolean("aiChat") ?: doc.getBoolean("isAiChat") ?: false
-                    val rawVault = doc.getBoolean("savedVault") ?: doc.id.startsWith("vault_")
-                    doc.toObject(ChatThread::class.java)?.copy(
-                        id = doc.id,
-                        aiChat = rawAi,
-                        savedVault = rawVault
-                    )
+                    try {
+                        val rawAi = doc.getBoolean("aiChat") ?: doc.getBoolean("isAiChat") ?: false
+                        val rawVault = doc.getBoolean("savedVault") ?: doc.id.startsWith("vault_")
+                        doc.toObject(ChatThread::class.java)?.copy(
+                            id = doc.id,
+                            aiChat = rawAi,
+                            savedVault = rawVault
+                        )
+                    } catch (_: Exception) { null }
                 } ?: emptyList()
                 val sorted = chats.sortedWith(
                     compareByDescending<ChatThread> { currentUserId in it.pinnedBy }
@@ -258,20 +265,27 @@ class ChatRepository(context: Context) {
     }
 
     fun observeChat(chatId: String): Flow<ChatThread?> = callbackFlow {
+        if (chatId.isBlank()) {
+            trySend(null)
+            awaitClose { }
+            return@callbackFlow
+        }
         val listener = firestore.collection("chats").document(chatId)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
-                    close(error)
+                    Log.w("ChatRepo", "observeChat error: ${error.message}")
                     return@addSnapshotListener
                 }
                 val chat = snapshot?.takeIf { it.exists() }?.let { doc ->
-                    val rawAi = doc.getBoolean("aiChat") ?: doc.getBoolean("isAiChat") ?: false
-                    val rawVault = doc.getBoolean("savedVault") ?: doc.id.startsWith("vault_")
-                    doc.toObject(ChatThread::class.java)?.copy(
-                        id = doc.id,
-                        aiChat = rawAi,
-                        savedVault = rawVault
-                    )
+                    try {
+                        val rawAi = doc.getBoolean("aiChat") ?: doc.getBoolean("isAiChat") ?: false
+                        val rawVault = doc.getBoolean("savedVault") ?: doc.id.startsWith("vault_")
+                        doc.toObject(ChatThread::class.java)?.copy(
+                            id = doc.id,
+                            aiChat = rawAi,
+                            savedVault = rawVault
+                        )
+                    } catch (_: Exception) { null }
                 }
                 trySend(chat)
             }
@@ -279,16 +293,21 @@ class ChatRepository(context: Context) {
     }
 
     fun observeMessages(chatId: String): Flow<List<ChatMessage>> = callbackFlow {
+        if (chatId.isBlank()) {
+            trySend(emptyList())
+            awaitClose { }
+            return@callbackFlow
+        }
         val listener = firestore.collection("chats").document(chatId)
             .collection("messages")
             .orderBy("timestamp", Query.Direction.ASCENDING)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
-                    close(error)
+                    Log.w("ChatRepo", "observeMessages error: ${error.message}")
                     return@addSnapshotListener
                 }
                 val messages = snapshot?.documents?.mapNotNull { doc ->
-                    doc.toObject(ChatMessage::class.java)?.copy(id = doc.id)
+                    try { doc.toObject(ChatMessage::class.java)?.copy(id = doc.id) } catch (_: Exception) { null }
                 } ?: emptyList()
                 trySend(messages)
             }
@@ -961,6 +980,15 @@ class ChatRepository(context: Context) {
         } catch (_: Exception) {}
     }
 
+    suspend fun setMeetingScreenSharing(meetingId: String, sharingUid: String) {
+        if (meetingId.isBlank()) return
+        try {
+            firestore.collection("meetings").document(meetingId).update(
+                "screenSharingUid", sharingUid
+            ).await()
+        } catch (_: Exception) {}
+    }
+
     fun observeMeeting(meetingId: String): Flow<MeetingSession?> = callbackFlow {
         if (meetingId.isBlank()) {
             trySend(null)
@@ -1060,20 +1088,42 @@ class ChatRepository(context: Context) {
     }
 
     suspend fun toggleMeetingRaiseHand(meetingId: String, userId: String, currentlyRaised: Boolean) {
-        val op = if (currentlyRaised) FieldValue.arrayRemove(userId) else FieldValue.arrayUnion(userId)
-        firestore.collection("meetings").document(meetingId).update("raisedHands", op).await()
+        if (meetingId.isBlank() || userId.isBlank()) return
+        try {
+            val op = if (currentlyRaised) FieldValue.arrayRemove(userId) else FieldValue.arrayUnion(userId)
+            firestore.collection("meetings").document(meetingId).update("raisedHands", op).await()
+        } catch (_: Exception) {}
+    }
+
+    suspend fun sendMeetingReaction(meetingId: String, senderName: String, emoji: String) {
+        if (meetingId.isBlank() || emoji.isBlank()) return
+        try {
+            firestore.collection("meetings").document(meetingId).update(
+                mapOf(
+                    "activeReaction" to emoji,
+                    "reactionSenderName" to senderName
+                )
+            ).await()
+        } catch (_: Exception) {}
     }
 
     fun observeCallStrokes(callId: String): Flow<List<SketchStroke>> = callbackFlow {
+        if (callId.isBlank()) {
+            trySend(emptyList())
+            awaitClose { }
+            return@callbackFlow
+        }
         val listener = firestore.collection("calls").document(callId)
             .collection("strokes")
             .orderBy("createdAt", Query.Direction.ASCENDING)
             .addSnapshotListener { snap, err ->
                 if (err != null) {
-                    close(err)
+                    Log.w("ChatRepo", "observeCallStrokes error: ${err.message}")
                     return@addSnapshotListener
                 }
-                val strokes = snap?.documents?.mapNotNull { it.toObject(SketchStroke::class.java)?.copy(id = it.id) } ?: emptyList()
+                val strokes = snap?.documents?.mapNotNull { doc ->
+                    try { doc.toObject(SketchStroke::class.java)?.copy(id = doc.id) } catch (_: Exception) { null }
+                } ?: emptyList()
                 trySend(strokes)
             }
         awaitClose { listener.remove() }
@@ -1100,15 +1150,22 @@ class ChatRepository(context: Context) {
     }
 
     fun observeMeetingStrokes(meetingId: String): Flow<List<SketchStroke>> = callbackFlow {
+        if (meetingId.isBlank()) {
+            trySend(emptyList())
+            awaitClose { }
+            return@callbackFlow
+        }
         val listener = firestore.collection("meetings").document(meetingId)
             .collection("strokes")
             .orderBy("createdAt", Query.Direction.ASCENDING)
             .addSnapshotListener { snap, err ->
                 if (err != null) {
-                    close(err)
+                    Log.w("ChatRepo", "observeMeetingStrokes error: ${err.message}")
                     return@addSnapshotListener
                 }
-                val strokes = snap?.documents?.mapNotNull { it.toObject(SketchStroke::class.java)?.copy(id = it.id) } ?: emptyList()
+                val strokes = snap?.documents?.mapNotNull { doc ->
+                    try { doc.toObject(SketchStroke::class.java)?.copy(id = doc.id) } catch (_: Exception) { null }
+                } ?: emptyList()
                 trySend(strokes)
             }
         awaitClose { listener.remove() }
@@ -1176,8 +1233,9 @@ class ChatRepository(context: Context) {
         replyTo: ChatMessage? = null,
         forwarded: Boolean = false,
         spoiler: Boolean = false,
-        silent: Boolean = false
-    ) {
+        silent: Boolean = false,
+        viewOnce: Boolean = false
+    ): String {
         val messageRef = firestore.collection("chats").document(chatId).collection("messages").document()
         val msgMap = mapOf(
             "senderId" to senderId,
@@ -1194,6 +1252,7 @@ class ChatRepository(context: Context) {
                 when {
                     it.deleted -> "Deleted message"
                     it.spoiler -> "🔒 Secret message"
+                    it.viewOnce -> "👁️ View-once photo"
                     it.text.isNotBlank() -> it.text.take(80)
                     it.fileType == "image" -> "📷 Photo"
                     it.fileType == "audio" -> "🎤 Voice message"
@@ -1211,14 +1270,18 @@ class ChatRepository(context: Context) {
             "forwarded" to forwarded,
             "spoiler" to spoiler,
             "silent" to silent,
+            "viewOnce" to viewOnce,
+            "viewOnceOpened" to false,
             "timestamp" to FieldValue.serverTimestamp()
         )
         messageRef.set(msgMap).await()
 
         val summary = when {
+            viewOnce -> "👁️ View-Once Photo"
             spoiler -> "🔒 Secret Spoiler Message"
             text.isNotBlank() -> if (silent) "🔕 $text" else text
             fileType == "image" -> "📷 Photo"
+            fileType == "video" -> "🎬 Video Clip"
             fileType == "audio" -> "🎤 Voice message (${audioDurationSec}s)"
             else -> "📎 ${fileName.ifBlank { "Document" }}"
         }
@@ -1288,6 +1351,38 @@ class ChatRepository(context: Context) {
                         .update("typingUsers.chatwave_ai", false).await()
                 } catch (_: Exception) {}
             }
+        }
+        return messageRef.id
+    }
+
+    suspend fun markViewOnceOpened(chatId: String, messageId: String) {
+        try {
+            firestore.collection("chats").document(chatId)
+                .collection("messages").document(messageId)
+                .update(
+                    mapOf(
+                        "viewOnceOpened" to true,
+                        "fileData" to ""
+                    )
+                ).await()
+        } catch (_: Exception) {}
+    }
+
+    suspend fun getRecentMessagesOnce(chatId: String, limit: Long = 50): List<ChatMessage> {
+        return try {
+            val snap = firestore.collection("chats").document(chatId)
+                .collection("messages")
+                .orderBy("timestamp", Query.Direction.DESCENDING)
+                .limit(limit)
+                .get()
+                .await()
+            snap.documents.mapNotNull { doc ->
+                try {
+                    doc.toObject(ChatMessage::class.java)?.copy(id = doc.id)
+                } catch (_: Exception) { null }
+            }.reversed()
+        } catch (_: Exception) {
+            emptyList()
         }
     }
 
@@ -1539,11 +1634,11 @@ class ChatRepository(context: Context) {
             .limit(60)
             .addSnapshotListener { snap, err ->
                 if (err != null) {
-                    close(err)
+                    Log.w("ChatRepo", "observeChannels error: ${err.message}")
                     return@addSnapshotListener
                 }
                 val channels = snap?.documents?.mapNotNull { doc ->
-                    doc.toObject(BroadcastChannel::class.java)?.copy(id = doc.id)
+                    try { doc.toObject(BroadcastChannel::class.java)?.copy(id = doc.id) } catch (_: Exception) { null }
                 } ?: emptyList()
                 trySend(channels)
             }
@@ -1551,17 +1646,22 @@ class ChatRepository(context: Context) {
     }
 
     fun observeChannelPosts(channelId: String): Flow<List<ChannelPost>> = callbackFlow {
+        if (channelId.isBlank()) {
+            trySend(emptyList())
+            awaitClose { }
+            return@callbackFlow
+        }
         val listener = firestore.collection("channels").document(channelId)
             .collection("posts")
             .orderBy("timestamp", Query.Direction.ASCENDING)
             .limit(100)
             .addSnapshotListener { snap, err ->
                 if (err != null) {
-                    close(err)
+                    Log.w("ChatRepo", "observeChannelPosts error: ${err.message}")
                     return@addSnapshotListener
                 }
                 val posts = snap?.documents?.mapNotNull { doc ->
-                    doc.toObject(ChannelPost::class.java)?.copy(id = doc.id)
+                    try { doc.toObject(ChannelPost::class.java)?.copy(id = doc.id) } catch (_: Exception) { null }
                 } ?: emptyList()
                 trySend(posts)
             }
@@ -1827,11 +1927,11 @@ class ChatRepository(context: Context) {
             .limit(50)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
-                    close(error)
+                    Log.w("ChatRepo", "observeStatuses error: ${error.message}")
                     return@addSnapshotListener
                 }
                 val list = snapshot?.documents?.mapNotNull { doc ->
-                    doc.toObject(StatusStory::class.java)?.copy(id = doc.id)
+                    try { doc.toObject(StatusStory::class.java)?.copy(id = doc.id) } catch (_: Exception) { null }
                 }?.filter { story ->
                     val ts = story.createdAt?.toDate()?.time ?: System.currentTimeMillis()
                     ts >= cutoffMillis
@@ -1901,63 +2001,39 @@ class ChatRepository(context: Context) {
 
     suspend fun compressImageToBase64(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
         try {
-            val inputStream: InputStream? = context.contentResolver.openInputStream(uri)
-            val original = BitmapFactory.decodeStream(inputStream)
-            inputStream?.close()
-            if (original == null) return@withContext null
-
-            val maxDim = 1080
-            val ratio = minOf(maxDim.toFloat() / original.width, maxDim.toFloat() / original.height, 1f)
-            val scaled = if (ratio < 1f) {
-                Bitmap.createScaledBitmap(
-                    original,
-                    (original.width * ratio).toInt().coerceAtLeast(1),
-                    (original.height * ratio).toInt().coerceAtLeast(1),
-                    true
-                )
-            } else original
-
-            val baos = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, 72, baos)
-            val bytes = baos.toByteArray()
-            if (scaled != original) scaled.recycle()
-            original.recycle()
-
-            if (bytes.size > 750_000) return@withContext null
-            Base64.encodeToString(bytes, Base64.NO_WRAP)
-        } catch (e: Exception) {
+            val scaled = com.example.util.BitmapSafeUtils.decodeUriDownsampled(context, uri, maxDim = 1080)
+                ?: return@withContext null
+            val b64 = com.example.util.BitmapSafeUtils.compressBitmapToBase64(scaled, quality = 74, maxBytes = 740_000)
+            scaled.recycle()
+            b64
+        } catch (t: Throwable) {
+            Log.w("ChatRepo", "compressImageToBase64 failed: ${t.message}")
             null
         }
     }
 
     suspend fun compressAvatarToBase64(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
         try {
-            val inputStream: InputStream? = context.contentResolver.openInputStream(uri)
-            val original = BitmapFactory.decodeStream(inputStream)
-            inputStream?.close()
-            if (original == null) return@withContext null
+            val original = com.example.util.BitmapSafeUtils.decodeUriDownsampled(context, uri, maxDim = 720)
+                ?: return@withContext null
 
             val side = minOf(original.width, original.height).coerceAtLeast(1)
             val xOff = ((original.width - side) / 2).coerceAtLeast(0)
             val yOff = ((original.height - side) / 2).coerceAtLeast(0)
             val cropped = Bitmap.createBitmap(original, xOff, yOff, side, side)
-            if (cropped != original) original.recycle()
+            if (cropped !== original) original.recycle()
 
             val targetSize = 360.coerceAtMost(side)
             val scaled = if (side != targetSize) {
                 Bitmap.createScaledBitmap(cropped, targetSize, targetSize, true)
             } else cropped
-            if (scaled != cropped) cropped.recycle()
+            if (scaled !== cropped) cropped.recycle()
 
-            val baos = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, 78, baos)
-            val bytes = baos.toByteArray()
+            val b64 = com.example.util.BitmapSafeUtils.compressBitmapToBase64(scaled, quality = 78, maxBytes = 240_000)
             scaled.recycle()
-
-            if (bytes.size > 240_000) return@withContext null
-            "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
-        } catch (e: Exception) {
-            Log.e("ChatRepo", "Avatar compression failed", e)
+            b64?.let { "data:image/jpeg;base64,$it" }
+        } catch (t: Throwable) {
+            Log.e("ChatRepo", "Avatar compression failed", t)
             null
         }
     }

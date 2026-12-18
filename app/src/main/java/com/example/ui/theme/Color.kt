@@ -368,5 +368,7 @@ data class AppAppearanceConfig(
     val amoledBlack: Boolean = false,
     val wallpaperStyle: ChatWallpaperStyle = ChatWallpaperStyle.AURORA,
     val bubbleStyle: BubbleCornerStyle = BubbleCornerStyle.TELEGRAM,
-    val messageFontScale: Float = 1.0f
+    val messageFontScale: Float = 1.0f,
+    val customWallpaperPath: String = "",
+    val wallpaperDim: Float = 0.30f
 )

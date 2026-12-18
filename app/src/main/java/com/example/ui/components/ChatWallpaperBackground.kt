@@ -1,18 +1,25 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.ChatWallpaperStyle
 import com.example.ui.theme.LocalChatWaveColors
+import com.example.util.BitmapSafeUtils
 
 @Composable
 fun ChatWallpaperBackground(
@@ -24,6 +31,38 @@ fun ChatWallpaperBackground(
     val accentColor = chatColors.chatWallpaperAccent
     val patternAlpha = if (chatColors.isDark) 0.10f else 0.08f
     val softGlowAlpha = if (chatColors.isDark) 0.16f else 0.12f
+
+    val customBitmap = remember(chatColors.customWallpaperPath) {
+        if (chatColors.customWallpaperPath.isNotBlank()) {
+            BitmapSafeUtils.decodeFileSafe(chatColors.customWallpaperPath, maxDim = 1440)?.asImageBitmap()
+        } else {
+            null
+        }
+    }
+
+    if (customBitmap != null) {
+        Box(modifier = modifier.background(baseColor)) {
+            Image(
+                bitmap = customBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize()
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        if (chatColors.isDark) {
+                            Color.Black.copy(alpha = chatColors.wallpaperDim.coerceIn(0.05f, 0.75f))
+                        } else {
+                            Color.Black.copy(alpha = (chatColors.wallpaperDim * 0.55f).coerceIn(0.02f, 0.45f))
+                        }
+                    )
+            )
+            content()
+        }
+        return
+    }
 
     Box(
         modifier = modifier

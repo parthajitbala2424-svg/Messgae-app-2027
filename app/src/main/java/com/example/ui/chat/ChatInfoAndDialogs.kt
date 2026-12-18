@@ -1,7 +1,5 @@
 package com.example.ui.chat
 
-import android.graphics.BitmapFactory
-import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -29,6 +27,7 @@ import com.example.model.ChatThread
 import com.example.model.UserProfile
 import com.example.ui.components.ExternalChannel
 import com.example.ui.components.UserAvatar
+import com.example.util.BitmapSafeUtils
 import com.example.util.LinkPreviewHelper
 import com.example.util.SocialBridge
 import kotlinx.coroutines.launch
@@ -388,8 +387,9 @@ fun ChatVaultInfoSheet(
                             modifier = Modifier.heightIn(max = 340.dp)
                         ) {
                             items(imageMsgs, key = { it.id }) { img ->
-                                val bytes = remember(img.fileData) { Base64.decode(img.fileData, Base64.DEFAULT) }
-                                val bmp = remember(bytes) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+                                val bmp = remember(img.fileData) {
+                                    BitmapSafeUtils.decodeBase64Safe(img.fileData, maxDim = 360)
+                                }
                                 if (bmp != null) {
                                     Image(
                                         bitmap = bmp.asImageBitmap(),

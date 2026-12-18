@@ -1,11 +1,12 @@
 package com.example.ui.chat
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
+import android.view.WindowManager
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
@@ -81,6 +82,7 @@ import com.example.ui.components.ShareLocationSheet
 import com.example.ui.components.SharedMediaGallerySheet
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.LocalChatWaveColors
+import com.example.util.BitmapSafeUtils
 import com.example.util.LinkPreviewHelper
 import com.example.util.LocationTrackerHelper
 import com.example.util.SocialBridge
@@ -119,8 +121,10 @@ fun ChatRoomScreen(
         replyTo: ChatMessage?,
         forwarded: Boolean,
         spoiler: Boolean,
-        silent: Boolean
-    ) -> Unit,
+        silent: Boolean,
+        viewOnce: Boolean
+    ) -> String,
+    onMarkViewOnceOpened: suspend (messageId: String) -> Unit = {},
     onSendPoll: suspend (question: String, options: List<String>) -> Unit,
     onVotePoll: suspend (messageId: String, optionIndex: Long) -> Unit,
     onTypingChanged: suspend (Boolean) -> Unit,
@@ -217,6 +221,9 @@ fun ChatRoomScreen(
 
     var inChatSearchOpen by remember { mutableStateOf(false) }
     var inChatQuery by remember { mutableStateOf("") }
+    var currentSearchMatchIdx by remember { mutableIntStateOf(0) }
+    var sendNextPhotoViewOnce by remember { mutableStateOf(false) }
+    var pendingUndoMessage by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     var isRecordingAudio by remember { mutableStateOf(false) }
     var recordingSeconds by remember { mutableStateOf(0) }
@@ -229,6 +236,13 @@ fun ChatRoomScreen(
     var transcribingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var highlightedMessageId by remember { mutableStateOf<String?>(null) }
     var fullScreenVideoMessage by remember { mutableStateOf<ChatMessage?>(null) }
+
+    LaunchedEffect(pendingUndoMessage) {
+        if (pendingUndoMessage != null) {
+            delay(4200L)
+            pendingUndoMessage = null
+        }
+    }
 
     LaunchedEffect(playingAudioMsgId) {
         if (playingAudioMsgId == null) {
@@ -257,7 +271,7 @@ fun ChatRoomScreen(
                         isRecordingAudio = false
                         val result = voiceManager.stopRecording()
                         if (result != null) {
-                            onSendMessage("", result.first, "voice_${System.currentTimeMillis()}.m4a", "audio", 0L, result.second, replyToMessage, false, false, isSilentMode)
+                            onSendMessage("", result.first, "voice_${System.currentTimeMillis()}.m4a", "audio", 0L, result.second, replyToMessage, false, false, isSilentMode, false)
                             replyToMessage = null
                         }
                     }
@@ -305,11 +319,13 @@ fun ChatRoomScreen(
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
+        val isViewOnce = sendNextPhotoViewOnce
+        sendNextPhotoViewOnce = false
         uri?.let {
             scope.launch {
                 val base64 = compressImage(it)
                 if (base64 != null) {
-                    onSendMessage("", base64, "Photo_${System.currentTimeMillis()}.jpg", "image", 0L, 0, replyToMessage, false, false, isSilentMode)
+                    onSendMessage("", base64, if (isViewOnce) "ViewOnce_Photo.jpg" else "Photo_${System.currentTimeMillis()}.jpg", "image", 0L, 0, replyToMessage, false, false, isSilentMode, isViewOnce)
                     replyToMessage = null
                 } else {
                     snackbarHostState.showSnackbar("Image is too large to send.")
@@ -326,7 +342,7 @@ fun ChatRoomScreen(
                 val payload = readAttachment(it)
                 if (payload != null) {
                     val clipName = payload.fileName.ifBlank { "Clip_${System.currentTimeMillis()}.mp4" }
-                    onSendMessage("", payload.base64, clipName, "video", payload.fileSize, 0, replyToMessage, false, false, isSilentMode)
+                    onSendMessage("", payload.base64, clipName, "video", payload.fileSize, 0, replyToMessage, false, false, isSilentMode, false)
                     replyToMessage = null
                 } else {
                     snackbarHostState.showSnackbar("Video clip must be under 700 KB to send directly.")
@@ -342,7 +358,7 @@ fun ChatRoomScreen(
             scope.launch {
                 val payload = readAttachment(it)
                 if (payload != null) {
-                    onSendMessage("", payload.base64, payload.fileName, "document", payload.fileSize, 0, replyToMessage, false, false, isSilentMode)
+                    onSendMessage("", payload.base64, payload.fileName, "document", payload.fileSize, 0, replyToMessage, false, false, isSilentMode, false)
                     replyToMessage = null
                 } else {
                     snackbarHostState.showSnackbar("File must be under 700 KB to share directly.")
@@ -351,25 +367,42 @@ fun ChatRoomScreen(
         }
     }
 
-    val displayedMessages = remember(messages, inChatQuery, chatThread?.disappearSeconds) {
+    val displayedMessages = remember(messages, chatThread?.disappearSeconds) {
         val ttlMs = (chatThread?.disappearSeconds ?: 0L) * 1000L
         val now = System.currentTimeMillis()
-        val nonExpired = if (ttlMs <= 0L) messages else {
+        if (ttlMs <= 0L) messages else {
             messages.filter { msg ->
                 val msgTime = msg.timestamp?.toDate()?.time ?: now
                 (now - msgTime) <= ttlMs
             }
         }
-        if (inChatQuery.isBlank()) nonExpired
+    }
+
+    val searchMatchIndices = remember(displayedMessages, inChatQuery) {
+        if (inChatQuery.isBlank()) emptyList()
         else {
             val q = inChatQuery.trim().lowercase()
-            nonExpired.filter {
-                !it.deleted && (
-                    it.text.lowercase().contains(q) ||
-                        it.fileName.lowercase().contains(q) ||
-                        it.pollQuestion.lowercase().contains(q)
-                    )
+            displayedMessages.mapIndexedNotNull { idx, msg ->
+                if (!msg.deleted && (
+                        msg.text.lowercase().contains(q) ||
+                            msg.fileName.lowercase().contains(q) ||
+                            msg.pollQuestion.lowercase().contains(q)
+                        )
+                ) idx else null
             }
+        }
+    }
+
+    LaunchedEffect(inChatQuery, searchMatchIndices) {
+        if (searchMatchIndices.isNotEmpty()) {
+            val targetPos = searchMatchIndices.size - 1
+            currentSearchMatchIdx = targetPos
+            val msgIdx = searchMatchIndices[targetPos]
+            highlightedMessageId = displayedMessages.getOrNull(msgIdx)?.id
+            listState.animateScrollToItem(msgIdx)
+        } else {
+            currentSearchMatchIdx = 0
+            if (inChatQuery.isBlank()) highlightedMessageId = null
         }
     }
 
@@ -474,6 +507,7 @@ fun ChatRoomScreen(
                                     onClick = {
                                         inChatSearchOpen = false
                                         inChatQuery = ""
+                                        highlightedMessageId = null
                                     },
                                     contentDescription = "Close Search"
                                 ) {
@@ -497,6 +531,42 @@ fun ChatRoomScreen(
                                     shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier.weight(1f)
                                 )
+                                if (inChatQuery.isNotBlank()) {
+                                    Text(
+                                        text = if (searchMatchIndices.isEmpty()) "0/0" else "${currentSearchMatchIdx + 1}/${searchMatchIndices.size}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 6.dp)
+                                    )
+                                    IconButton(
+                                        enabled = searchMatchIndices.isNotEmpty(),
+                                        onClick = {
+                                            if (searchMatchIndices.isNotEmpty()) {
+                                                val prev = if (currentSearchMatchIdx > 0) currentSearchMatchIdx - 1 else searchMatchIndices.size - 1
+                                                currentSearchMatchIdx = prev
+                                                val msgIdx = searchMatchIndices[prev]
+                                                highlightedMessageId = displayedMessages.getOrNull(msgIdx)?.id
+                                                scope.launch { listState.animateScrollToItem(msgIdx) }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Previous Match", tint = Color.White)
+                                    }
+                                    IconButton(
+                                        enabled = searchMatchIndices.isNotEmpty(),
+                                        onClick = {
+                                            if (searchMatchIndices.isNotEmpty()) {
+                                                val next = (currentSearchMatchIdx + 1) % searchMatchIndices.size
+                                                currentSearchMatchIdx = next
+                                                val msgIdx = searchMatchIndices[next]
+                                                highlightedMessageId = displayedMessages.getOrNull(msgIdx)?.id
+                                                scope.launch { listState.animateScrollToItem(msgIdx) }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Next Match", tint = Color.White)
+                                    }
+                                }
                             }
                         } else {
                             Row(
@@ -621,8 +691,8 @@ fun ChatRoomScreen(
                                             }
                                         )
                                         DropdownMenuItem(
-                                            text = { Text("Theme Studio") },
-                                            leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null) },
+                                            text = { Text("Chat Wallpaper & Theme") },
+                                            leadingIcon = { Icon(Icons.Default.Wallpaper, contentDescription = null) },
                                             onClick = {
                                                 showMoreMenu = false
                                                 onOpenThemeStudio()
@@ -816,6 +886,40 @@ fun ChatRoomScreen(
                     .navigationBarsPadding()
                     .imePadding()
             ) {
+                // Undo Send Safety Bar (4s)
+                AnimatedVisibility(visible = pendingUndoMessage != null) {
+                    val undoItem = pendingUndoMessage
+                    Surface(
+                        color = MaterialTheme.colorScheme.inverseSurface,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Message sent",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.inverseOnSurface
+                            )
+                            TextButton(
+                                onClick = {
+                                    if (undoItem != null) {
+                                        pendingUndoMessage = null
+                                        textInput = undoItem.second
+                                        scope.launch { onDeleteMessage(undoItem.first) }
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Default.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Undo", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
                 // Smart Replies Row
                 AnimatedVisibility(visible = smartReplies.isNotEmpty() && !isRecordingAudio && editingMessage == null) {
                     LazyRow(
@@ -829,8 +933,9 @@ fun ChatRoomScreen(
                                 onClick = {
                                     smartReplies = emptyList()
                                     scope.launch {
-                                        onSendMessage(reply, "", "", "text", 0L, 0, replyToMessage, false, false, isSilentMode)
+                                        val sentId = onSendMessage(reply, "", "", "text", 0L, 0, replyToMessage, false, false, isSilentMode, false)
                                         replyToMessage = null
+                                        if (sentId.isNotBlank()) pendingUndoMessage = sentId to reply
                                     }
                                 },
                                 label = { Text(reply, style = MaterialTheme.typography.bodySmall) }
@@ -944,7 +1049,7 @@ fun ChatRoomScreen(
                                 val recorded = voiceManager.stopRecording()
                                 if (recorded != null) {
                                     scope.launch {
-                                        onSendMessage("", recorded.first, "voice_${System.currentTimeMillis()}.m4a", "audio", 0L, recorded.second, replyToMessage, false, false, isSilentMode)
+                                        onSendMessage("", recorded.first, "voice_${System.currentTimeMillis()}.m4a", "audio", 0L, recorded.second, replyToMessage, false, false, isSilentMode, false)
                                         replyToMessage = null
                                     }
                                 } else {
@@ -1058,7 +1163,10 @@ fun ChatRoomScreen(
                                             if (editTarget != null) {
                                                 onEditMessage(editTarget.id, msg)
                                             } else {
-                                                onSendMessage(msg, "", "", "text", 0L, 0, replyTarget, false, spoilerNow, silentNow)
+                                                val sentId = onSendMessage(msg, "", "", "text", 0L, 0, replyTarget, false, spoilerNow, silentNow, false)
+                                                if (sentId.isNotBlank() && chatThread?.aiChat != true) {
+                                                    pendingUndoMessage = sentId to msg
+                                                }
                                             }
                                         } catch (e: Exception) {
                                             snackbarHostState.showSnackbar("Send failed: ${e.localizedMessage ?: "Network error"}")
@@ -1233,7 +1341,7 @@ fun ChatRoomScreen(
                                         onClick = {
                                             if (msg.spoiler && msg.id !in revealedSpoilers) {
                                                 revealedSpoilers = revealedSpoilers + msg.id
-                                            } else if (!msg.deleted && msg.fileType == "image" && msg.fileData.isNotBlank()) {
+                                            } else if (!msg.deleted && msg.fileType == "image" && msg.fileData.isNotBlank() && !(msg.viewOnce && msg.viewOnceOpened)) {
                                                 fullScreenImageMessage = msg
                                             } else if (!msg.deleted && msg.fileType == "video" && msg.fileData.isNotBlank()) {
                                                 fullScreenVideoMessage = msg
@@ -1388,9 +1496,53 @@ fun ChatRoomScreen(
                                                 }
                                             )
                                         }
+                                        msg.fileType == "image" && msg.viewOnce -> {
+                                            Surface(
+                                                color = if (msg.viewOnceOpened || msg.fileData.isBlank()) {
+                                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                                                } else {
+                                                    MaterialTheme.colorScheme.primaryContainer
+                                                },
+                                                shape = RoundedCornerShape(14.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .clickable(enabled = !msg.viewOnceOpened && msg.fileData.isNotBlank()) {
+                                                        fullScreenImageMessage = msg
+                                                    }
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (msg.viewOnceOpened || msg.fileData.isBlank()) Icons.Default.VisibilityOff else Icons.Default.LooksOne,
+                                                        contentDescription = null,
+                                                        tint = if (msg.viewOnceOpened || msg.fileData.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
+                                                    )
+                                                    Spacer(modifier = Modifier.width(10.dp))
+                                                    Column {
+                                                        Text(
+                                                            text = if (msg.viewOnceOpened || msg.fileData.isBlank()) "Opened View-Once Photo" else "View-Once Photo",
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                        if (!msg.viewOnceOpened && msg.fileData.isNotBlank()) {
+                                                            Text(
+                                                                text = "Tap to view securely once",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.primary
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                        }
                                         msg.fileType == "image" && msg.fileData.isNotBlank() -> {
-                                            val bytes = remember(msg.fileData) { Base64.decode(msg.fileData, Base64.DEFAULT) }
-                                            val bmp = remember(bytes) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+                                            val bmp = remember(msg.fileData) {
+                                                BitmapSafeUtils.decodeBase64Safe(msg.fileData, maxDim = 960)
+                                            }
                                             if (bmp != null) {
                                                 Image(
                                                     bitmap = bmp.asImageBitmap(),
@@ -1932,6 +2084,15 @@ fun ChatRoomScreen(
                         showAttachSheet = false
                         showMediaGallerySheet = true
                     }
+                    AttachGridItem(Icons.Default.LooksOne, "View-Once", Color(0xFFF43F5E)) {
+                        showAttachSheet = false
+                        sendNextPhotoViewOnce = true
+                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
+                    AttachGridItem(Icons.Default.Wallpaper, "Wallpaper", Color(0xFF3B82F6)) {
+                        showAttachSheet = false
+                        onOpenThemeStudio()
+                    }
                     AttachGridItem(Icons.Default.AddToHomeScreen, "Pin Home", Color(0xFF14B8A6)) {
                         showAttachSheet = false
                         onPinToHomeScreen()
@@ -2425,8 +2586,26 @@ fun ChatRoomScreen(
         )
     }
 
-    // Full Screen Image Viewer
+    // Full Screen Image Viewer (with Screenshot Protection + Wipe on View-Once)
     fullScreenImageMessage?.let { imgMsg ->
+        DisposableEffect(imgMsg.id, imgMsg.viewOnce) {
+            val activity = context as? Activity
+            if (imgMsg.viewOnce) {
+                try {
+                    activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } catch (_: Throwable) {}
+            }
+            onDispose {
+                if (imgMsg.viewOnce) {
+                    try {
+                        activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    } catch (_: Throwable) {}
+                    if (imgMsg.senderId != currentUserId) {
+                        scope.launch { onMarkViewOnceOpened(imgMsg.id) }
+                    }
+                }
+            }
+        }
         Dialog(
             onDismissRequest = { fullScreenImageMessage = null },
             properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -2436,8 +2615,9 @@ fun ChatRoomScreen(
                     .fillMaxSize()
                     .background(Color.Black)
             ) {
-                val bytes = remember(imgMsg.fileData) { Base64.decode(imgMsg.fileData, Base64.DEFAULT) }
-                val bmp = remember(bytes) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+                val bmp = remember(imgMsg.fileData) {
+                    BitmapSafeUtils.decodeBase64Safe(imgMsg.fileData, maxDim = 1440)
+                }
                 if (bmp != null) {
                     Image(
                         bitmap = bmp.asImageBitmap(),
@@ -2457,17 +2637,32 @@ fun ChatRoomScreen(
                     IconButton(onClick = { fullScreenImageMessage = null }) {
                         Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
                     }
-                    IconButton(onClick = {
-                        scope.launch {
-                            val ok = saveToDownloads(
-                                imgMsg.fileData,
-                                imgMsg.fileName.ifBlank { "ChatWave_${System.currentTimeMillis()}.jpg" },
-                                "image/jpeg"
+                    if (imgMsg.viewOnce) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color(0xFFF43F5E).copy(alpha = 0.85f)
+                        ) {
+                            Text(
+                                text = "View-Once • Protected",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
-                            snackbarHostState.showSnackbar(if (ok) "Saved to Downloads/ChatWave" else "Save failed")
                         }
-                    }) {
-                        Icon(Icons.Default.Download, contentDescription = "Save Photo", tint = Color.White)
+                    } else {
+                        IconButton(onClick = {
+                            scope.launch {
+                                val ok = saveToDownloads(
+                                    imgMsg.fileData,
+                                    imgMsg.fileName.ifBlank { "ChatWave_${System.currentTimeMillis()}.jpg" },
+                                    "image/jpeg"
+                                )
+                                snackbarHostState.showSnackbar(if (ok) "Saved to Downloads/ChatWave" else "Save failed")
+                            }
+                        }) {
+                            Icon(Icons.Default.Download, contentDescription = "Save Photo", tint = Color.White)
+                        }
                     }
                 }
             }

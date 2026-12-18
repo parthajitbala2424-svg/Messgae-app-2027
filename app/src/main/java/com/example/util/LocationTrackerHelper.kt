@@ -9,10 +9,15 @@ import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
 import android.net.Uri
+import android.os.Build
 import android.os.CancellationSignal
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -22,7 +27,8 @@ import kotlin.coroutines.resume
 data class CapturedLocation(
     val latitude: Double,
     val longitude: Double,
-    val label: String
+    val label: String,
+    val accuracyMeters: Float = 0f
 )
 
 object LocationTrackerHelper {
@@ -42,36 +48,46 @@ object LocationTrackerHelper {
         if (!hasLocationPermission(context)) return null
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
 
-        val freshLocation: Location? = withTimeoutOrNull(7_000L) {
-            suspendCancellableCoroutine { cont ->
-                val provider = when {
-                    lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
-                    lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
-                    else -> LocationManager.PASSIVE_PROVIDER
+        val candidateProviders = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && lm.isProviderEnabled(LocationManager.FUSED_PROVIDER)) {
+                add(LocationManager.FUSED_PROVIDER)
+            }
+            if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) add(LocationManager.GPS_PROVIDER)
+            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) add(LocationManager.NETWORK_PROVIDER)
+            if (isEmpty()) add(LocationManager.PASSIVE_PROVIDER)
+        }
+
+        val freshLocation: Location? = withTimeoutOrNull(6_500L) {
+            coroutineScope {
+                val jobs = candidateProviders.map { provider ->
+                    async { requestSingleProviderFix(context, lm, provider) }
                 }
-                val signal = CancellationSignal()
-                cont.invokeOnCancellation { signal.cancel() }
-                try {
-                    LocationManagerCompat.getCurrentLocation(
-                        lm,
-                        provider,
-                        signal,
-                        ContextCompat.getMainExecutor(context)
-                    ) { loc ->
-                        if (cont.isActive) cont.resume(loc)
+                var bestFix: Location? = null
+                val remaining = jobs.toMutableList()
+                while (remaining.isNotEmpty()) {
+                    val result = select<Pair<kotlinx.coroutines.Deferred<Location?>, Location?>> {
+                        remaining.forEach { d ->
+                            d.onAwait { loc -> d to loc }
+                        }
                     }
-                } catch (_: Exception) {
-                    if (cont.isActive) cont.resume(null)
+                    remaining.remove(result.first)
+                    val loc = result.second
+                    if (loc != null) {
+                        bestFix = loc
+                        remaining.forEach { it.cancel() }
+                        break
+                    }
                 }
+                bestFix
             }
         }
 
         val resolved = freshLocation ?: run {
-            val providers = lm.getProviders(true)
+            val providers = try { lm.getProviders(true) } catch (_: Exception) { emptyList() }
             var best: Location? = null
             for (p in providers) {
                 val cand = try { lm.getLastKnownLocation(p) } catch (_: Exception) { null }
-                if (cand != null && (best == null || cand.accuracy < best.accuracy)) {
+                if (cand != null && (best == null || cand.time > best.time - 60_000L && cand.accuracy < best.accuracy)) {
                     best = cand
                 }
             }
@@ -82,26 +98,65 @@ object LocationTrackerHelper {
         return CapturedLocation(
             latitude = resolved.latitude,
             longitude = resolved.longitude,
-            label = label
+            label = label,
+            accuracyMeters = resolved.accuracy
         )
     }
 
-    private suspend fun resolveAddressLabel(context: Context, lat: Double, lng: Double): String = withContext(Dispatchers.IO) {
+    @SuppressLint("MissingPermission")
+    private suspend fun requestSingleProviderFix(
+        context: Context,
+        lm: LocationManager,
+        provider: String
+    ): Location? = suspendCancellableCoroutine { cont ->
+        val signal = CancellationSignal()
+        cont.invokeOnCancellation { signal.cancel() }
         try {
-            @Suppress("DEPRECATION")
-            val results = Geocoder(context, Locale.getDefault()).getFromLocation(lat, lng, 1)
-            val addr = results?.firstOrNull()
+            LocationManagerCompat.getCurrentLocation(
+                lm,
+                provider,
+                signal,
+                ContextCompat.getMainExecutor(context)
+            ) { loc ->
+                if (cont.isActive) cont.resume(loc)
+            }
+        } catch (_: Throwable) {
+            if (cont.isActive) cont.resume(null)
+        }
+    }
+
+    private suspend fun resolveAddressLabel(context: Context, lat: Double, lng: Double): String = withContext(Dispatchers.IO) {
+        val fallback = "%.5f, %.5f".format(Locale.US, lat, lng)
+        try {
+            val geocoder = Geocoder(context, Locale.getDefault())
+            val addr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                withTimeoutOrNull(2500L) {
+                    suspendCancellableCoroutine { cont ->
+                        try {
+                            geocoder.getFromLocation(lat, lng, 1) { addresses ->
+                                if (cont.isActive) cont.resume(addresses.firstOrNull())
+                            }
+                        } catch (_: Throwable) {
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                geocoder.getFromLocation(lat, lng, 1)?.firstOrNull()
+            }
+
             if (addr != null) {
                 listOfNotNull(addr.featureName, addr.subLocality, addr.locality, addr.countryName)
                     .distinct()
                     .take(3)
                     .joinToString(", ")
-                    .ifBlank { "%.5f, %.5f".format(lat, lng) }
+                    .ifBlank { fallback }
             } else {
-                "%.5f, %.5f".format(lat, lng)
+                fallback
             }
-        } catch (_: Exception) {
-            "%.5f, %.5f".format(lat, lng)
+        } catch (_: Throwable) {
+            fallback
         }
     }
 
@@ -111,9 +166,13 @@ object LocationTrackerHelper {
         val intent = Intent(Intent.ACTION_VIEW, geoUri)
         try {
             context.startActivity(intent)
-        } catch (_: Exception) {
-            val webUri = Uri.parse("https://maps.google.com/?q=$lat,$lng")
-            context.startActivity(Intent(Intent.ACTION_VIEW, webUri))
+        } catch (_: Throwable) {
+            try {
+                val webUri = Uri.parse("https://maps.google.com/?q=$lat,$lng")
+                context.startActivity(Intent(Intent.ACTION_VIEW, webUri))
+            } catch (_: Throwable) {
+                Toast.makeText(context, "No maps or browser app found on device", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 }

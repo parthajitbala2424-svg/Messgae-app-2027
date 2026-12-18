@@ -678,7 +678,7 @@ fun MainAppScreen(
                     quickTemplates = quickTemplates,
                     onAddQuickTemplate = { phrase -> quickTemplates = quickTemplatesPrefs.addTemplate(phrase) },
                     onRemoveQuickTemplate = { phrase -> quickTemplates = quickTemplatesPrefs.removeTemplate(phrase) },
-                    onSendMessage = { text, fileData, fileName, fileType, fileSize, duration, replyTo, forwarded, spoiler, silent ->
+                    onSendMessage = { text, fileData, fileName, fileType, fileSize, duration, replyTo, forwarded, spoiler, silent, viewOnce ->
                         if (!silent) {
                             SoundEffectsEngine.playMessageSent(notifConfig.sendReceiveSfxEnabled)
                         }
@@ -695,8 +695,12 @@ fun MainAppScreen(
                             replyTo = replyTo,
                             forwarded = forwarded,
                             spoiler = spoiler,
-                            silent = silent
+                            silent = silent,
+                            viewOnce = viewOnce
                         )
+                    },
+                    onMarkViewOnceOpened = { msgId ->
+                        chatRepository.markViewOnceOpened(screen.chatId, msgId)
                     },
                     onSendPoll = { question, options ->
                         SoundEffectsEngine.playMessageSent(notifConfig.sendReceiveSfxEnabled)
@@ -983,6 +987,8 @@ fun MainAppScreen(
                                     },
                                     onOpenQrScanner = { showQrScanner = true },
                                     onOpenSavedVault = handleOpenSavedVault,
+                                    chatsForBackup = chats,
+                                    chatRepository = chatRepository,
                                     compressAvatar = { uri -> chatRepository.compressAvatarToBase64(context, uri) },
                                     onUpdateProfile = { newName, newUsername, newPhone, newInstagram, newBio, newPhotoUrl, online, receipts, showOnline ->
                                         val updated = fallbackProfile.copy(
@@ -1358,6 +1364,12 @@ fun MainAppScreen(
             },
             onGenerateAiRecap = { title, participants, msgs ->
                 chatRepository.generateMeetingRecapWithAi(title, participants, msgs)
+            },
+            onSendReaction = { emoji ->
+                chatRepository.sendMeetingReaction(meeting.id, currentUserName, emoji)
+            },
+            onSetScreenSharing = { active ->
+                chatRepository.setMeetingScreenSharing(meeting.id, if (active) currentUserId else "")
             },
             strokes = meetingStrokes,
             onAddStroke = { colorArgb, strokeWidth, points ->

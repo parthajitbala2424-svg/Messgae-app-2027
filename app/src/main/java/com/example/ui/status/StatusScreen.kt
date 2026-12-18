@@ -1,8 +1,6 @@
 package com.example.ui.status
 
-import android.graphics.BitmapFactory
 import android.net.Uri
-import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.model.StatusStory
+import com.example.util.BitmapSafeUtils
 import com.example.model.UserProfile
 import com.example.ui.components.ChatWaveMainHeader
 import com.example.ui.components.HeaderFrostedIconButton
@@ -358,10 +357,7 @@ fun StatusScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     val bmp = remember(imgB64) {
-                        try {
-                            val bytes = Base64.decode(imgB64, Base64.DEFAULT)
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                        } catch (_: Exception) { null }
+                        BitmapSafeUtils.decodeBase64Safe(imgB64, maxDim = 720)?.asImageBitmap()
                     }
                     if (bmp != null) {
                         Image(
@@ -528,10 +524,7 @@ fun StatusScreen(
             ) {
                 if (story.imageData.isNotBlank()) {
                     val bmp = remember(story.imageData) {
-                        try {
-                            val bytes = Base64.decode(story.imageData, Base64.DEFAULT)
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                        } catch (_: Exception) { null }
+                        BitmapSafeUtils.decodeBase64Safe(story.imageData, maxDim = 1280)?.asImageBitmap()
                     }
                     if (bmp != null) {
                         Image(

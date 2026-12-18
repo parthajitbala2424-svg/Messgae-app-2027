@@ -1,5 +1,10 @@
 package com.example.ui.theme
 
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,20 +17,28 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.components.ChatWallpaperBackground
+import com.example.util.BitmapSafeUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -34,7 +47,29 @@ fun ThemeStudioSheet(
     onConfigChange: (AppAppearanceConfig) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    val galleryWallpaperPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val savedPath = withContext(Dispatchers.IO) {
+                    BitmapSafeUtils.saveWallpaperFromUri(context, uri)
+                }
+                if (!savedPath.isNullOrBlank()) {
+                    // Add cache-busting refresh if same path by copying or toggling path cleanly
+                    onConfigChange(config.copy(customWallpaperPath = savedPath))
+                    Toast.makeText(context, "Gallery chat wallpaper applied!", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Could not load selected image", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState
@@ -169,15 +204,71 @@ fun ThemeStudioSheet(
                 }
             }
 
-            // 3. Chat Wallpaper Style
+            // 3. Chat Wallpaper Style + Gallery Custom Photo
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Chat Wallpaper", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(ChatWallpaperStyle.entries) { style ->
                         FilterChip(
-                            selected = config.wallpaperStyle == style,
-                            onClick = { onConfigChange(config.copy(wallpaperStyle = style)) },
+                            selected = config.customWallpaperPath.isBlank() && config.wallpaperStyle == style,
+                            onClick = {
+                                BitmapSafeUtils.clearSavedWallpaper(context)
+                                onConfigChange(config.copy(wallpaperStyle = style, customWallpaperPath = ""))
+                            },
                             label = { Text(style.label) }
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            galleryWallpaperPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier.weight(1f).height(48.dp)
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            if (config.customWallpaperPath.isNotBlank()) "Change Gallery Photo" else "Set Photo from Gallery",
+                            maxLines = 1
+                        )
+                    }
+
+                    if (config.customWallpaperPath.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                BitmapSafeUtils.clearSavedWallpaper(context)
+                                onConfigChange(config.copy(customWallpaperPath = ""))
+                            },
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = "Reset Wallpaper", modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Reset")
+                        }
+                    }
+                }
+
+                if (config.customWallpaperPath.isNotBlank()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Wallpaper Dimming", style = MaterialTheme.typography.labelMedium)
+                            Text("${(config.wallpaperDim * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        }
+                        Slider(
+                            value = config.wallpaperDim,
+                            onValueChange = { onConfigChange(config.copy(wallpaperDim = it)) },
+                            valueRange = 0.05f..0.75f
                         )
                     }
                 }

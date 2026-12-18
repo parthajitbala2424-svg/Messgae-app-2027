@@ -3,9 +3,8 @@ package com.example.ui.profile
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.graphics.BitmapFactory
 import android.net.Uri
-import android.util.Base64
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,7 +47,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.BuildConfig
+import com.example.data.ChatBackupManager
+import com.example.data.ChatRepository
 import com.example.data.NotificationSettingsConfig
+import com.example.model.ChatThread
 import com.example.model.UserProfile
 import com.example.ui.components.ChatWaveMainHeader
 import com.example.ui.components.FuturisticAvatarPresets
@@ -58,6 +60,10 @@ import com.example.ui.components.UserAvatar
 import com.example.ui.theme.AppAppearanceConfig
 import com.example.ui.theme.DarkModeOption
 import com.example.ui.theme.LocalChatWaveColors
+import com.example.util.AdaptiveNetworkMonitor
+import com.example.util.BitmapSafeUtils
+import com.example.util.CrashGuard
+import com.example.util.NetworkOverrideMode
 import com.example.util.SocialBridge
 import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.launch
@@ -81,6 +87,8 @@ fun ProfileScreen(
     onDisableAppLock: () -> Unit = {},
     onOpenQrScanner: () -> Unit = {},
     onOpenSavedVault: () -> Unit = {},
+    chatsForBackup: List<ChatThread> = emptyList(),
+    chatRepository: ChatRepository? = null,
     compressAvatar: suspend (Uri) -> String?,
     onUpdateProfile: suspend (
         name: String,
@@ -122,6 +130,22 @@ fun ProfileScreen(
     var showAvatarSheet by remember { mutableStateOf(false) }
     var showDpPreview by remember { mutableStateOf(false) }
     var showQrPassDialog by remember { mutableStateOf(false) }
+    var showBackupSheet by remember { mutableStateOf(false) }
+    var showCrashDialog by remember { mutableStateOf(false) }
+
+    val backupManager = remember(context) { ChatBackupManager(context) }
+    var backupGmail by remember(user.email) { mutableStateOf(backupManager.getBackupGmail(user.email ?: "")) }
+    var backupSummary by remember { mutableStateOf(backupManager.getLastBackupSummary()) }
+    var lastExportedFile by remember { mutableStateOf<java.io.File?>(null) }
+    var isBackingUp by remember { mutableStateOf(false) }
+
+    val networkMonitor = remember(context) { AdaptiveNetworkMonitor(context) }
+    val networkStatus by networkMonitor.status.collectAsState()
+    DisposableEffect(Unit) {
+        networkMonitor.start()
+        onDispose { networkMonitor.stop() }
+    }
+    var crashReport by remember { mutableStateOf(CrashGuard.getLastCrashReport(context)) }
 
     fun saveAllFields(
         newPhoto: String = photoUrl,
@@ -544,6 +568,90 @@ fun ProfileScreen(
                     }
                 }
 
+                // Gmail & Cloud Backup Card
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showBackupSheet = true }
+                        .testTag("open_gmail_backup_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFEA4335).copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Backup, contentDescription = null, tint = Color(0xFFEA4335))
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Gmail & Cloud Backup",
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = if (backupGmail.isNotBlank()) "Gmail: $backupGmail • $backupSummary" else backupSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Open Backup")
+                    }
+                }
+
+                // Adaptive Network & Data Saver Mode Card
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.DataSaverOn, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text("Adaptive Network & Data Saver", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        text = "${networkStatus.transportLabel} • ${networkStatus.effectiveTier.shortBadge}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            NetworkOverrideMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = networkStatus.overrideMode == mode,
+                                    onClick = { networkMonitor.setOverrideMode(mode) },
+                                    label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // App Updates Card
                 Card(
                     modifier = Modifier
@@ -580,7 +688,7 @@ fun ProfileScreen(
                                 style = MaterialTheme.typography.titleMedium
                             )
                             Text(
-                                text = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) • GitHub OTA",
+                                text = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) • In-App OTA",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -592,6 +700,52 @@ fun ProfileScreen(
                             Spacer(modifier = Modifier.width(6.dp))
                         }
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Check Updates")
+                    }
+                }
+
+                // App Health & Crash Guard Diagnostics Card
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showCrashDialog = true },
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (crashReport.isNullOrBlank()) Color(0xFF10B981).copy(alpha = 0.30f) else MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (crashReport.isNullOrBlank()) Color(0xFF10B981).copy(alpha = 0.15f)
+                                    else MaterialTheme.colorScheme.error.copy(alpha = 0.15f)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (crashReport.isNullOrBlank()) Icons.Default.HealthAndSafety else Icons.Default.BugReport,
+                                contentDescription = null,
+                                tint = if (crashReport.isNullOrBlank()) Color(0xFF10B981) else MaterialTheme.colorScheme.error
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("App Health & Stability Guard", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = if (crashReport.isNullOrBlank()) "Healthy • CrashGuard active (0 crashes logged)" else "Previous crash report captured • Tap to inspect",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (crashReport.isNullOrBlank()) Color(0xFF10B981) else MaterialTheme.colorScheme.error,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Diagnostics")
                     }
                 }
 
@@ -963,10 +1117,7 @@ fun ProfileScreen(
                     )
                 } else if (!trimmed.startsWith("avatar_preset:") && trimmed.isNotBlank()) {
                     val bmp = remember(trimmed) {
-                        try {
-                            val b = Base64.decode(trimmed.substringAfter(","), Base64.DEFAULT)
-                            BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap()
-                        } catch (_: Exception) { null }
+                        BitmapSafeUtils.decodeBase64Safe(trimmed, maxDim = 1080)?.asImageBitmap()
                     }
                     if (bmp != null) {
                         Image(
@@ -1120,6 +1271,195 @@ fun ProfileScreen(
             onEnablePin = onEnableAppLock,
             onDisablePin = onDisableAppLock,
             onDismiss = { showPinSetupDialog = false }
+        )
+    }
+
+    if (showBackupSheet) {
+        val importBackupLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            if (uri != null) {
+                scope.launch {
+                    isBackingUp = true
+                    val res = backupManager.restoreFromBackupUri(
+                        uri = uri,
+                        currentAppearance = appearanceConfig,
+                        onApplyAppearance = onUpdateAppearance
+                    )
+                    isBackingUp = false
+                    snackbarHostState.showSnackbar(res.message)
+                }
+            }
+        }
+
+        ModalBottomSheet(
+            onDismissRequest = { showBackupSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Gmail & Cloud Data Backup", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    text = backupSummary,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                OutlinedTextField(
+                    value = backupGmail,
+                    onValueChange = { backupGmail = it },
+                    label = { Text("Backup Gmail Address") },
+                    placeholder = { Text("yourname@gmail.com") },
+                    leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    enabled = !isBackingUp && chatRepository != null,
+                    onClick = {
+                        val repo = chatRepository ?: return@Button
+                        scope.launch {
+                            isBackingUp = true
+                            val res = backupManager.createAndSyncBackup(
+                                uid = user.uid,
+                                userName = displayName.ifBlank { "ChatWave User" },
+                                gmailEmail = backupGmail,
+                                appearance = appearanceConfig,
+                                chats = chatsForBackup,
+                                chatRepository = repo
+                            )
+                            isBackingUp = false
+                            if (res.success) {
+                                lastExportedFile = res.backupFile
+                                backupSummary = backupManager.getLastBackupSummary()
+                            }
+                            snackbarHostState.showSnackbar(res.message)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
+                    Icon(Icons.Default.CloudUpload, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(if (isBackingUp) "Creating Backup..." else "Backup Now (Cloud + File)", fontWeight = FontWeight.Bold)
+                }
+
+                FilledTonalButton(
+                    enabled = !isBackingUp && chatRepository != null,
+                    onClick = {
+                        val repo = chatRepository ?: return@FilledTonalButton
+                        scope.launch {
+                            val existing = lastExportedFile?.takeIf { it.exists() } ?: run {
+                                isBackingUp = true
+                                val res = backupManager.createAndSyncBackup(
+                                    uid = user.uid,
+                                    userName = displayName.ifBlank { "ChatWave User" },
+                                    gmailEmail = backupGmail,
+                                    appearance = appearanceConfig,
+                                    chats = chatsForBackup,
+                                    chatRepository = repo
+                                )
+                                isBackingUp = false
+                                lastExportedFile = res.backupFile
+                                backupSummary = backupManager.getLastBackupSummary()
+                                res.backupFile
+                            }
+                            if (existing != null && existing.exists()) {
+                                val launched = backupManager.shareBackupViaGmail(existing, backupGmail)
+                                if (!launched) {
+                                    Toast.makeText(context, "Could not launch Gmail / Email client", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
+                    Icon(Icons.Default.Email, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Send Backup Archive to Gmail", fontWeight = FontWeight.Bold)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        enabled = !isBackingUp,
+                        onClick = {
+                            scope.launch {
+                                isBackingUp = true
+                                val res = backupManager.restoreFromCloud(
+                                    uid = user.uid,
+                                    currentAppearance = appearanceConfig,
+                                    onApplyAppearance = onUpdateAppearance
+                                )
+                                isBackingUp = false
+                                snackbarHostState.showSnackbar(res.message)
+                            }
+                        },
+                        modifier = Modifier.weight(1f).height(48.dp)
+                    ) {
+                        Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Restore Cloud", maxLines = 1)
+                    }
+
+                    OutlinedButton(
+                        enabled = !isBackingUp,
+                        onClick = { importBackupLauncher.launch(arrayOf("*/*")) },
+                        modifier = Modifier.weight(1f).height(48.dp)
+                    ) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Import File", maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCrashDialog) {
+        AlertDialog(
+            onDismissRequest = { showCrashDialog = false },
+            title = { Text("App Health & Diagnostics") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (crashReport.isNullOrBlank()) {
+                            "CrashGuard is actively protecting background services, image decoders, Firestore streams, and WebRTC calls. Zero crashes recorded."
+                        } else {
+                            crashReport!!
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState())
+                    )
+                }
+            },
+            confirmButton = {
+                if (!crashReport.isNullOrBlank()) {
+                    TextButton(onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("Crash Report", crashReport))
+                        Toast.makeText(context, "Diagnostics copied", Toast.LENGTH_SHORT).show()
+                    }) { Text("Copy Log") }
+                } else {
+                    TextButton(onClick = { showCrashDialog = false }) { Text("OK") }
+                }
+            },
+            dismissButton = {
+                if (!crashReport.isNullOrBlank()) {
+                    TextButton(onClick = {
+                        CrashGuard.clearLastCrashReport(context)
+                        crashReport = null
+                        showCrashDialog = false
+                    }) { Text("Clear Log") }
+                }
+            }
         )
     }
 }

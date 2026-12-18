@@ -24,7 +24,9 @@ data class ChatWaveColors(
     val wallpaperStyle: ChatWallpaperStyle,
     val bubbleStyle: BubbleCornerStyle,
     val messageFontScale: Float,
-    val isDark: Boolean
+    val isDark: Boolean,
+    val customWallpaperPath: String = "",
+    val wallpaperDim: Float = 0.30f
 )
 
 val LocalChatWaveColors = staticCompositionLocalOf {
@@ -42,7 +44,9 @@ val LocalChatWaveColors = staticCompositionLocalOf {
         wallpaperStyle = ChatWallpaperStyle.AURORA,
         bubbleStyle = BubbleCornerStyle.TELEGRAM,
         messageFontScale = 1.0f,
-        isDark = false
+        isDark = false,
+        customWallpaperPath = "",
+        wallpaperDim = 0.30f
     )
 }
 
@@ -120,7 +124,9 @@ fun MyApplicationTheme(
             wallpaperStyle = appearanceConfig.wallpaperStyle,
             bubbleStyle = appearanceConfig.bubbleStyle,
             messageFontScale = appearanceConfig.messageFontScale,
-            isDark = true
+            isDark = true,
+            customWallpaperPath = appearanceConfig.customWallpaperPath,
+            wallpaperDim = appearanceConfig.wallpaperDim
         )
     } else {
         ChatWaveColors(
@@ -136,7 +142,9 @@ fun MyApplicationTheme(
             wallpaperStyle = appearanceConfig.wallpaperStyle,
             bubbleStyle = appearanceConfig.bubbleStyle,
             messageFontScale = appearanceConfig.messageFontScale,
-            isDark = false
+            isDark = false,
+            customWallpaperPath = appearanceConfig.customWallpaperPath,
+            wallpaperDim = appearanceConfig.wallpaperDim
         )
     }
 
