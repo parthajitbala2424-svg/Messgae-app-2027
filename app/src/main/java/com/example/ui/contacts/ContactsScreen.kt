@@ -489,9 +489,10 @@ private fun CallLogItemCard(
         )
     }
 
+    val callTimeFmt = remember { SimpleDateFormat("MMM d, hh:mm a", Locale.getDefault()) }
     val timeStr = remember(call.createdAt) {
         call.createdAt?.toDate()?.let {
-            SimpleDateFormat("MMM d, hh:mm a", Locale.getDefault()).format(it)
+            callTimeFmt.format(it)
         } ?: "Just now"
     }
 

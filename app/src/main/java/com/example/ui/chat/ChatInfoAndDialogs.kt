@@ -1,5 +1,6 @@
 package com.example.ui.chat
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -10,6 +11,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -258,11 +260,15 @@ fun ChatVaultInfoSheet(
     onOpenImage: (ChatMessage) -> Unit,
     onOpenUrl: (String) -> Unit,
     onAddMember: suspend (UserProfile) -> Unit,
-    onRenameGroup: suspend (String) -> Unit
+    onRenameGroup: suspend (String) -> Unit,
+    blockedUserIds: List<String> = emptyList(),
+    onToggleBlockUser: suspend (targetUid: String, currentlyBlocked: Boolean) -> Unit = { _, _ -> },
+    onLeaveGroup: suspend () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var selectedTab by remember { mutableStateOf(0) }
+    var showLeaveGroupConfirm by remember { mutableStateOf(false) }
     val tabs = listOf("Media", "Files", "Links", "Starred", "Info")
 
     val imageMsgs = remember(messages) { messages.filter { !it.deleted && it.fileType == "image" && it.fileData.isNotBlank() } }
@@ -387,12 +393,10 @@ fun ChatVaultInfoSheet(
                             modifier = Modifier.heightIn(max = 340.dp)
                         ) {
                             items(imageMsgs, key = { it.id }) { img ->
-                                val bmp = remember(img.fileData) {
-                                    BitmapSafeUtils.decodeBase64Safe(img.fileData, maxDim = 360)
-                                }
+                                val bmp = BitmapSafeUtils.rememberBase64ImageBitmap(img.fileData, maxDim = 360)
                                 if (bmp != null) {
                                     Image(
-                                        bitmap = bmp.asImageBitmap(),
+                                        bitmap = bmp,
                                         contentDescription = "Shared photo",
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
@@ -564,6 +568,44 @@ fun ChatVaultInfoSheet(
                             }
                         }
 
+                        if (chatThread?.group == true) {
+                            item {
+                                OutlinedButton(
+                                    onClick = { showLeaveGroupConfirm = true },
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Leave Group")
+                                }
+                            }
+                        } else if (chatThread?.aiChat != true && chatThread?.savedVault != true && otherUid != null) {
+                            val isBlocked = otherUid in blockedUserIds
+                            item {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            onToggleBlockUser(otherUid, isBlocked)
+                                        }
+                                    },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = if (isBlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                    ),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        (if (isBlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error).copy(alpha = 0.6f)
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(if (isBlocked) Icons.Default.CheckCircle else Icons.Default.Block, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(if (isBlocked) "Unblock $chatTitle" else "Block $chatTitle")
+                                }
+                            }
+                        }
+
                         if (chatThread != null) {
                             items(chatThread.participants) { uid ->
                                 val liveUser = allUsers.firstOrNull { it.uid == uid }
@@ -580,6 +622,29 @@ fun ChatVaultInfoSheet(
                 }
             }
         }
+    }
+
+    if (showLeaveGroupConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLeaveGroupConfirm = false },
+            title = { Text("Leave \"$chatTitle\"?") },
+            text = { Text("You will stop receiving new messages from this group unless another member adds you back.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLeaveGroupConfirm = false
+                        scope.launch {
+                            onDismiss()
+                            onLeaveGroup()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Leave Group") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLeaveGroupConfirm = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showAddMemberDialog && chatThread != null) {

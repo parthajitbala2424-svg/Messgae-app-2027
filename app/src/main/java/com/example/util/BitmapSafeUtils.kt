@@ -6,6 +6,15 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import android.util.Log
+import android.util.LruCache
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -13,8 +22,32 @@ import java.io.FileOutputStream
 object BitmapSafeUtils {
     private const val TAG = "BitmapSafeUtils"
 
+    private val memoryCache: LruCache<String, Bitmap> by lazy {
+        val maxKb = ((Runtime.getRuntime().maxMemory() / 1024L) / 8L).toInt().coerceIn(8 * 1024, 24 * 1024)
+        object : LruCache<String, Bitmap>(maxKb) {
+            override fun sizeOf(key: String, bitmap: Bitmap): Int {
+                return (bitmap.byteCount / 1024).coerceAtLeast(1)
+            }
+        }
+    }
+
+    private fun cacheKey(raw: String, maxDim: Int): String =
+        "${maxDim}_${raw.length}_${raw.hashCode()}_${raw.take(24)}_${raw.takeLast(16)}"
+
+    fun getCachedBase64Bitmap(base64: String, maxDim: Int = 1024): Bitmap? {
+        if (base64.isBlank()) return null
+        return memoryCache.get(cacheKey(base64, maxDim))?.takeIf { !it.isRecycled }
+    }
+
+    fun getCachedFileBitmap(path: String, maxDim: Int = 1440): Bitmap? {
+        if (path.isBlank()) return null
+        return memoryCache.get("file_${maxDim}_$path")?.takeIf { !it.isRecycled }
+    }
+
     fun decodeBase64Safe(base64: String, maxDim: Int = 1024): Bitmap? {
         if (base64.isBlank()) return null
+        val key = cacheKey(base64, maxDim)
+        memoryCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
         return try {
             val clean = if (base64.startsWith("data:image", ignoreCase = true)) {
                 base64.substringAfter("base64,", base64)
@@ -30,7 +63,9 @@ object BitmapSafeUtils {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.RGB_565
             }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.also { bmp ->
+                memoryCache.put(key, bmp)
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "decodeBase64Safe failed: ${t.message}")
             null
@@ -39,6 +74,8 @@ object BitmapSafeUtils {
 
     fun decodeFileSafe(path: String, maxDim: Int = 1440): Bitmap? {
         if (path.isBlank()) return null
+        val key = "file_${maxDim}_$path"
+        memoryCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
         return try {
             val file = File(path)
             if (!file.exists() || !file.canRead()) return null
@@ -49,7 +86,9 @@ object BitmapSafeUtils {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            BitmapFactory.decodeFile(path, opts)
+            BitmapFactory.decodeFile(path, opts)?.also { bmp ->
+                memoryCache.put(key, bmp)
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "decodeFileSafe failed: ${t.message}")
             null
@@ -143,5 +182,49 @@ object BitmapSafeUtils {
             }
         }
         return inSampleSize.coerceAtLeast(1)
+    }
+
+    @Composable
+    fun rememberBase64ImageBitmap(base64: String, maxDim: Int = 1024): ImageBitmap? {
+        val initial = remember(base64, maxDim) {
+            getCachedBase64Bitmap(base64, maxDim)?.asImageBitmap()
+        }
+        val state by produceState<ImageBitmap?>(initialValue = initial, key1 = base64, key2 = maxDim) {
+            if (base64.isBlank()) {
+                value = null
+                return@produceState
+            }
+            val cached = getCachedBase64Bitmap(base64, maxDim)
+            if (cached != null) {
+                value = cached.asImageBitmap()
+            } else {
+                value = withContext(Dispatchers.Default) {
+                    decodeBase64Safe(base64, maxDim)?.asImageBitmap()
+                }
+            }
+        }
+        return state
+    }
+
+    @Composable
+    fun rememberFileImageBitmap(path: String, maxDim: Int = 1440): ImageBitmap? {
+        val initial = remember(path, maxDim) {
+            getCachedFileBitmap(path, maxDim)?.asImageBitmap()
+        }
+        val state by produceState<ImageBitmap?>(initialValue = initial, key1 = path, key2 = maxDim) {
+            if (path.isBlank()) {
+                value = null
+                return@produceState
+            }
+            val cached = getCachedFileBitmap(path, maxDim)
+            if (cached != null) {
+                value = cached.asImageBitmap()
+            } else {
+                value = withContext(Dispatchers.IO) {
+                    decodeFileSafe(path, maxDim)?.asImageBitmap()
+                }
+            }
+        }
+        return state
     }
 }

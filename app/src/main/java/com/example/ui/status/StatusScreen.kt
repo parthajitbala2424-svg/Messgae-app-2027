@@ -296,9 +296,10 @@ fun StatusScreen(
                         val livePhoto = allUsers.firstOrNull { it.uid == latest.userId }?.photoUrl?.takeIf { it.isNotBlank() } ?: latest.userPhoto
                         val allViewed = userStories.all { currentUser.uid in it.viewedBy }
                         val ringColor = if (allViewed) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary
-                        val timeStr = latest.createdAt?.toDate()?.let {
-                            SimpleDateFormat("hh:mm a", Locale.getDefault()).format(it)
-                        } ?: "Just now"
+                        val timeFmt = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
+                        val timeStr = remember(latest.createdAt) {
+                            latest.createdAt?.toDate()?.let { timeFmt.format(it) } ?: "Just now"
+                        }
 
                         Card(
                             shape = RoundedCornerShape(16.dp),
@@ -356,9 +357,7 @@ fun StatusScreen(
             title = { Text("Share Photo Story") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    val bmp = remember(imgB64) {
-                        BitmapSafeUtils.decodeBase64Safe(imgB64, maxDim = 720)?.asImageBitmap()
-                    }
+                    val bmp = BitmapSafeUtils.rememberBase64ImageBitmap(imgB64, maxDim = 720)
                     if (bmp != null) {
                         Image(
                             bitmap = bmp,
@@ -523,9 +522,7 @@ fun StatusScreen(
                     }
             ) {
                 if (story.imageData.isNotBlank()) {
-                    val bmp = remember(story.imageData) {
-                        BitmapSafeUtils.decodeBase64Safe(story.imageData, maxDim = 1280)?.asImageBitmap()
-                    }
+                    val bmp = BitmapSafeUtils.rememberBase64ImageBitmap(story.imageData, maxDim = 1280)
                     if (bmp != null) {
                         Image(
                             bitmap = bmp,
@@ -591,9 +588,10 @@ fun StatusScreen(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(story.userName, color = Color.White, fontWeight = FontWeight.Bold)
-                            val timeStr = story.createdAt?.toDate()?.let {
-                                SimpleDateFormat("hh:mm a", Locale.getDefault()).format(it)
-                            } ?: ""
+                            val deckTimeFmt = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
+                            val timeStr = remember(story.createdAt) {
+                                story.createdAt?.toDate()?.let { deckTimeFmt.format(it) } ?: ""
+                            }
                             Text(
                                 text = "$timeStr • ${idx + 1}/${stories.size}",
                                 color = Color.White.copy(alpha = 0.78f),

@@ -32,12 +32,10 @@ fun ChatWallpaperBackground(
     val patternAlpha = if (chatColors.isDark) 0.10f else 0.08f
     val softGlowAlpha = if (chatColors.isDark) 0.16f else 0.12f
 
-    val customBitmap = remember(chatColors.customWallpaperPath) {
-        if (chatColors.customWallpaperPath.isNotBlank()) {
-            BitmapSafeUtils.decodeFileSafe(chatColors.customWallpaperPath, maxDim = 1440)?.asImageBitmap()
-        } else {
-            null
-        }
+    val customBitmap = if (chatColors.customWallpaperPath.isNotBlank()) {
+        BitmapSafeUtils.rememberFileImageBitmap(chatColors.customWallpaperPath, maxDim = 1440)
+    } else {
+        null
     }
 
     if (customBitmap != null) {

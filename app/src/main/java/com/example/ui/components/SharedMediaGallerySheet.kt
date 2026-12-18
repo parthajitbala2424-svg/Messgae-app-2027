@@ -98,12 +98,10 @@ fun SharedMediaGallerySheet(
                             modifier = Modifier.fillMaxSize()
                         ) {
                             items(mediaMsgs, key = { it.id }) { msg ->
-                                val bmp = remember(msg.fileData) {
-                                    BitmapSafeUtils.decodeBase64Safe(msg.fileData, maxDim = 360)
-                                }
+                                val bmp = BitmapSafeUtils.rememberBase64ImageBitmap(msg.fileData, maxDim = 360)
                                 if (bmp != null) {
                                     Image(
-                                        bitmap = bmp.asImageBitmap(),
+                                        bitmap = bmp,
                                         contentDescription = "Shared photo",
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
@@ -207,15 +205,13 @@ fun SharedMediaGallerySheet(
     }
 
     zoomImageBase64?.let { b64 ->
-        val bmp = remember(b64) {
-            BitmapSafeUtils.decodeBase64Safe(b64, maxDim = 1280)
-        }
+        val bmp = BitmapSafeUtils.rememberBase64ImageBitmap(b64, maxDim = 1280)
         if (bmp != null) {
             Dialog(onDismissRequest = { zoomImageBase64 = null }) {
                 Card(shape = RoundedCornerShape(18.dp)) {
                     Box {
                         Image(
-                            bitmap = bmp.asImageBitmap(),
+                            bitmap = bmp,
                             contentDescription = "Zoomed photo",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp)

@@ -555,14 +555,13 @@ private fun ChannelPostCard(
     onReact: (String) -> Unit,
     onVote: (Long) -> Unit
 ) {
+    val timeFmt = remember { SimpleDateFormat("MMM d • hh:mm a", Locale.getDefault()) }
     val timeStr = remember(post.timestamp) {
-        post.timestamp?.toDate()?.let { SimpleDateFormat("MMM d • hh:mm a", Locale.getDefault()).format(it) } ?: "Just now"
+        post.timestamp?.toDate()?.let { timeFmt.format(it) } ?: "Just now"
     }
-    val decodedBitmap = remember(post.imageData) {
-        if (post.imageData.isNotBlank()) {
-            BitmapSafeUtils.decodeBase64Safe(post.imageData, maxDim = 1024)
-        } else null
-    }
+    val decodedBitmap = if (post.imageData.isNotBlank()) {
+        BitmapSafeUtils.rememberBase64ImageBitmap(post.imageData, maxDim = 1024)
+    } else null
 
     Card(shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -577,7 +576,7 @@ private fun ChannelPostCard(
 
             if (decodedBitmap != null) {
                 Image(
-                    bitmap = decodedBitmap.asImageBitmap(),
+                    bitmap = decodedBitmap,
                     contentDescription = "Broadcast photo",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).clip(RoundedCornerShape(14.dp))

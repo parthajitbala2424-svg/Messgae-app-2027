@@ -613,6 +613,43 @@ class ChatRepository(context: Context) {
             .await()
     }
 
+    suspend fun leaveGroupChat(chatId: String, userId: String, userName: String) {
+        if (chatId.isBlank() || userId.isBlank()) return
+        val ref = firestore.collection("chats").document(chatId)
+        val snap = ref.get().await()
+        val participants = (snap.get("participants") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+        if (userId !in participants) return
+        val currentAdmin = snap.getString("adminId").orEmpty()
+        val remaining = participants.filter { it != userId }
+        val updates = mutableMapOf<String, Any>(
+            "participants" to FieldValue.arrayRemove(userId),
+            "participantNames.$userId" to FieldValue.delete(),
+            "participantPhotos.$userId" to FieldValue.delete(),
+            "unreadCounts.$userId" to FieldValue.delete(),
+            "pinnedBy" to FieldValue.arrayRemove(userId),
+            "mutedBy" to FieldValue.arrayRemove(userId),
+            "lastMessage" to "${userName.ifBlank { "Member" }} left the group",
+            "lastSenderId" to userId,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (currentAdmin == userId && remaining.isNotEmpty()) {
+            updates["adminId"] = remaining.first()
+        }
+        ref.update(updates).await()
+    }
+
+    suspend fun toggleBlockUser(currentUid: String, targetUid: String, currentlyBlocked: Boolean) {
+        if (currentUid.isBlank() || targetUid.isBlank() || currentUid == targetUid) return
+        val op = if (currentlyBlocked) {
+            FieldValue.arrayRemove(targetUid)
+        } else {
+            FieldValue.arrayUnion(targetUid)
+        }
+        firestore.collection("users").document(currentUid)
+            .update("blockedUserIds", op)
+            .await()
+    }
+
     suspend fun addGroupTopic(chatId: String, topicName: String) {
         val clean = topicName.trim().removePrefix("#").take(24)
         if (chatId.isBlank() || clean.isBlank()) return

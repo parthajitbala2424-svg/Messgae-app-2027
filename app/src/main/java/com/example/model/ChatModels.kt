@@ -20,6 +20,7 @@ data class UserProfile(
     val showReadReceipts: Boolean = true,
     val showOnlineStatus: Boolean = true,
     val e2eePublicKey: String = "",
+    val blockedUserIds: List<String> = emptyList(),
     val lastSeen: Timestamp? = null
 )
 

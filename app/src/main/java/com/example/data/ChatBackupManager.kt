@@ -205,12 +205,19 @@ class ChatBackupManager(
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            val gmailIntent = Intent(intent).apply { setPackage("com.google.android.gm") }
+            val gmailIntent = Intent(intent).apply {
+                setPackage("com.google.android.gm")
+            }
+            val chooser = Intent.createChooser(intent, "Send ChatWave Backup via Gmail")
+            if (context !is android.app.Activity) {
+                gmailIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
             val resolvedGmail = gmailIntent.resolveActivity(context.packageManager) != null
             if (resolvedGmail) {
                 context.startActivity(gmailIntent)
             } else {
-                context.startActivity(Intent.createChooser(intent, "Send ChatWave Backup via Gmail"))
+                context.startActivity(chooser)
             }
             true
         } catch (t: Throwable) {

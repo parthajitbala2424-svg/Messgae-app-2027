@@ -182,6 +182,8 @@ object InAppUpdateDownloader {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     context.startActivity(settingsIntent)
+                    _state.value = UpdateDownloadState.ReadyToInstall(apkFile, apkFile.nameWithoutExtension.removePrefix("ChatWave_"))
+                    return
                 }
             }
 

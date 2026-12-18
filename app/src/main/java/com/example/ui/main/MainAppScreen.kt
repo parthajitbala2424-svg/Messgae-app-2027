@@ -45,6 +45,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.AppLockPreferences
 import com.example.data.AppUpdatePreferences
+import com.example.data.ChatDraftPreferences
 import com.example.data.ChatRepository
 import com.example.data.CustomFoldersPreferences
 import com.example.data.NotificationSoundPreferences
@@ -215,11 +216,14 @@ fun MainAppScreen(
     var updateSettings by remember { mutableStateOf(updatePrefs.load()) }
     var latestUpdateResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
     var isCheckingUpdates by remember { mutableStateOf(false) }
+    val draftPrefs = remember { ChatDraftPreferences(context) }
+    var draftsMap by remember { mutableStateOf(draftPrefs.loadAllDrafts()) }
 
     val currentUserId = user.uid
     val currentUserName = userProfile?.name?.ifBlank { user.displayName ?: "User" } ?: (user.displayName ?: "User")
     val readReceiptsEnabled = userProfile?.showReadReceipts ?: true
     val onlineVisibilityEnabled = userProfile?.showOnlineStatus ?: true
+    val blockedUserIds = userProfile?.blockedUserIds.orEmpty()
 
     val notifPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -702,6 +706,8 @@ fun MainAppScreen(
         try {
             if (peer.uid.isBlank() || peer.uid == currentUserId || peer.uid == "chatwave_ai") {
                 snackbarHostState.showSnackbar("Calls are available for ChatWave user contacts.")
+            } else if (peer.uid in blockedUserIds) {
+                snackbarHostState.showSnackbar("Unblock ${peer.name.ifBlank { "this contact" }} first to call.")
             } else {
                 val resolvedChatId = existingChatId ?: chatRepository.getOrCreateChat(fallbackProfile, peer)
                 val created = chatRepository.startCallSession(
@@ -908,6 +914,29 @@ fun MainAppScreen(
                     onPinToHomeScreen = {
                         pinChatShortcut(screen.chatId, screen.title)
                     },
+                    initialDraft = draftsMap[screen.chatId].orEmpty(),
+                    onDraftChanged = { draftText ->
+                        draftPrefs.saveDraft(screen.chatId, draftText)
+                        val updated = draftsMap.toMutableMap()
+                        if (draftText.isBlank()) updated.remove(screen.chatId) else updated[screen.chatId] = draftText
+                        draftsMap = updated
+                    },
+                    blockedUserIds = blockedUserIds,
+                    onToggleBlockUser = { targetUid, currentlyBlocked ->
+                        chatRepository.toggleBlockUser(currentUserId, targetUid, currentlyBlocked)
+                        val nextBlocked = if (currentlyBlocked) {
+                            blockedUserIds - targetUid
+                        } else {
+                            (blockedUserIds + targetUid).distinct()
+                        }
+                        userProfile = fallbackProfile.copy(blockedUserIds = nextBlocked)
+                        snackbarHostState.showSnackbar(if (currentlyBlocked) "User unblocked" else "User blocked")
+                    },
+                    onLeaveGroup = {
+                        chatRepository.leaveGroupChat(screen.chatId, currentUserId, currentUserName)
+                        currentScreen = Screen.MainNav
+                        snackbarHostState.showSnackbar("Left group chat")
+                    },
                     onBack = { currentScreen = Screen.MainNav },
                     compressImage = { uri -> chatRepository.compressImageToBase64(context, uri) },
                     readAttachment = { uri -> chatRepository.readFileWithMetadata(context, uri) },
@@ -993,7 +1022,8 @@ fun MainAppScreen(
                                             val msg = if (chatId in updated) "Chat locked with PIN / Biometrics" else "Chat unlocked"
                                             scope.launch { snackbarHostState.showSnackbar(msg) }
                                         }
-                                    }
+                                    },
+                                    draftsMap = draftsMap
                                 )
                                 1 -> ChannelsScreen(
                                     currentUser = fallbackProfile,
@@ -1140,6 +1170,7 @@ fun MainAppScreen(
                                         scope.launch {
                                             ChatBackgroundService.syncState(context, enabled = false, isSignedIn = false)
                                             chatRepository.updatePresence(currentUserId, false)
+                                            cacheRepo.clearAllCache()
                                             onSignOut()
                                         }
                                     }

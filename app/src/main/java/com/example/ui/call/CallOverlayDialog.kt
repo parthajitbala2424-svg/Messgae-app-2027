@@ -321,9 +321,9 @@ fun CallOverlayDialog(
     val showLocalVideo = (isVideoCall && videoEnabled && hasCameraPerm || isScreenSharing) && (callSession.status == "active" || isCaller)
     val hasValidPeerSnapshot = peerSnapshot.isNotBlank() && peerVideoOn
 
-    val peerSnapshotBitmap = remember(peerSnapshot) {
-        if (peerSnapshot.isNotBlank()) BitmapSafeUtils.decodeBase64Safe(peerSnapshot, maxDim = 960) else null
-    }
+    val peerSnapshotBitmap = if (peerSnapshot.isNotBlank()) {
+        BitmapSafeUtils.rememberBase64ImageBitmap(peerSnapshot, maxDim = 960)
+    } else null
 
     Box(
         modifier = Modifier
@@ -349,7 +349,7 @@ fun CallOverlayDialog(
 
             if (!hasRemoteVideo && peerSnapshotBitmap != null && callSession.status == "active") {
                 Image(
-                    bitmap = peerSnapshotBitmap.asImageBitmap(),
+                    bitmap = peerSnapshotBitmap,
                     contentDescription = "Peer live video",
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop

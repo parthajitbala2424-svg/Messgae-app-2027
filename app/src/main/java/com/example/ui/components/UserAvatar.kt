@@ -113,12 +113,10 @@ fun UserAvatar(
             trimmedUrl.startsWith("file://", ignoreCase = true)
     }
 
-    val decodedBase64Bitmap = remember(trimmedUrl, isRemoteUrl, preset) {
-        if (trimmedUrl.isBlank() || isRemoteUrl || preset != null) {
-            null
-        } else {
-            BitmapSafeUtils.decodeBase64Safe(trimmedUrl, maxDim = 256)?.asImageBitmap()
-        }
+    val decodedBase64Bitmap = if (trimmedUrl.isBlank() || isRemoteUrl || preset != null) {
+        null
+    } else {
+        BitmapSafeUtils.rememberBase64ImageBitmap(trimmedUrl, maxDim = 256)
     }
 
     var remoteFailed by remember(trimmedUrl) { mutableStateOf(false) }

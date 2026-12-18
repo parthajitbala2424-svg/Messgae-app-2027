@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.util.BitmapSafeUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private data class EditorStroke(
     val color: Color,
@@ -56,7 +58,14 @@ fun PhotoMarkupEditorDialog(
     onDismiss: () -> Unit
 ) {
     var baseBitmap by remember(initialBase64) {
-        mutableStateOf(BitmapSafeUtils.decodeBase64Safe(initialBase64, maxDim = 1080))
+        mutableStateOf(BitmapSafeUtils.getCachedBase64Bitmap(initialBase64, maxDim = 1080))
+    }
+    LaunchedEffect(initialBase64) {
+        if (baseBitmap == null) {
+            baseBitmap = withContext(Dispatchers.Default) {
+                BitmapSafeUtils.decodeBase64Safe(initialBase64, maxDim = 1080)
+            }
+        }
     }
     var strokes by remember { mutableStateOf<List<EditorStroke>>(emptyList()) }
     var activePoints by remember { mutableStateOf<List<Offset>>(emptyList()) }

@@ -1238,9 +1238,7 @@ fun ProfileScreen(
                         modifier = Modifier.fillMaxWidth().padding(24.dp)
                     )
                 } else if (!trimmed.startsWith("avatar_preset:") && trimmed.isNotBlank()) {
-                    val bmp = remember(trimmed) {
-                        BitmapSafeUtils.decodeBase64Safe(trimmed, maxDim = 1080)?.asImageBitmap()
-                    }
+                    val bmp = BitmapSafeUtils.rememberBase64ImageBitmap(trimmed, maxDim = 1080)
                     if (bmp != null) {
                         Image(
                             bitmap = bmp,

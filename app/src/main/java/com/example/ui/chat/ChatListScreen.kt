@@ -91,7 +91,8 @@ fun ChatListScreen(
     onPinChatShortcut: (ChatThread, String) -> Unit = { _, _ -> },
     lockedChatIds: Set<String> = emptySet(),
     isDecoyMode: Boolean = false,
-    onToggleChatLock: (String) -> Unit = {}
+    onToggleChatLock: (String) -> Unit = {},
+    draftsMap: Map<String, String> = emptyMap()
 ) {
     var searchFilter by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
@@ -136,6 +137,7 @@ fun ChatListScreen(
     }
 
     val strings = LocalAppStrings.current
+    val chatTimeFmt = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
     val filteredChats = remember(chats, usersById, searchFilter, selectedFolder, activeCustomFolder, currentUserId, isDecoyMode, lockedChatIds) {
         chats.filter { chat ->
             if (isDecoyMode && (chat.savedVault || chat.id in lockedChatIds)) return@filter false
@@ -743,8 +745,9 @@ fun ChatListScreen(
                     val isChatLocked = chat.id in lockedChatIds
                     val unread = chat.unreadCounts[currentUserId] ?: 0
                     val anyoneTyping = chat.typingUsers.any { it.key != currentUserId && it.value }
+                    val draftText = draftsMap[chat.id].orEmpty()
                     val timeStr = chat.updatedAt?.toDate()?.let {
-                        SimpleDateFormat("hh:mm a", Locale.getDefault()).format(it)
+                        chatTimeFmt.format(it)
                     } ?: ""
 
                     Surface(
@@ -840,7 +843,7 @@ fun ChatListScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    if (!anyoneTyping && !isChatLocked && chat.lastSenderId == currentUserId && !chat.aiChat) {
+                                    if (!anyoneTyping && !isChatLocked && draftText.isBlank() && chat.lastSenderId == currentUserId && !chat.aiChat) {
                                         val isSeenByPeer = chat.lastMessageReadBy.any { it != currentUserId && it != "chatwave_ai" }
                                         Icon(
                                             imageVector = if (isSeenByPeer) Icons.Default.DoneAll else Icons.Default.Done,
@@ -854,12 +857,17 @@ fun ChatListScreen(
                                         text = when {
                                             isChatLocked -> "🔒 Locked Chat • Tap to unlock"
                                             anyoneTyping -> "typing..."
+                                            draftText.isNotBlank() -> "📝 Draft: $draftText"
                                             chat.lastMessage.startsWith("e2ee:") -> "🔐 Encrypted Message"
                                             else -> chat.lastMessage
                                         },
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = if (anyoneTyping) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontWeight = if (anyoneTyping || unread > 0) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = when {
+                                            anyoneTyping -> MaterialTheme.colorScheme.primary
+                                            !isChatLocked && draftText.isNotBlank() -> MaterialTheme.colorScheme.error
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        fontWeight = if (anyoneTyping || unread > 0 || (!isChatLocked && draftText.isNotBlank())) FontWeight.SemiBold else FontWeight.Normal,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )

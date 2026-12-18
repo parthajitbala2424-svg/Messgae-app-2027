@@ -96,8 +96,10 @@ import com.example.util.SocialBridge
 import com.example.util.SoundEffectsEngine
 import com.example.util.VoiceNoteManager
 import com.example.util.WebLinkPreview
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.abs
@@ -172,6 +174,11 @@ fun ChatRoomScreen(
     onStopLiveLocation: suspend (msgId: String) -> Unit = {},
     onTranscribeAudio: suspend (base64Audio: String) -> String = { "" },
     onPinToHomeScreen: () -> Unit = {},
+    initialDraft: String = "",
+    onDraftChanged: (String) -> Unit = {},
+    blockedUserIds: List<String> = emptyList(),
+    onToggleBlockUser: suspend (targetUid: String, currentlyBlocked: Boolean) -> Unit = { _, _ -> },
+    onLeaveGroup: suspend () -> Unit = {},
     onBack: () -> Unit,
     compressImage: suspend (Uri) -> String?,
     readAttachment: suspend (Uri) -> FileAttachmentPayload?,
@@ -192,7 +199,7 @@ fun ChatRoomScreen(
         onDispose { voiceManager.stopPlayback(); voiceManager.cancelRecording() }
     }
 
-    var textInput by remember { mutableStateOf("") }
+    var textInput by remember(chatId) { mutableStateOf(initialDraft) }
     var replyToMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var contextMenuMessage by remember { mutableStateOf<ChatMessage?>(null) }
@@ -235,6 +242,7 @@ fun ChatRoomScreen(
     val peerE2eeKey = otherUser?.e2eePublicKey.orEmpty()
     val myE2eeKey = remember(currentUserId) { E2eeCryptoHelper.getOrCreatePublicKeyBase64(context, currentUserId) }
     val canUseE2ee = chatThread?.group != true && chatThread?.aiChat != true && chatThread?.savedVault != true && peerE2eeKey.isNotBlank()
+    val isPeerBlocked = otherUid != null && chatThread?.group != true && chatThread?.aiChat != true && chatThread?.savedVault != true && otherUid in blockedUserIds
 
     val safeOpenUrl: (String) -> Unit = { url ->
         val safety = LinkPreviewHelper.assessLinkSafety(url)
@@ -316,9 +324,16 @@ fun ChatRoomScreen(
         }
     }
 
-    // Typing indicator debounce
+    // Typing indicator + auto-saved draft debounce
+    LaunchedEffect(chatId, textInput, editingMessage) {
+        if (editingMessage == null) {
+            delay(250)
+            onDraftChanged(textInput)
+        }
+    }
+
     LaunchedEffect(textInput) {
-        if (textInput.isNotBlank() && editingMessage == null) {
+        if (textInput.isNotBlank() && editingMessage == null && !isPeerBlocked) {
             onTypingChanged(true)
             delay(2500)
             onTypingChanged(false)
@@ -471,6 +486,7 @@ fun ChatRoomScreen(
     }
 
     val effectiveOnline = isOtherOnline && (otherUser?.showOnlineStatus != false)
+    val lastSeenDateFmt = remember { SimpleDateFormat("MMM dd", Locale.getDefault()) }
     val lastSeenLabel = remember(otherUser, effectiveOnline) {
         when {
             otherUser == null -> null
@@ -482,7 +498,7 @@ fun ChatRoomScreen(
                     mins < 1L -> "last seen just now"
                     mins < 60L -> "last seen ${mins}m ago"
                     mins < 1440L -> "last seen ${mins / 60L}h ago"
-                    else -> "last seen ${SimpleDateFormat("MMM dd", Locale.getDefault()).format(otherUser.lastSeen.toDate())}"
+                    else -> "last seen ${lastSeenDateFmt.format(otherUser.lastSeen.toDate())}"
                 }
             }
             else -> "offline"
@@ -660,7 +676,7 @@ fun ChatRoomScreen(
                                         )
                                     }
                                 }
-                                if (effectivePeer != null && chatThread?.group != true && chatThread?.aiChat != true) {
+                                if (effectivePeer != null && chatThread?.group != true && chatThread?.aiChat != true && !isPeerBlocked) {
                                     HeaderFrostedIconButton(
                                         onClick = { scope.launch { onStartCall(effectivePeer, "audio") } },
                                         contentDescription = "Voice Call",
@@ -1093,7 +1109,38 @@ fun ChatRoomScreen(
                     }
                 }
 
-                if (isRecordingAudio) {
+                if (isPeerBlocked && otherUid != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(Icons.Default.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "You blocked this contact",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            TextButton(onClick = { scope.launch { onToggleBlockUser(otherUid, true) } }) {
+                                Text("Unblock")
+                            }
+                        }
+                    }
+                } else if (isRecordingAudio) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1268,6 +1315,7 @@ fun ChatRoomScreen(
                                         E2eeCryptoHelper.encryptMessage(context, currentUserId, peerE2eeKey, rawMsg)
                                     } else rawMsg
                                     textInput = ""
+                                    if (editTarget == null) onDraftChanged("")
                                     editingMessage = null
                                     replyToMessage = null
                                     isSpoilerMode = false
@@ -1325,6 +1373,7 @@ fun ChatRoomScreen(
                 .padding(innerPadding)
         ) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            val msgTimeFmt = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -1361,9 +1410,9 @@ fun ChatRoomScreen(
                     }
 
                     val isMe = msg.senderId == currentUserId
-                    val timeStr = msg.timestamp?.toDate()?.let {
-                        SimpleDateFormat("hh:mm a", Locale.getDefault()).format(it)
-                    } ?: ""
+                    val timeStr = remember(msg.timestamp) {
+                        msg.timestamp?.toDate()?.let { msgTimeFmt.format(it) } ?: ""
+                    }
                     val isReadByOther = msg.readBy.any { it != currentUserId && it != "chatwave_ai" }
                     val isStarred = currentUserId in msg.starredBy
                     val bubbleShape = RoundedCornerShape(
@@ -1653,12 +1702,10 @@ fun ChatRoomScreen(
                                             Spacer(modifier = Modifier.height(4.dp))
                                         }
                                         msg.fileType == "image" && msg.fileData.isNotBlank() -> {
-                                            val bmp = remember(msg.fileData) {
-                                                BitmapSafeUtils.decodeBase64Safe(msg.fileData, maxDim = 960)
-                                            }
+                                            val bmp = BitmapSafeUtils.rememberBase64ImageBitmap(msg.fileData, maxDim = 960)
                                             if (bmp != null) {
                                                 Image(
-                                                    bitmap = bmp.asImageBitmap(),
+                                                    bitmap = bmp,
                                                     contentDescription = "Shared photo",
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier
@@ -2468,7 +2515,10 @@ fun ChatRoomScreen(
                 onOpenUrl(url)
             },
             onAddMember = onAddGroupMember,
-            onRenameGroup = onRenameGroup
+            onRenameGroup = onRenameGroup,
+            blockedUserIds = blockedUserIds,
+            onToggleBlockUser = onToggleBlockUser,
+            onLeaveGroup = onLeaveGroup
         )
     }
 
@@ -2808,12 +2858,10 @@ fun ChatRoomScreen(
                     .fillMaxSize()
                     .background(Color.Black)
             ) {
-                val bmp = remember(imgMsg.fileData) {
-                    BitmapSafeUtils.decodeBase64Safe(imgMsg.fileData, maxDim = 1440)
-                }
+                val bmp = BitmapSafeUtils.rememberBase64ImageBitmap(imgMsg.fileData, maxDim = 1440)
                 if (bmp != null) {
                     Image(
-                        bitmap = bmp.asImageBitmap(),
+                        bitmap = bmp,
                         contentDescription = "Full image",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()
@@ -2864,13 +2912,19 @@ fun ChatRoomScreen(
 
     // Full Screen Video Clip Player
     fullScreenVideoMessage?.let { videoMsg ->
-        val tempFile = remember(videoMsg.id) {
-            try {
-                val bytes = Base64.decode(videoMsg.fileData, Base64.DEFAULT)
-                File(context.cacheDir, "clip_${videoMsg.id}.mp4").apply { writeBytes(bytes) }
-            } catch (_: Exception) { null }
+        var videoDecodeFailed by remember(videoMsg.id) { mutableStateOf(false) }
+        val tempFile by produceState<File?>(initialValue = null, key1 = videoMsg.id) {
+            value = withContext(Dispatchers.IO) {
+                try {
+                    val bytes = Base64.decode(videoMsg.fileData, Base64.DEFAULT)
+                    File(context.cacheDir, "clip_${videoMsg.id}.mp4").apply { writeBytes(bytes) }
+                } catch (_: Exception) {
+                    videoDecodeFailed = true
+                    null
+                }
+            }
         }
-        DisposableEffect(videoMsg.id) {
+        DisposableEffect(tempFile) {
             onDispose {
                 try { tempFile?.delete() } catch (_: Exception) {}
             }
@@ -2884,14 +2938,15 @@ fun ChatRoomScreen(
                     .fillMaxSize()
                     .background(Color.Black)
             ) {
-                if (tempFile != null) {
+                val readyFile = tempFile
+                if (readyFile != null) {
                     AndroidView(
                         factory = { ctx ->
                             VideoView(ctx).apply {
                                 val controller = MediaController(ctx)
                                 controller.setAnchorView(this)
                                 setMediaController(controller)
-                                setVideoPath(tempFile.absolutePath)
+                                setVideoPath(readyFile.absolutePath)
                                 setOnPreparedListener { mp ->
                                     mp.isLooping = true
                                     start()
@@ -2900,9 +2955,14 @@ fun ChatRoomScreen(
                         },
                         modifier = Modifier.fillMaxSize()
                     )
-                } else {
+                } else if (videoDecodeFailed) {
                     Text(
                         text = "Unable to decode video clip",
+                        color = Color.White,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                } else {
+                    CircularProgressIndicator(
                         color = Color.White,
                         modifier = Modifier.align(Alignment.Center)
                     )
@@ -3001,12 +3061,12 @@ fun ChatRoomScreen(
                             Text("Generating AI artwork...", style = MaterialTheme.typography.labelMedium)
                         }
                     }
-                    val genBmp = remember(generatedAiImageB64) {
-                        generatedAiImageB64?.let { BitmapSafeUtils.decodeBase64Safe(it, maxDim = 640) }
+                    val genBmp = generatedAiImageB64?.let {
+                        BitmapSafeUtils.rememberBase64ImageBitmap(it, maxDim = 640)
                     }
                     if (genBmp != null) {
                         Image(
-                            bitmap = genBmp.asImageBitmap(),
+                            bitmap = genBmp,
                             contentDescription = "Generated AI artwork",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -3464,6 +3524,10 @@ private fun AttachGridItem(
     }
 }
 
+private val DAY_BADGE_FMT: ThreadLocal<SimpleDateFormat> = ThreadLocal.withInitial {
+    SimpleDateFormat("MMM dd, yyyy", Locale.getDefault())
+}
+
 private fun formatDayBadge(date: Date): String {
     val cal = Calendar.getInstance().apply { time = date }
     val today = Calendar.getInstance()
@@ -3471,7 +3535,7 @@ private fun formatDayBadge(date: Date): String {
     return when {
         cal.get(Calendar.YEAR) == today.get(Calendar.YEAR) && cal.get(Calendar.DAY_OF_YEAR) == today.get(Calendar.DAY_OF_YEAR) -> "Today"
         cal.get(Calendar.YEAR) == yesterday.get(Calendar.YEAR) && cal.get(Calendar.DAY_OF_YEAR) == yesterday.get(Calendar.DAY_OF_YEAR) -> "Yesterday"
-        else -> SimpleDateFormat("MMM dd, yyyy", Locale.getDefault()).format(date)
+        else -> DAY_BADGE_FMT.get()?.format(date) ?: ""
     }
 }
 

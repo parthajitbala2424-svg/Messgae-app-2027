@@ -1068,11 +1068,9 @@ private fun ParticipantTile(
     onClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val snapshotBitmap = remember(snapshotBase64) {
-        if (snapshotBase64.isNotBlank() && !isLocal) {
-            BitmapSafeUtils.decodeBase64Safe(snapshotBase64, maxDim = 960)
-        } else null
-    }
+    val snapshotBitmap = if (snapshotBase64.isNotBlank() && !isLocal) {
+        BitmapSafeUtils.rememberBase64ImageBitmap(snapshotBase64, maxDim = 960)
+    } else null
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -1102,7 +1100,7 @@ private fun ParticipantTile(
                 }
                 !isLocal && !isVideoOff && snapshotBitmap != null -> {
                     Image(
-                        bitmap = snapshotBitmap.asImageBitmap(),
+                        bitmap = snapshotBitmap,
                         contentDescription = name,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = if (isScreenSharer) ContentScale.Fit else ContentScale.Crop
