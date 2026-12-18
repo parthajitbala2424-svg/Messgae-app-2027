@@ -73,7 +73,8 @@ class MeetingMediaStreamer(
             override fun onFrame(frame: VideoFrame) {
                 if (localVideoTrack?.enabled() != true) return
                 val now = System.currentTimeMillis()
-                if (now - lastSnapshotMs >= snapshotIntervalMs) {
+                val interval = if (isDataSaverMode) 4000L else snapshotIntervalMs
+                if (now - lastSnapshotMs >= interval) {
                     lastSnapshotMs = now
                     encodeFrameSnapshot(frame)
                 }
@@ -102,23 +103,41 @@ class MeetingMediaStreamer(
         }
     }
 
+    private val initializedRenderers = java.util.Collections.newSetFromMap(java.util.WeakHashMap<SurfaceViewRenderer, Boolean>())
+    private var isDataSaverMode = false
+
+    fun setDataSaver(enabled: Boolean) {
+        isDataSaverMode = enabled
+        try {
+            if (enabled) {
+                videoCapturer?.changeCaptureFormat(320, 240, 15)
+            } else {
+                videoCapturer?.changeCaptureFormat(480, 360, 20)
+            }
+        } catch (_: Exception) {}
+    }
+
     fun attachLocalRenderer(renderer: SurfaceViewRenderer) {
         if (isDisposed || localRenderer === renderer) return
         val prev = localRenderer
-        if (prev != null) {
+        if (prev != null && prev !== renderer) {
             try {
                 localVideoTrack?.removeSink(prev)
+                initializedRenderers.remove(prev)
                 prev.release()
-            } catch (_: Exception) {}
+            } catch (_: Throwable) {}
         }
         localRenderer = renderer
         try {
-            renderer.init(eglBase.eglBaseContext, null)
+            if (!initializedRenderers.contains(renderer)) {
+                renderer.init(eglBase.eglBaseContext, null)
+                initializedRenderers.add(renderer)
+            }
             renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
             renderer.setEnableHardwareScaler(true)
             renderer.setMirror(isFrontCamera)
             localVideoTrack?.addSink(renderer)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.w(TAG, "attachLocalRenderer error: ${e.message}")
         }
     }
@@ -164,7 +183,8 @@ class MeetingMediaStreamer(
                 }
                 val yuv = YuvImage(nv21, ImageFormat.NV21, width, height, null)
                 val out = ByteArrayOutputStream()
-                yuv.compressToJpeg(Rect(0, 0, width, height), 42, out)
+                val quality = if (isDataSaverMode) 28 else 42
+                yuv.compressToJpeg(Rect(0, 0, width, height), quality, out)
                 val bytes = out.toByteArray()
                 if (bytes.isNotEmpty() && bytes.size < 55_000) {
                     onLocalSnapshotReady(Base64.encodeToString(bytes, Base64.NO_WRAP))

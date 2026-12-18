@@ -82,6 +82,7 @@ import com.example.ui.theme.AppAppearanceConfig
 import com.example.ui.theme.ThemeStudioSheet
 import com.example.util.AppUpdateChecker
 import com.example.util.ChatNotificationHelper
+import com.example.util.InAppUpdateDownloader
 import com.example.util.LocationTrackerHelper
 import com.example.util.SocialBridge
 import com.example.util.SoundEffectsEngine
@@ -867,7 +868,14 @@ fun MainAppScreen(
                                     onOpenWebLinks = { showWebLinkTools = true },
                                     availableUpdate = availableUpdate,
                                     onOpenUpdateSheet = { showUpdateSheet = true },
-                                    onDownloadUpdate = { url -> AppUpdateChecker.openUpdateInBrowser(context, url) },
+                                    onDownloadUpdate = { url, versionName ->
+                                        if (InAppUpdateDownloader.isApkDownloaded(context, versionName)) {
+                                            InAppUpdateDownloader.installApk(context, InAppUpdateDownloader.getApkFile(context, versionName))
+                                        } else {
+                                            InAppUpdateDownloader.startDownload(context, url, versionName)
+                                            showUpdateSheet = true
+                                        }
+                                    },
                                     onToggleReadReceipts = { toggleReadReceiptsQuick(!readReceiptsEnabled) },
                                     onOpenMeetings = { showNewMeetingSheet = true },
                                     onOpenAiStudio = { showAiStudio = true },

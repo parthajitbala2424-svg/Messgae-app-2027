@@ -51,6 +51,12 @@ class WebRtcCallManager(
     private val _networkModeLabel = MutableStateFlow("P2P • STUN/TURN")
     val networkModeLabel: StateFlow<String> = _networkModeLabel.asStateFlow()
 
+    private val _isDataSaver = MutableStateFlow(false)
+    val isDataSaver: StateFlow<Boolean> = _isDataSaver.asStateFlow()
+
+    private val _isScreenSharing = MutableStateFlow(false)
+    val isScreenSharing: StateFlow<Boolean> = _isScreenSharing.asStateFlow()
+
     private var peerConnectionFactory: PeerConnectionFactory? = null
     private var peerConnection: PeerConnection? = null
     private var audioSource: AudioSource? = null
@@ -63,6 +69,7 @@ class WebRtcCallManager(
 
     private var localRenderer: SurfaceViewRenderer? = null
     private var remoteRenderer: SurfaceViewRenderer? = null
+    private val initializedRenderers = java.util.Collections.newSetFromMap(java.util.WeakHashMap<SurfaceViewRenderer, Boolean>())
 
     private val pendingIceCandidates = mutableListOf<IceCandidate>()
     private val appliedRemoteCandidateIds = mutableSetOf<String>()
@@ -82,26 +89,70 @@ class WebRtcCallManager(
     }
 
     private fun initFactory() {
-        if (!factoryInitialized) {
-            val initOptions = PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
-                .setEnableInternalTracer(false)
-                .createInitializationOptions()
-            PeerConnectionFactory.initialize(initOptions)
-            factoryInitialized = true
+        try {
+            if (!factoryInitialized) {
+                val initOptions = PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
+                    .setEnableInternalTracer(false)
+                    .createInitializationOptions()
+                PeerConnectionFactory.initialize(initOptions)
+                factoryInitialized = true
+            }
+
+            val audioModule = try {
+                JavaAudioDeviceModule.builder(context.applicationContext)
+                    .setUseHardwareAcousticEchoCanceler(true)
+                    .setUseHardwareNoiseSuppressor(true)
+                    .createAudioDeviceModule()
+            } catch (_: Throwable) {
+                JavaAudioDeviceModule.builder(context.applicationContext).createAudioDeviceModule()
+            }
+
+            val encoderFactory: VideoEncoderFactory = try {
+                DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true)
+            } catch (_: Throwable) {
+                SoftwareVideoEncoderFactory()
+            }
+
+            val decoderFactory: VideoDecoderFactory = try {
+                DefaultVideoDecoderFactory(eglBase.eglBaseContext)
+            } catch (_: Throwable) {
+                SoftwareVideoDecoderFactory()
+            }
+
+            peerConnectionFactory = PeerConnectionFactory.builder()
+                .setAudioDeviceModule(audioModule)
+                .setVideoEncoderFactory(encoderFactory)
+                .setVideoDecoderFactory(decoderFactory)
+                .createPeerConnectionFactory()
+
+            audioModule.release()
+        } catch (e: Throwable) {
+            Log.e(TAG, "WebRTC factory initialization error: ${e.message}", e)
         }
+    }
 
-        val audioModule = JavaAudioDeviceModule.builder(context.applicationContext)
-            .setUseHardwareAcousticEchoCanceler(true)
-            .setUseHardwareNoiseSuppressor(true)
-            .createAudioDeviceModule()
+    fun toggleDataSaver(): Boolean {
+        val next = !_isDataSaver.value
+        _isDataSaver.value = next
+        try {
+            if (next) {
+                videoCapturer?.changeCaptureFormat(320, 240, 15)
+                _networkModeLabel.value = "Data Saver • 240p Low Data"
+            } else {
+                videoCapturer?.changeCaptureFormat(480, 360, 24)
+                _networkModeLabel.value = "HD WebRTC • Auto ICE"
+            }
+        } catch (_: Exception) {}
+        return next
+    }
 
-        peerConnectionFactory = PeerConnectionFactory.builder()
-            .setAudioDeviceModule(audioModule)
-            .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true))
-            .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
-            .createPeerConnectionFactory()
-
-        audioModule.release()
+    fun setScreenSharing(active: Boolean) {
+        _isScreenSharing.value = active
+        if (active) {
+            _networkModeLabel.value = "Screen Share Active • Live"
+        } else {
+            _networkModeLabel.value = if (_isDataSaver.value) "Data Saver • Low Data" else "HD WebRTC • Auto ICE"
+        }
     }
 
     private fun createPeerConnection() {
@@ -362,21 +413,25 @@ class WebRtcCallManager(
         if (isDisposed) return
         if (localRenderer === renderer) return
         val old = localRenderer
-        if (old != null) {
+        if (old != null && old !== renderer) {
             try {
                 localVideoTrack?.removeSink(old)
+                initializedRenderers.remove(old)
                 old.release()
-            } catch (_: Exception) {}
+            } catch (_: Throwable) {}
         }
         localRenderer = renderer
         try {
-            renderer.init(eglBase.eglBaseContext, null)
+            if (!initializedRenderers.contains(renderer)) {
+                renderer.init(eglBase.eglBaseContext, null)
+                initializedRenderers.add(renderer)
+            }
             renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
             renderer.setEnableHardwareScaler(true)
             renderer.setZOrderMediaOverlay(true)
             renderer.setMirror(isFrontCamera)
             localVideoTrack?.addSink(renderer)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.w(TAG, "attachLocalRenderer error: ${e.message}")
         }
     }
@@ -385,20 +440,24 @@ class WebRtcCallManager(
         if (isDisposed) return
         if (remoteRenderer === renderer) return
         val old = remoteRenderer
-        if (old != null) {
+        if (old != null && old !== renderer) {
             try {
                 remoteVideoTrack?.removeSink(old)
+                initializedRenderers.remove(old)
                 old.release()
-            } catch (_: Exception) {}
+            } catch (_: Throwable) {}
         }
         remoteRenderer = renderer
         try {
-            renderer.init(eglBase.eglBaseContext, null)
+            if (!initializedRenderers.contains(renderer)) {
+                renderer.init(eglBase.eglBaseContext, null)
+                initializedRenderers.add(renderer)
+            }
             renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
             renderer.setEnableHardwareScaler(true)
             renderer.setMirror(false)
             remoteVideoTrack?.addSink(renderer)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.w(TAG, "attachRemoteRenderer error: ${e.message}")
         }
     }

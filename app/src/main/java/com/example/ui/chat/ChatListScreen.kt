@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -36,6 +37,8 @@ import com.example.ui.components.HeaderFrostedIconButton
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.LocalChatWaveColors
 import com.example.util.AppReleaseInfo
+import com.example.util.InAppUpdateDownloader
+import com.example.util.UpdateDownloadState
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
@@ -74,7 +77,7 @@ fun ChatListScreen(
     onOpenWebLinks: () -> Unit,
     availableUpdate: AppReleaseInfo? = null,
     onOpenUpdateSheet: () -> Unit = {},
-    onDownloadUpdate: (String) -> Unit = {},
+    onDownloadUpdate: (url: String, versionName: String) -> Unit = { _, _ -> },
     onToggleReadReceipts: () -> Unit = {},
     onOpenMeetings: () -> Unit = {},
     onOpenAiStudio: () -> Unit = {},
@@ -108,6 +111,14 @@ fun ChatListScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val chatColors = LocalChatWaveColors.current
+    val context = LocalContext.current
+    val downloadState by InAppUpdateDownloader.state.collectAsState()
+
+    LaunchedEffect(availableUpdate?.versionName) {
+        availableUpdate?.versionName?.let { ver ->
+            InAppUpdateDownloader.checkAndSetExisting(context, ver)
+        }
+    }
 
     val usersById = remember(allUsers) { allUsers.associateBy { it.uid } }
     val onlineMap = remember(allUsers) { allUsers.associate { it.uid to (it.online && it.showOnlineStatus) } }
@@ -336,8 +347,12 @@ fun ChatListScreen(
             }
             if (availableUpdate != null) {
                 item(key = "app_update_banner") {
+                    val isReady = downloadState is UpdateDownloadState.ReadyToInstall
                     Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isReady) Color(0xFF10B981).copy(alpha = 0.18f)
+                            else MaterialTheme.colorScheme.tertiaryContainer
+                        ),
                         shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -345,36 +360,68 @@ fun ChatListScreen(
                             .clickable { onOpenUpdateSheet() }
                             .testTag("in_app_update_banner")
                     ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Default.SystemUpdate,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Update v${availableUpdate.versionName} Available",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = availableUpdate.releaseNotes,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Button(
-                                onClick = { onDownloadUpdate(availableUpdate.apkDownloadUrl) },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier.minimumInteractiveComponentSize().height(38.dp)
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Update", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                Icon(
+                                    imageVector = if (isReady) Icons.Default.CheckCircle else Icons.Default.SystemUpdate,
+                                    contentDescription = null,
+                                    tint = if (isReady) Color(0xFF10B981) else MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isReady) "v${availableUpdate.versionName} Ready to Install"
+                                        else "Update v${availableUpdate.versionName} Available",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = availableUpdate.releaseNotes,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                when (val curState = downloadState) {
+                                    is UpdateDownloadState.ReadyToInstall -> {
+                                        Button(
+                                            onClick = { InAppUpdateDownloader.installApk(context, curState.apkFile) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.minimumInteractiveComponentSize().height(38.dp)
+                                        ) {
+                                            Text("Update Now", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = Color.White)
+                                        }
+                                    }
+                                    is UpdateDownloadState.Downloading -> {
+                                        Text(
+                                            text = "${curState.percent}%",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    else -> {
+                                        Button(
+                                            onClick = { onDownloadUpdate(availableUpdate.apkDownloadUrl, availableUpdate.versionName) },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.minimumInteractiveComponentSize().height(38.dp)
+                                        ) {
+                                            Text("Update", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                            if (downloadState is UpdateDownloadState.Downloading) {
+                                val d = downloadState as UpdateDownloadState.Downloading
+                                LinearProgressIndicator(
+                                    progress = { d.progress },
+                                    modifier = Modifier.fillMaxWidth().height(6.dp)
+                                )
                             }
                         }
                     }
