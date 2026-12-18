@@ -28,11 +28,10 @@
             android:id="@+id/btn_widget_refresh"
             android:layout_width="48dp"
             android:layout_height="48dp"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:background="@null"
             android:contentDescription="@string/widget_refresh_desc"
             android:padding="12dp"
-            android:src="@android:drawable/ic_popup_sync"
-            android:tint="#6EE7B7" />
+            android:src="@drawable/ic_widget_refresh" />
     </LinearLayout>
 
     <TextView
@@ -122,11 +121,10 @@
             android:id="@+id/btn_reply_0"
             android:layout_width="48dp"
             android:layout_height="48dp"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:background="@null"
             android:contentDescription="@string/widget_quick_reply_desc"
             android:padding="12dp"
-            android:src="@android:drawable/ic_menu_send"
-            android:tint="#34D399" />
+            android:src="@drawable/ic_widget_send" />
     </LinearLayout>
 
     <!-- Chat Row 1 -->
@@ -206,11 +204,10 @@
             android:id="@+id/btn_reply_1"
             android:layout_width="48dp"
             android:layout_height="48dp"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:background="@null"
             android:contentDescription="@string/widget_quick_reply_desc"
             android:padding="12dp"
-            android:src="@android:drawable/ic_menu_send"
-            android:tint="#34D399" />
+            android:src="@drawable/ic_widget_send" />
     </LinearLayout>
 
     <!-- Chat Row 2 -->
@@ -289,11 +286,10 @@
             android:id="@+id/btn_reply_2"
             android:layout_width="48dp"
             android:layout_height="48dp"
-            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:background="@null"
             android:contentDescription="@string/widget_quick_reply_desc"
             android:padding="12dp"
-            android:src="@android:drawable/ic_menu_send"
-            android:tint="#34D399" />
+            android:src="@drawable/ic_widget_send" />
     </LinearLayout>
 
 </LinearLayout>

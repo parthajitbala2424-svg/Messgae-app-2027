@@ -154,16 +154,15 @@ class ChatBackgroundService : Service() {
         fun syncState(context: Context, enabled: Boolean, isSignedIn: Boolean) {
             try {
                 val intent = Intent(context, ChatBackgroundService::class.java)
-                if (enabled && isSignedIn) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !isAppInForeground) {
-                        return
-                    }
+                // On Android 12+ (SDK 31+ / 34 / 35 / 36), FCM handles background alerts natively without
+                // risking fatal ForegroundServiceStartNotAllowedException or dataSync foreground service policy crashes.
+                if (enabled && isSignedIn && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                     ContextCompat.startForegroundService(context, intent)
                 } else {
-                    context.stopService(intent)
+                    try { context.stopService(intent) } catch (_: Throwable) {}
                 }
             } catch (t: Throwable) {
-                android.util.Log.w("ChatBgService", "syncState failed cleanly: ${t.message}")
+                android.util.Log.w("ChatBgService", "syncState safe: ${t.message}")
             }
         }
     }

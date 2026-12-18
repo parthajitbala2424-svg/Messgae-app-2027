@@ -25,7 +25,7 @@ class ChatFirebaseMessagingService : FirebaseMessagingService() {
         val uid = try { Firebase.auth.currentUser?.uid } catch (_: Throwable) { null } ?: return
         serviceScope.launch {
             try {
-                val dbId = getString(R.string.firestore_database_id)
+                val dbId = try { getString(R.string.firestore_database_id) } catch (_: Throwable) { "" }
                 val fs = if (dbId.isNotBlank() && dbId != "(default)") {
                     FirebaseFirestore.getInstance(dbId)
                 } else {
@@ -42,45 +42,53 @@ class ChatFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
         super.onMessageReceived(remoteMessage)
-        val settings = NotificationSoundPreferences(applicationContext).load()
-        val data = remoteMessage.data
-        val type = data["type"] ?: "message"
+        try {
+            val settings = try {
+                NotificationSoundPreferences(applicationContext).load()
+            } catch (_: Throwable) {
+                com.example.data.NotificationSettingsConfig()
+            }
+            val data = remoteMessage.data
+            val type = data["type"] ?: "message"
 
-        if (ChatBackgroundService.isAppInForeground && type != "call") {
-            return
-        }
+            if (ChatBackgroundService.isAppInForeground && type != "call") {
+                return
+            }
 
-        if (type == "call") {
-            val callId = data["callId"] ?: return
-            val callerName = data["callerName"] ?: remoteMessage.notification?.title ?: "ChatWave Call"
-            val callType = data["callType"] ?: "audio"
-            ChatNotificationHelper.showIncomingCallNotification(
-                context = applicationContext,
-                callId = callId,
-                callerName = callerName,
-                callType = callType
-            )
-            SoundEffectsEngine.startRingtone(
-                context = applicationContext,
-                preset = settings.ringtonePreset,
-                vibrate = settings.vibrationEnabled
-            )
-        } else {
-            val chatId = data["chatId"] ?: "general"
-            val senderTitle = data["senderTitle"] ?: remoteMessage.notification?.title ?: "ChatWave"
-            val preview = data["preview"] ?: remoteMessage.notification?.body ?: "New encrypted message"
-            ChatNotificationHelper.showMessageNotification(
-                context = applicationContext,
-                chatId = chatId,
-                senderTitle = senderTitle,
-                messagePreview = preview,
-                showPreview = settings.showMessagePreviewInNotif
-            )
-            SoundEffectsEngine.playNotificationChime(
-                context = applicationContext,
-                preset = settings.soundPreset,
-                vibrate = settings.vibrationEnabled
-            )
+            if (type == "call") {
+                val callId = data["callId"] ?: return
+                val callerName = data["callerName"] ?: remoteMessage.notification?.title ?: "ChatWave Call"
+                val callType = data["callType"] ?: "audio"
+                ChatNotificationHelper.showIncomingCallNotification(
+                    context = applicationContext,
+                    callId = callId,
+                    callerName = callerName,
+                    callType = callType
+                )
+                SoundEffectsEngine.startRingtone(
+                    context = applicationContext,
+                    preset = settings.ringtonePreset,
+                    vibrate = settings.vibrationEnabled
+                )
+            } else {
+                val chatId = data["chatId"] ?: "general"
+                val senderTitle = data["senderTitle"] ?: remoteMessage.notification?.title ?: "ChatWave"
+                val preview = data["preview"] ?: remoteMessage.notification?.body ?: "New encrypted message"
+                ChatNotificationHelper.showMessageNotification(
+                    context = applicationContext,
+                    chatId = chatId,
+                    senderTitle = senderTitle,
+                    messagePreview = preview,
+                    showPreview = settings.showMessagePreviewInNotif
+                )
+                SoundEffectsEngine.playNotificationChime(
+                    context = applicationContext,
+                    preset = settings.soundPreset,
+                    vibrate = settings.vibrationEnabled
+                )
+            }
+        } catch (t: Throwable) {
+            Log.e("ChatFCM", "Error handling FCM message: ${t.message}", t)
         }
     }
 

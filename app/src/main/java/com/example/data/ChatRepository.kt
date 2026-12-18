@@ -63,8 +63,21 @@ data class FileAttachmentPayload(
 )
 
 class ChatRepository(context: Context) {
-    private val dbId = context.getString(R.string.firestore_database_id)
-    private val firestore = FirebaseFirestore.getInstance(dbId)
+    private val appContext = context.applicationContext
+    private val dbId by lazy {
+        try { appContext.getString(R.string.firestore_database_id) } catch (_: Throwable) { "" }
+    }
+    private val firestore: FirebaseFirestore by lazy {
+        try {
+            if (dbId.isNotBlank() && dbId != "(default)") {
+                FirebaseFirestore.getInstance(dbId)
+            } else {
+                FirebaseFirestore.getInstance()
+            }
+        } catch (_: Throwable) {
+            FirebaseFirestore.getInstance()
+        }
+    }
 
     private val primaryAiModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(

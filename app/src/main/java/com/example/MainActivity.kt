@@ -95,59 +95,104 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        com.example.util.CrashGuard.install(this)
-        enableEdgeToEdge()
+        try {
+            com.example.util.CrashGuard.install(this)
+        } catch (_: Throwable) {}
 
-        configureAppCheck(this, intent)
-        ChatNotificationHelper.ensureChannels(this)
-        handleNotificationIntent(intent)
+        try {
+            if (FirebaseApp.getApps(this).isEmpty()) {
+                FirebaseApp.initializeApp(this)
+            }
+        } catch (e: Throwable) {
+            Log.e("MainActivity", "FirebaseApp init failure", e)
+        }
+
+        try {
+            enableEdgeToEdge()
+        } catch (_: Throwable) {}
+
+        try {
+            configureAppCheck(this, intent)
+        } catch (_: Throwable) {}
+
+        try {
+            ChatNotificationHelper.ensureChannels(this)
+        } catch (_: Throwable) {}
+
+        try {
+            handleNotificationIntent(intent)
+        } catch (_: Throwable) {}
 
         val chatRepository = ChatRepository(this)
         val themePreferences = ThemePreferences(this)
-        val initialAppearance = themePreferences.load()
+        val initialAppearance = try {
+            themePreferences.load()
+        } catch (_: Throwable) {
+            com.example.ui.theme.AppAppearanceConfig()
+        }
 
         setContent {
+            var isRecoveryMode by remember {
+                mutableStateOf(
+                    intent?.getBooleanExtra("is_crash_recovery", false) == true ||
+                    com.example.util.CrashGuard.getLastCrashReport(this@MainActivity) != null
+                )
+            }
+
             var appearanceConfig by remember { mutableStateOf(initialAppearance) }
 
-            CompositionLocalProvider(
-                LocalIsInPipMode provides isInPipMode,
-                LocalPipTrigger provides { triggerPipMode() },
-                LocalSetPipEligible provides { eligible ->
-                    isPipEligible = eligible
-                    updatePipParams(eligible)
-                }
-            ) {
-                MyApplicationTheme(appearanceConfig = appearanceConfig) {
-                    Surface(
-                        modifier = Modifier.fillMaxSize(),
-                        color = MaterialTheme.colorScheme.background
+            MyApplicationTheme(appearanceConfig = appearanceConfig) {
+                if (isRecoveryMode) {
+                    com.example.ui.components.SafeRecoveryScreen(
+                        crashReason = intent?.getStringExtra("crash_reason"),
+                        onRecovered = {
+                            isRecoveryMode = false
+                        }
+                    )
+                } else {
+                    CompositionLocalProvider(
+                        LocalIsInPipMode provides isInPipMode,
+                        LocalPipTrigger provides { triggerPipMode() },
+                        LocalSetPipEligible provides { eligible ->
+                            isPipEligible = eligible
+                            updatePipParams(eligible)
+                        }
                     ) {
-                        var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-
-                        if (currentUser == null) {
-                            AuthScreen(onSignInSuccess = {
-                                currentUser = Firebase.auth.currentUser
-                            })
-                        } else {
-                            val user = currentUser!!
-                            key(user.uid) {
-                                MainAppScreen(
-                                    user = user,
-                                    chatRepository = chatRepository,
-                                    appearanceConfig = appearanceConfig,
-                                    onUpdateAppearance = { updated ->
-                                        appearanceConfig = updated
-                                        themePreferences.save(updated)
-                                    },
-                                    deepLinkChat = pendingChatTarget,
-                                    onConsumeDeepLinkChat = { pendingChatTarget = null },
-                                    deepLinkCallId = pendingCallId,
-                                    onConsumeDeepLinkCall = { pendingCallId = null },
-                                    onSignOut = {
-                                        Firebase.auth.signOut()
-                                        currentUser = null
-                                    }
+                        Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = MaterialTheme.colorScheme.background
+                        ) {
+                            var currentUser by remember {
+                                mutableStateOf(
+                                    try { Firebase.auth.currentUser } catch (_: Throwable) { null }
                                 )
+                            }
+
+                            if (currentUser == null) {
+                                AuthScreen(onSignInSuccess = {
+                                    currentUser = try { Firebase.auth.currentUser } catch (_: Throwable) { null }
+                                })
+                            } else {
+                                val user = currentUser!!
+                                key(user.uid) {
+                                    MainAppScreen(
+                                        user = user,
+                                        chatRepository = chatRepository,
+                                        appearanceConfig = appearanceConfig,
+                                        onUpdateAppearance = { updated ->
+                                            appearanceConfig = updated
+                                            try { themePreferences.save(updated) } catch (_: Throwable) {}
+                                        },
+                                        deepLinkChat = pendingChatTarget,
+                                        onConsumeDeepLinkChat = { pendingChatTarget = null },
+                                        deepLinkCallId = pendingCallId,
+                                        onConsumeDeepLinkCall = { pendingCallId = null },
+                                        onSignOut = {
+                                            try { Firebase.auth.signOut() } catch (_: Throwable) {}
+                                            currentUser = null
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
