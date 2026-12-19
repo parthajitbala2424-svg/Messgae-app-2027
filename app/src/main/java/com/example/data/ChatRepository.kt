@@ -14,9 +14,11 @@ import android.util.Log
 import com.example.R
 import com.example.model.BroadcastChannel
 import com.example.model.CallSession
+import com.example.model.CatalogProduct
 import com.example.model.ChannelPost
 import com.example.model.ChatMessage
 import com.example.model.ChatThread
+import com.example.model.CommunityHub
 import com.example.model.DeviceSession
 import com.example.model.IceCandidateData
 import com.example.model.MeetingChatMessage
@@ -24,6 +26,7 @@ import com.example.model.MeetingSession
 import com.example.model.SketchStroke
 import com.example.model.StatusStory
 import com.example.model.UserProfile
+import com.example.util.BlurHashUtils
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.ai.GenerativeModel
@@ -42,6 +45,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.storage.FirebaseStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -55,6 +59,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.util.UUID
 
 data class FileAttachmentPayload(
     val base64: String,
@@ -164,6 +169,24 @@ class ChatRepository(context: Context) {
             "online" to (user.online && user.showOnlineStatus),
             "showReadReceipts" to user.showReadReceipts,
             "showOnlineStatus" to user.showOnlineStatus,
+            "lastSeenVisibility" to user.lastSeenVisibility,
+            "photoVisibility" to user.photoVisibility,
+            "bioVisibility" to user.bioVisibility,
+            "statusVisibility" to user.statusVisibility,
+            "businessAccount" to user.businessAccount,
+            "businessCategory" to user.businessCategory.trim(),
+            "businessGreeting" to user.businessGreeting.trim(),
+            "businessAwayMessage" to user.businessAwayMessage.trim(),
+            "awayReplyEnabled" to user.awayReplyEnabled,
+            "catalogItems" to user.catalogItems.map { item ->
+                mapOf(
+                    "id" to item.id,
+                    "title" to item.title,
+                    "priceLabel" to item.priceLabel,
+                    "description" to item.description,
+                    "imageBase64" to item.imageBase64
+                )
+            },
             "lastSeen" to FieldValue.serverTimestamp()
         )
         if (user.e2eePublicKey.isNotBlank()) {
@@ -249,6 +272,15 @@ class ChatRepository(context: Context) {
                     showOnlineStatus = d["showOnlineStatus"] as? Boolean ?: true,
                     e2eePublicKey = d["e2eePublicKey"] as? String ?: "",
                     blockedUserIds = (d["blockedUserIds"] as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
+                    lastSeenVisibility = d["lastSeenVisibility"] as? String ?: "Everyone",
+                    photoVisibility = d["photoVisibility"] as? String ?: "Everyone",
+                    bioVisibility = d["bioVisibility"] as? String ?: "Everyone",
+                    statusVisibility = d["statusVisibility"] as? String ?: "Everyone",
+                    businessAccount = d["businessAccount"] as? Boolean ?: false,
+                    businessCategory = d["businessCategory"] as? String ?: "",
+                    businessGreeting = d["businessGreeting"] as? String ?: "",
+                    businessAwayMessage = d["businessAwayMessage"] as? String ?: "",
+                    awayReplyEnabled = d["awayReplyEnabled"] as? Boolean ?: false,
                     lastSeen = d["lastSeen"] as? Timestamp
                 )
             } catch (_: Exception) {
@@ -1435,14 +1467,32 @@ class ChatRepository(context: Context) {
         spoiler: Boolean = false,
         silent: Boolean = false,
         viewOnce: Boolean = false,
-        topicTag: String = ""
+        topicTag: String = "",
+        mediaUrl: String = "",
+        blurHash: String = ""
     ): String {
+        val computedBlur = if (blurHash.isNotBlank()) {
+            blurHash
+        } else if (fileType == "image" && fileData.isNotBlank()) {
+            withContext(Dispatchers.Default) {
+                runCatching {
+                    val bmp = com.example.util.BitmapSafeUtils.decodeBase64Safe(fileData, maxDim = 96)
+                    val hash = bmp?.let { BlurHashUtils.encode(it) } ?: ""
+                    bmp?.recycle()
+                    hash
+                }.getOrDefault("")
+            }
+        } else {
+            ""
+        }
         val messageRef = firestore.collection("chats").document(chatId).collection("messages").document()
         val msgMap = mapOf(
             "senderId" to senderId,
             "senderName" to senderName,
             "text" to text,
             "fileData" to fileData,
+            "mediaUrl" to mediaUrl,
+            "blurHash" to computedBlur,
             "fileName" to fileName,
             "fileType" to fileType,
             "fileSize" to fileSize,
@@ -1475,6 +1525,7 @@ class ChatRepository(context: Context) {
             "viewOnce" to viewOnce,
             "viewOnceOpened" to false,
             "topicTag" to topicTag,
+            "queuedOffline" to false,
             "timestamp" to FieldValue.serverTimestamp()
         )
         messageRef.set(msgMap).await()
@@ -2308,7 +2359,9 @@ class ChatRepository(context: Context) {
         user: UserProfile,
         text: String,
         imageData: String = "",
-        bgColorHex: Long = 0xFF008069
+        bgColorHex: Long = 0xFF008069,
+        audioData: String = "",
+        audioDurationSec: Int = 0
     ) {
         val ref = firestore.collection("statuses").document()
         val data = mapOf(
@@ -2317,6 +2370,8 @@ class ChatRepository(context: Context) {
             "userPhoto" to user.photoUrl,
             "text" to text.trim(),
             "imageData" to imageData,
+            "audioData" to audioData,
+            "audioDurationSec" to audioDurationSec,
             "bgColorHex" to bgColorHex,
             "viewedBy" to listOf(user.uid),
             "createdAt" to FieldValue.serverTimestamp()
@@ -2459,5 +2514,277 @@ class ChatRepository(context: Context) {
             Log.e("ChatRepo", "Save to downloads failed", e)
             false
         }
+    }
+
+    // ─── Cloud Storage Resumable Upload ──────────────────────────────────────────────────────
+
+    suspend fun uploadMediaToStorage(
+        chatId: String,
+        uri: Uri,
+        extensionHint: String = "bin"
+    ): String? = withContext(Dispatchers.IO) {
+        try {
+            val safeExt = extensionHint.filter { it.isLetterOrDigit() }.ifBlank { "bin" }
+            val ref = FirebaseStorage.getInstance().reference
+                .child("chats/$chatId/${UUID.randomUUID()}.$safeExt")
+            ref.putFile(uri).await()
+            ref.downloadUrl.await().toString()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("ChatRepo", "Cloud Storage upload skipped (using inline fallback): ${e.message}")
+            null
+        }
+    }
+
+    // ─── Group Admin Controls & Labels ─────────────────────────────────────────────────────────
+
+    suspend fun updateGroupAdminSettings(
+        chatId: String,
+        adminOnlyMessages: Boolean? = null,
+        slowModeSeconds: Int? = null,
+        requireMemberApproval: Boolean? = null
+    ) {
+        val updates = mutableMapOf<String, Any>()
+        if (adminOnlyMessages != null) updates["adminOnlyMessages"] = adminOnlyMessages
+        if (slowModeSeconds != null) updates["slowModeSeconds"] = slowModeSeconds.coerceAtLeast(0)
+        if (requireMemberApproval != null) updates["requireMemberApproval"] = requireMemberApproval
+        if (updates.isNotEmpty()) {
+            firestore.collection("chats").document(chatId).update(updates).await()
+        }
+    }
+
+    suspend fun toggleCoAdmin(chatId: String, targetUid: String, makeCoAdmin: Boolean) {
+        val op = if (makeCoAdmin) FieldValue.arrayUnion(targetUid) else FieldValue.arrayRemove(targetUid)
+        firestore.collection("chats").document(chatId)
+            .update("coAdminIds", op)
+            .await()
+    }
+
+    suspend fun requestJoinGroup(chatId: String, userId: String) {
+        if (chatId.isBlank() || userId.isBlank()) return
+        firestore.collection("chats").document(chatId)
+            .update("pendingMemberIds", FieldValue.arrayUnion(userId))
+            .await()
+    }
+
+    suspend fun approvePendingMember(chatId: String, user: UserProfile) {
+        firestore.collection("chats").document(chatId).update(
+            mapOf(
+                "pendingMemberIds" to FieldValue.arrayRemove(user.uid),
+                "participants" to FieldValue.arrayUnion(user.uid),
+                "participantNames.${user.uid}" to user.name.ifBlank { user.username },
+                "participantPhotos.${user.uid}" to user.photoUrl,
+                "unreadCounts.${user.uid}" to 0
+            )
+        ).await()
+    }
+
+    suspend fun rejectPendingMember(chatId: String, userId: String) {
+        firestore.collection("chats").document(chatId)
+            .update("pendingMemberIds", FieldValue.arrayRemove(userId))
+            .await()
+    }
+
+    suspend fun setChatLabel(chatId: String, label: String) {
+        firestore.collection("chats").document(chatId)
+            .update("chatLabel", label.trim())
+            .await()
+    }
+
+    // ─── Group Split Bill & Business Order Cards ─────────────────────────────────────────────
+
+    suspend fun sendSplitBillMessage(
+        chatId: String,
+        senderId: String,
+        senderName: String,
+        title: String,
+        totalAmount: Double,
+        currency: String = "₹",
+        participantShares: Map<String, Double>
+    ): String {
+        val messageRef = firestore.collection("chats").document(chatId).collection("messages").document()
+        val msgMap = mapOf(
+            "senderId" to senderId,
+            "senderName" to senderName,
+            "text" to title.trim().ifBlank { "Group Bill Split" },
+            "fileData" to "",
+            "mediaUrl" to "",
+            "blurHash" to "",
+            "fileName" to "",
+            "fileType" to "split_bill",
+            "fileSize" to 0L,
+            "audioDurationSec" to 0,
+            "replyToId" to "",
+            "replyToSender" to "",
+            "replyToText" to "",
+            "reactions" to emptyMap<String, String>(),
+            "readBy" to listOf(senderId),
+            "starredBy" to emptyList<String>(),
+            "edited" to false,
+            "deleted" to false,
+            "forwarded" to false,
+            "splitTotalAmount" to totalAmount,
+            "splitCurrency" to currency.ifBlank { "₹" },
+            "splitPaidByMap" to participantShares,
+            "timestamp" to FieldValue.serverTimestamp()
+        )
+        messageRef.set(msgMap).await()
+
+        val summary = "💸 Split Bill: ${title.trim()} ($currency${String.format("%.0f", totalAmount)})"
+        val chatDoc = firestore.collection("chats").document(chatId).get().await()
+        val participants = (chatDoc.get("participants") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+        val updates = mutableMapOf<String, Any>(
+            "lastMessage" to summary,
+            "lastSenderId" to senderId,
+            "lastMessageReadBy" to listOf(senderId),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        for (uid in participants) {
+            if (uid != senderId) updates["unreadCounts.$uid"] = FieldValue.increment(1)
+        }
+        firestore.collection("chats").document(chatId).update(updates).await()
+        return messageRef.id
+    }
+
+    suspend fun markSplitPaid(chatId: String, messageId: String, userId: String) {
+        if (chatId.isBlank() || messageId.isBlank() || userId.isBlank()) return
+        firestore.collection("chats").document(chatId)
+            .collection("messages").document(messageId)
+            .update("splitPaidByMap.$userId", 0.0)
+            .await()
+    }
+
+    suspend fun sendOrderCardMessage(
+        chatId: String,
+        senderId: String,
+        senderName: String,
+        productTitle: String,
+        priceLabel: String,
+        note: String = "",
+        productImageBase64: String = ""
+    ): String {
+        val messageRef = firestore.collection("chats").document(chatId).collection("messages").document()
+        val msgMap = mapOf(
+            "senderId" to senderId,
+            "senderName" to senderName,
+            "text" to note.trim(),
+            "fileData" to productImageBase64,
+            "mediaUrl" to "",
+            "blurHash" to "",
+            "fileName" to "",
+            "fileType" to "order",
+            "fileSize" to 0L,
+            "audioDurationSec" to 0,
+            "replyToId" to "",
+            "replyToSender" to "",
+            "replyToText" to "",
+            "reactions" to emptyMap<String, String>(),
+            "readBy" to listOf(senderId),
+            "starredBy" to emptyList<String>(),
+            "edited" to false,
+            "deleted" to false,
+            "forwarded" to false,
+            "orderTitle" to productTitle.trim(),
+            "orderPrice" to priceLabel.trim(),
+            "orderStatus" to "New Order",
+            "timestamp" to FieldValue.serverTimestamp()
+        )
+        messageRef.set(msgMap).await()
+
+        val summary = "🛍️ Order: ${productTitle.trim()} ($priceLabel)"
+        val chatDoc = firestore.collection("chats").document(chatId).get().await()
+        val participants = (chatDoc.get("participants") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+        val updates = mutableMapOf<String, Any>(
+            "lastMessage" to summary,
+            "lastSenderId" to senderId,
+            "lastMessageReadBy" to listOf(senderId),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        for (uid in participants) {
+            if (uid != senderId) updates["unreadCounts.$uid"] = FieldValue.increment(1)
+        }
+        firestore.collection("chats").document(chatId).update(updates).await()
+        return messageRef.id
+    }
+
+    suspend fun updateOrderStatus(chatId: String, messageId: String, nextStatus: String) {
+        firestore.collection("chats").document(chatId)
+            .collection("messages").document(messageId)
+            .update("orderStatus", nextStatus)
+            .await()
+    }
+
+    // ─── Communities Hub ─────────────────────────────────────────────────────────────────────
+
+    fun observeCommunities(): Flow<List<CommunityHub>> = callbackFlow {
+        val listener = firestore.collection("communities")
+            .orderBy("updatedAt", Query.Direction.DESCENDING)
+            .limit(40)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    Log.w("ChatRepo", "observeCommunities error: ${error.message}")
+                    return@addSnapshotListener
+                }
+                val list = snapshot?.documents?.mapNotNull { doc ->
+                    try { doc.toObject(CommunityHub::class.java)?.copy(id = doc.id) } catch (_: Exception) { null }
+                } ?: emptyList()
+                trySend(list)
+            }
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun createCommunity(
+        owner: UserProfile,
+        name: String,
+        description: String
+    ): String {
+        val ref = firestore.collection("communities").document()
+        val data = mapOf(
+            "name" to name.trim(),
+            "description" to description.trim(),
+            "ownerId" to owner.uid,
+            "adminIds" to listOf(owner.uid),
+            "memberIds" to listOf(owner.uid),
+            "linkedChatIds" to emptyList<String>(),
+            "announcementText" to "Welcome to ${name.trim()} Community!",
+            "updatedAt" to FieldValue.serverTimestamp(),
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        ref.set(data).await()
+        return ref.id
+    }
+
+    suspend fun joinCommunity(communityId: String, userId: String) {
+        firestore.collection("communities").document(communityId)
+            .update(
+                mapOf(
+                    "memberIds" to FieldValue.arrayUnion(userId),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+    }
+
+    suspend fun linkChatToCommunity(communityId: String, chatId: String) {
+        firestore.collection("communities").document(communityId)
+            .update(
+                mapOf(
+                    "linkedChatIds" to FieldValue.arrayUnion(chatId),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        firestore.collection("chats").document(chatId)
+            .update("communityId", communityId)
+            .await()
+    }
+
+    suspend fun postCommunityAnnouncement(communityId: String, announcement: String) {
+        firestore.collection("communities").document(communityId)
+            .update(
+                mapOf(
+                    "announcementText" to announcement.trim(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
     }
 }

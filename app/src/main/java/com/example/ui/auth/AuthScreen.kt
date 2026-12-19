@@ -1,7 +1,9 @@
 package com.example.ui.auth
 
+import android.Manifest
 import android.content.Context
 import android.util.Log
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,13 +11,16 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,7 +31,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
@@ -35,10 +42,16 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
 import com.example.ui.theme.LocalChatWaveColors
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.firebase.FirebaseException
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.PhoneAuthCredential
+import com.google.firebase.auth.PhoneAuthOptions
+import com.google.firebase.auth.PhoneAuthProvider
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import java.security.SecureRandom
+import java.util.concurrent.TimeUnit
 
 fun Context.findActivity(): android.app.Activity? {
     var ctx = this
@@ -56,6 +69,13 @@ fun AuthScreen(onSignInSuccess: () -> Unit = {}) {
     val chatColors = LocalChatWaveColors.current
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    var showPhoneAuth by remember { mutableStateOf(false) }
+    var phoneInput by remember { mutableStateOf("") }
+    var otpInput by remember { mutableStateOf("") }
+    var verificationId by remember { mutableStateOf<String?>(null) }
+    var forceResendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }
+    var phoneStatusInfo by remember { mutableStateOf<String?>(null) }
 
     val primary = MaterialTheme.colorScheme.primary
     val secondary = MaterialTheme.colorScheme.secondary
@@ -155,13 +175,13 @@ fun AuthScreen(onSignInSuccess: () -> Unit = {}) {
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     FeatureRow(Icons.Default.Palette, "Quantum Themes & AMOLED Glass", "Customize bubbles, wallpapers & DP studio")
-                    FeatureRow(Icons.Default.Poll, "Channels, Polls, Stories & Tasks", "Real-time sync with HD video & sketchboard")
+                    FeatureRow(Icons.Default.Poll, "Channels, Communities & Business", "Catalogs, orders, splits & live locations")
                     FeatureRow(Icons.Default.AutoAwesome, "Built-in Gemini AI Copilot", "Smart replies, chat summary & BN↔EN translate")
-                    FeatureRow(Icons.Default.Security, "Secured with Google Sign-In", "Protected real-time cloud sync")
+                    FeatureRow(Icons.Default.Security, "E2EE Verified & Dual Auth", "Google Sign-In, Phone OTP & 60-digit Safety QR")
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
             if (isLoading) {
                 CircularProgressIndicator()
@@ -194,7 +214,7 @@ fun AuthScreen(onSignInSuccess: () -> Unit = {}) {
                                 val googleIdToken = com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.createFrom(credential.data)
                                 val firebaseCredential = GoogleAuthProvider.getCredential(googleIdToken.idToken, null)
 
-                                com.google.firebase.auth.FirebaseAuth.getInstance()
+                                FirebaseAuth.getInstance()
                                     .signInWithCredential(firebaseCredential)
                                     .await()
 
@@ -212,7 +232,8 @@ fun AuthScreen(onSignInSuccess: () -> Unit = {}) {
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp),
+                        .height(54.dp)
+                        .testTag("google_signin_button"),
                     shape = RoundedCornerShape(18.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary
@@ -223,6 +244,188 @@ fun AuthScreen(onSignInSuccess: () -> Unit = {}) {
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                OutlinedButton(
+                    onClick = {
+                        showPhoneAuth = !showPhoneAuth
+                        errorMessage = null
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("toggle_phone_otp_button"),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Icon(Icons.Default.PhoneAndroid, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (showPhoneAuth) "Hide Phone OTP Sign-In" else "Sign in with Phone Number (OTP)",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                AnimatedVisibility(visible = showPhoneAuth) {
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Phone OTP Verification",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            OutlinedTextField(
+                                value = phoneInput,
+                                onValueChange = { phoneInput = it },
+                                label = { Text("Phone number with country code") },
+                                placeholder = { Text("+8801XXXXXXXXX") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                enabled = verificationId == null,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("phone_number_input")
+                            )
+
+                            if (verificationId == null) {
+                                Button(
+                                    onClick = {
+                                        val activity = context.findActivity()
+                                        val cleaned = phoneInput.trim().replace(" ", "")
+                                        if (activity == null) {
+                                            errorMessage = "Unable to access host screen."
+                                            return@Button
+                                        }
+                                        if (!cleaned.startsWith("+") || cleaned.length < 8) {
+                                            errorMessage = "Include country code, e.g. +8801700000000"
+                                            return@Button
+                                        }
+                                        isLoading = true
+                                        errorMessage = null
+                                        phoneStatusInfo = null
+                                        val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
+                                            override fun onVerificationCompleted(credential: PhoneAuthCredential) {
+                                                scope.launch {
+                                                    try {
+                                                        FirebaseAuth.getInstance().signInWithCredential(credential).await()
+                                                        onSignInSuccess()
+                                                    } catch (t: Throwable) {
+                                                        errorMessage = t.localizedMessage ?: "OTP verification failed"
+                                                    } finally {
+                                                        isLoading = false
+                                                    }
+                                                }
+                                            }
+
+                                            override fun onVerificationFailed(e: FirebaseException) {
+                                                isLoading = false
+                                                errorMessage = e.localizedMessage ?: "Phone verification failed"
+                                            }
+
+                                            override fun onCodeSent(
+                                                verId: String,
+                                                token: PhoneAuthProvider.ForceResendingToken
+                                            ) {
+                                                isLoading = false
+                                                verificationId = verId
+                                                forceResendToken = token
+                                                phoneStatusInfo = "6-digit OTP sent to $cleaned"
+                                            }
+                                        }
+                                        val optionsBuilder = PhoneAuthOptions.newBuilder(FirebaseAuth.getInstance())
+                                            .setPhoneNumber(cleaned)
+                                            .setTimeout(60L, TimeUnit.SECONDS)
+                                            .setActivity(activity)
+                                            .setCallbacks(callbacks)
+                                        forceResendToken?.let { optionsBuilder.setForceResendingToken(it) }
+                                        PhoneAuthProvider.verifyPhoneNumber(optionsBuilder.build())
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("send_otp_button"),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Icon(Icons.Default.Sms, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Send OTP Code", fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                OutlinedTextField(
+                                    value = otpInput,
+                                    onValueChange = { if (it.length <= 6) otpInput = it.filter(Char::isDigit) },
+                                    label = { Text("Enter 6-digit OTP") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("otp_code_input")
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            verificationId = null
+                                            otpInput = ""
+                                            phoneStatusInfo = null
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                    ) {
+                                        Text("Change")
+                                    }
+                                    Button(
+                                        onClick = {
+                                            val verId = verificationId ?: return@Button
+                                            if (otpInput.length < 6) {
+                                                errorMessage = "Enter the 6-digit code sent via SMS."
+                                                return@Button
+                                            }
+                                            scope.launch {
+                                                isLoading = true
+                                                errorMessage = null
+                                                try {
+                                                    val cred = PhoneAuthProvider.getCredential(verId, otpInput.trim())
+                                                    FirebaseAuth.getInstance().signInWithCredential(cred).await()
+                                                    onSignInSuccess()
+                                                } catch (t: Throwable) {
+                                                    errorMessage = t.localizedMessage ?: "Invalid OTP code"
+                                                } finally {
+                                                    isLoading = false
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .weight(1.4f)
+                                            .height(48.dp)
+                                            .testTag("verify_otp_button")
+                                    ) {
+                                        Text("Verify & Sign In", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                            if (phoneStatusInfo != null) {
+                                Text(
+                                    text = phoneStatusInfo!!,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

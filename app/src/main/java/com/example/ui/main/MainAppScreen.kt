@@ -62,7 +62,9 @@ import com.example.data.ChatDraftPreferences
 import com.example.data.ChatRepository
 import com.example.data.CustomFoldersPreferences
 import com.example.data.NotificationSoundPreferences
+import com.example.data.OfflineMessageQueueManager
 import com.example.data.PinVerifyResult
+import com.example.data.QueuedOfflineMessage
 import com.example.data.QuickTemplatesPreferences
 import com.example.data.ScheduledMessagesPreferences
 import com.example.data.WebBookmarksPreferences
@@ -72,6 +74,7 @@ import com.example.model.CallSession
 import com.example.model.ChannelPost
 import com.example.model.ChatMessage
 import com.example.model.ChatThread
+import com.example.model.CommunityHub
 import com.example.model.DeviceSession
 import com.example.model.IceCandidateData
 import com.example.model.MeetingChatMessage
@@ -84,6 +87,7 @@ import com.example.ui.call.CallOverlayDialog
 import com.example.ui.channels.ChannelsScreen
 import com.example.ui.chat.ChatListScreen
 import com.example.ui.chat.ChatRoomScreen
+import com.example.ui.chat.WifiDirectChatDialog
 import com.example.ui.components.AiCommandCenterSheet
 import com.example.ui.components.AppLockOverlay
 import com.example.ui.components.AppUpdateSheet
@@ -179,6 +183,8 @@ fun MainAppScreen(
     var meetingStrokes by remember { mutableStateOf<List<SketchStroke>>(emptyList()) }
 
     var channels by remember { mutableStateOf<List<BroadcastChannel>>(emptyList()) }
+    var communities by remember { mutableStateOf<List<CommunityHub>>(emptyList()) }
+    var showWifiDirectDialog by remember { mutableStateOf(false) }
     var selectedChannel by remember { mutableStateOf<BroadcastChannel?>(null) }
     var channelPosts by remember { mutableStateOf<List<ChannelPost>>(emptyList()) }
     var activeLiveLocMsg by remember { mutableStateOf<Triple<String, String, Long>?>(null) }
@@ -285,6 +291,7 @@ fun MainAppScreen(
         ) {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        OfflineMessageQueueManager.scheduleFlushWorker(context)
     }
 
     val performUpdateCheck: suspend () -> Unit = {
@@ -528,6 +535,10 @@ fun MainAppScreen(
         chatRepository.observeChannels().collectLatest { channels = it }
     }
 
+    LaunchedEffect(currentUserId) {
+        chatRepository.observeCommunities().collectLatest { communities = it }
+    }
+
     val resolvedSelectedChannel = remember(channels, selectedChannel?.id) {
         selectedChannel?.let { sel -> channels.firstOrNull { it.id == sel.id } ?: sel }
     }
@@ -617,7 +628,10 @@ fun MainAppScreen(
             chatRepository.observeCallSession(cid).collectLatest { session ->
                 if (session != null) {
                     activeCallSession = session
-                    if (session.status != "ringing") {
+                    if (session.status == "active") {
+                        val peerName = if (session.callerId == currentUserId) session.calleeName else session.callerName
+                        ChatNotificationHelper.showOngoingCallNotification(context, session.id, peerName, session.callType)
+                    } else if (session.status != "ringing") {
                         SoundEffectsEngine.stopRingtone()
                         ChatNotificationHelper.cancelCallNotification(context, session.id)
                     }
@@ -868,23 +882,54 @@ fun MainAppScreen(
                         if (!silent) {
                             SoundEffectsEngine.playMessageSent(notifConfig.sendReceiveSfxEnabled)
                         }
-                        chatRepository.sendMessage(
-                            chatId = screen.chatId,
-                            senderId = currentUserId,
-                            senderName = currentUserName,
-                            text = text,
-                            fileData = fileData,
-                            fileName = fileName,
-                            fileType = fileType,
-                            fileSize = fileSize,
-                            audioDurationSec = duration,
-                            replyTo = replyTo,
-                            forwarded = forwarded,
-                            spoiler = spoiler,
-                            silent = silent,
-                            viewOnce = viewOnce,
-                            topicTag = topicTag
-                        )
+                        try {
+                            chatRepository.sendMessage(
+                                chatId = screen.chatId,
+                                senderId = currentUserId,
+                                senderName = currentUserName,
+                                text = text,
+                                fileData = fileData,
+                                fileName = fileName,
+                                fileType = fileType,
+                                fileSize = fileSize,
+                                audioDurationSec = duration,
+                                replyTo = replyTo,
+                                forwarded = forwarded,
+                                spoiler = spoiler,
+                                silent = silent,
+                                viewOnce = viewOnce,
+                                topicTag = topicTag
+                            )
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (activeChatThread?.aiChat != true) {
+                                OfflineMessageQueueManager.enqueue(
+                                    context,
+                                    QueuedOfflineMessage(
+                                        chatId = screen.chatId,
+                                        senderId = currentUserId,
+                                        senderName = currentUserName,
+                                        text = text,
+                                        fileData = if (fileData.length <= 200_000) fileData else "",
+                                        fileName = fileName,
+                                        fileType = fileType,
+                                        fileSize = fileSize,
+                                        audioDurationSec = duration,
+                                        spoiler = spoiler,
+                                        silent = silent,
+                                        viewOnce = viewOnce,
+                                        topicTag = topicTag
+                                    )
+                                )
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Offline — message queued to auto-send")
+                                }
+                                ""
+                            } else {
+                                throw e
+                            }
+                        }
                     },
                     onMarkViewOnceOpened = { msgId ->
                         chatRepository.markViewOnceOpened(screen.chatId, msgId)
@@ -1055,6 +1100,73 @@ fun MainAppScreen(
                         currentScreen = Screen.MainNav
                         snackbarHostState.showSnackbar("Left group chat")
                     },
+                    currentUserCatalog = fallbackProfile.catalogItems,
+                    onSendSplitBill = { title, totalAmount, currency, shares ->
+                        SoundEffectsEngine.playMessageSent(notifConfig.sendReceiveSfxEnabled)
+                        chatRepository.sendSplitBillMessage(
+                            chatId = screen.chatId,
+                            senderId = currentUserId,
+                            senderName = currentUserName,
+                            title = title,
+                            totalAmount = totalAmount,
+                            currency = currency,
+                            participantShares = shares
+                        )
+                    },
+                    onMarkSplitPaid = { msgId ->
+                        chatRepository.markSplitPaid(screen.chatId, msgId, currentUserId)
+                    },
+                    onSendOrderCard = { title, price, note, imageBase64 ->
+                        SoundEffectsEngine.playMessageSent(notifConfig.sendReceiveSfxEnabled)
+                        chatRepository.sendOrderCardMessage(
+                            chatId = screen.chatId,
+                            senderId = currentUserId,
+                            senderName = currentUserName,
+                            productTitle = title,
+                            priceLabel = price,
+                            note = note,
+                            productImageBase64 = imageBase64
+                        )
+                    },
+                    onUpdateOrderStatus = { msgId, nextStatus ->
+                        chatRepository.updateOrderStatus(screen.chatId, msgId, nextStatus)
+                    },
+                    onUpdateAdminSettings = { adminOnly, slowModeSec, requireApproval ->
+                        chatRepository.updateGroupAdminSettings(screen.chatId, adminOnly, slowModeSec, requireApproval)
+                    },
+                    onToggleCoAdmin = { targetUid, makeCoAdmin ->
+                        chatRepository.toggleCoAdmin(screen.chatId, targetUid, makeCoAdmin)
+                    },
+                    onApprovePendingMember = { pendingUser ->
+                        chatRepository.approvePendingMember(screen.chatId, pendingUser)
+                    },
+                    onRejectPendingMember = { pendingUid ->
+                        chatRepository.rejectPendingMember(screen.chatId, pendingUid)
+                    },
+                    onSetChatLabel = { label ->
+                        chatRepository.setChatLabel(screen.chatId, label)
+                    },
+                    onUploadMediaToStorage = { uri, extHint ->
+                        chatRepository.uploadMediaToStorage(screen.chatId, uri, extHint)
+                    },
+                    onSendCloudMedia = { mediaUrl, blurHash, fileName, fileType, fileSize, replyTo, silent, topicTag ->
+                        if (!silent) SoundEffectsEngine.playMessageSent(notifConfig.sendReceiveSfxEnabled)
+                        chatRepository.sendMessage(
+                            chatId = screen.chatId,
+                            senderId = currentUserId,
+                            senderName = currentUserName,
+                            text = "",
+                            fileData = "",
+                            fileName = fileName,
+                            fileType = fileType,
+                            fileSize = fileSize,
+                            replyTo = replyTo,
+                            silent = silent,
+                            topicTag = topicTag,
+                            mediaUrl = mediaUrl,
+                            blurHash = blurHash
+                        )
+                    },
                     onBack = { currentScreen = Screen.MainNav },
                     compressImage = { uri -> chatRepository.compressImageToBase64(context, uri) },
                     readAttachment = { uri -> chatRepository.readFileWithMetadata(context, uri) },
@@ -1209,7 +1321,21 @@ fun MainAppScreen(
                                     onGenerateAiDraft = { chName, topic ->
                                         chatRepository.generateChannelDraftWithAi(chName, topic)
                                     },
-                                    compressImage = { uri -> chatRepository.compressImageToBase64(context, uri) }
+                                    compressImage = { uri -> chatRepository.compressImageToBase64(context, uri) },
+                                    communities = communities,
+                                    userGroups = chats.filter { it.group },
+                                    onCreateCommunity = { name, desc ->
+                                        chatRepository.createCommunity(fallbackProfile, name, desc)
+                                    },
+                                    onJoinCommunity = { commId ->
+                                        chatRepository.joinCommunity(commId, currentUserId)
+                                    },
+                                    onLinkChatToCommunity = { commId, chatId ->
+                                        chatRepository.linkChatToCommunity(commId, chatId)
+                                    },
+                                    onPostCommunityAnnouncement = { commId, text ->
+                                        chatRepository.postCommunityAnnouncement(commId, text)
+                                    }
                                 )
                                 2 -> StatusScreen(
                                     currentUser = fallbackProfile,
@@ -1217,6 +1343,9 @@ fun MainAppScreen(
                                     statuses = statuses,
                                     onPostStatus = { text, img, colorHex ->
                                         chatRepository.postStatusStory(fallbackProfile, text, img, colorHex)
+                                    },
+                                    onPostVoiceStatus = { caption, audioB64, durSec, bgHex ->
+                                        chatRepository.postStatusStory(fallbackProfile, caption, "", bgHex, audioB64, durSec)
                                     },
                                     onMarkViewed = { statusId -> chatRepository.markStatusViewed(statusId, currentUserId) },
                                     onDeleteStatus = { statusId -> chatRepository.deleteStatusStory(statusId) },
@@ -1259,7 +1388,8 @@ fun MainAppScreen(
                                     },
                                     onOpenMeetings = { showNewMeetingSheet = true },
                                     onJoinMeeting = handleJoinMeeting,
-                                    onOpenQrScanner = { showQrScanner = true }
+                                    onOpenQrScanner = { showQrScanner = true },
+                                    onOpenWifiDirect = { showWifiDirectDialog = true }
                                 )
                                 else -> ProfileScreen(
                                     user = user,
@@ -1331,6 +1461,7 @@ fun MainAppScreen(
                                     },
                                     onOpenQrScanner = { showQrScanner = true },
                                     onOpenSavedVault = handleOpenSavedVault,
+                                    onOpenWifiDirect = { showWifiDirectDialog = true },
                                     chatsForBackup = chats,
                                     chatRepository = chatRepository,
                                     compressAvatar = { uri -> chatRepository.compressAvatarToBase64(context, uri) },
@@ -1346,6 +1477,10 @@ fun MainAppScreen(
                                             showReadReceipts = receipts,
                                             showOnlineStatus = showOnline
                                         )
+                                        chatRepository.saveOrUpdateUser(updated)
+                                        userProfile = updated
+                                    },
+                                    onUpdateExtendedProfile = { updated ->
                                         chatRepository.saveOrUpdateUser(updated)
                                         userProfile = updated
                                     },
@@ -1804,6 +1939,16 @@ fun MainAppScreen(
                     raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true) -> {
                         activeBrowserUrl = raw
                     }
+                    raw.startsWith("chatwave://safety", ignoreCase = true) -> {
+                        scope.launch {
+                            snackbarHostState.showSnackbar("Safety QR scanned! Open the contact's E2EE shield to confirm.")
+                        }
+                    }
+                    raw.startsWith("chatwave://web", ignoreCase = true) -> {
+                        scope.launch {
+                            snackbarHostState.showSnackbar("Web Companion pairing code scanned! Session sync ready.")
+                        }
+                    }
                     else -> {
                         val handle = raw
                             .substringAfter("chatwave://connect/", raw)
@@ -1831,6 +1976,14 @@ fun MainAppScreen(
                 }
             },
             onDismiss = { showQrScanner = false }
+        )
+    }
+
+    if (showWifiDirectDialog) {
+        WifiDirectChatDialog(
+            localUserName = currentUserName,
+            readAttachment = { uri -> chatRepository.readFileWithMetadata(context, uri) },
+            onDismiss = { showWifiDirectDialog = false }
         )
     }
 

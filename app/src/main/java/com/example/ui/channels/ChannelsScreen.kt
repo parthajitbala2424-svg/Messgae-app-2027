@@ -34,6 +34,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.BroadcastChannel
 import com.example.model.ChannelPost
+import com.example.model.ChatThread
+import com.example.model.CommunityHub
 import com.example.model.UserProfile
 import com.example.ui.components.ChatWaveMainHeader
 import com.example.ui.components.HeaderFrostedIconButton
@@ -58,7 +60,13 @@ fun ChannelsScreen(
     onVotePoll: suspend (channelId: String, postId: String, optionIdx: Long) -> Unit,
     onMarkPostViewed: suspend (channelId: String, postId: String) -> Unit,
     onGenerateAiDraft: suspend (channelName: String, topic: String) -> String,
-    compressImage: suspend (Uri) -> String?
+    compressImage: suspend (Uri) -> String?,
+    communities: List<CommunityHub> = emptyList(),
+    userGroups: List<ChatThread> = emptyList(),
+    onCreateCommunity: suspend (name: String, desc: String) -> String = { _, _ -> "" },
+    onJoinCommunity: suspend (communityId: String) -> Unit = {},
+    onLinkChatToCommunity: suspend (communityId: String, chatId: String) -> Unit = { _, _ -> },
+    onPostCommunityAnnouncement: suspend (communityId: String, text: String) -> Unit = { _, _ -> }
 ) {
     val scope = rememberCoroutineScope()
     val chatColors = LocalChatWaveColors.current
@@ -92,9 +100,11 @@ fun ChannelsScreen(
         return
     }
 
-    var filterTab by remember { mutableIntStateOf(0) } // 0 = All, 1 = Subscribed
+    var filterTab by remember { mutableIntStateOf(0) } // 0 = Discover Channels, 1 = Subscribed, 2 = Communities Hub
     var searchQuery by remember { mutableStateOf("") }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var showCreateCommunityDialog by remember { mutableStateOf(false) }
+    var selectedCommunityForManage by remember { mutableStateOf<CommunityHub?>(null) }
 
     val filtered = remember(channels, filterTab, searchQuery, currentUser.uid) {
         channels.filter { ch ->
@@ -107,30 +117,49 @@ fun ChannelsScreen(
         }
     }
 
+    val filteredCommunities = remember(communities, searchQuery) {
+        if (searchQuery.isBlank()) communities
+        else communities.filter {
+            it.name.contains(searchQuery, ignoreCase = true) ||
+                it.description.contains(searchQuery, ignoreCase = true)
+        }
+    }
+
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             ChatWaveMainHeader(
-                title = "Channels",
-                subtitle = "${channels.count { currentUser.uid in it.subscriberIds }} joined • Broadcast Feeds",
+                title = if (filterTab == 2) "Communities" else "Channels",
+                subtitle = if (filterTab == 2) {
+                    "${communities.size} hubs • Group announcements"
+                } else {
+                    "${channels.count { currentUser.uid in it.subscriberIds }} joined • Broadcast Feeds"
+                },
                 actions = {
                     HeaderFrostedIconButton(
-                        onClick = { showCreateDialog = true },
-                        contentDescription = "Create Channel",
+                        onClick = {
+                            if (filterTab == 2) showCreateCommunityDialog = true else showCreateDialog = true
+                        },
+                        contentDescription = if (filterTab == 2) "Create Community" else "Create Channel",
                         modifier = Modifier.testTag("create_channel_topbar_btn")
                     ) {
-                        Icon(Icons.Default.Campaign, contentDescription = "Create Channel")
+                        Icon(
+                            if (filterTab == 2) Icons.Default.Groups else Icons.Default.Campaign,
+                            contentDescription = "Create"
+                        )
                     }
                 }
             )
         },
         floatingActionButton = {
             FloatingActionButton(
-                onClick = { showCreateDialog = true },
+                onClick = {
+                    if (filterTab == 2) showCreateCommunityDialog = true else showCreateDialog = true
+                },
                 containerColor = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.testTag("create_channel_fab")
             ) {
-                Icon(Icons.Default.Add, contentDescription = "Create Broadcast Channel", tint = MaterialTheme.colorScheme.onPrimary)
+                Icon(Icons.Default.Add, contentDescription = "Create New", tint = MaterialTheme.colorScheme.onPrimary)
             }
         }
     ) { innerPadding ->
@@ -153,25 +182,136 @@ fun ChannelsScreen(
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 )
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FilterChip(
-                        selected = filterTab == 0,
-                        onClick = { filterTab = 0 },
-                        label = { Text("Discover (${channels.size})") }
-                    )
-                    FilterChip(
-                        selected = filterTab == 1,
-                        onClick = { filterTab = 1 },
-                        label = { Text("Subscribed (${channels.count { currentUser.uid in it.subscriberIds }})") }
-                    )
+                    item {
+                        FilterChip(
+                            selected = filterTab == 0,
+                            onClick = { filterTab = 0 },
+                            label = { Text("Discover (${channels.size})") }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = filterTab == 1,
+                            onClick = { filterTab = 1 },
+                            label = { Text("Subscribed (${channels.count { currentUser.uid in it.subscriberIds }})") }
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = filterTab == 2,
+                            onClick = { filterTab = 2 },
+                            leadingIcon = { Icon(Icons.Default.Diversity3, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("Communities (${communities.size})") },
+                            modifier = Modifier.testTag("communities_hub_tab")
+                        )
+                    }
                 }
 
-                if (filtered.isEmpty()) {
+                if (filterTab == 2) {
+                    if (filteredCommunities.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxSize().padding(28.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    Icons.Default.Diversity3,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(52.dp),
+                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text("No Communities yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Organize related groups under one hub with broadcast announcements.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.height(14.dp))
+                                Button(onClick = { showCreateCommunityDialog = true }) {
+                                    Text("Create Community")
+                                }
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 92.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(filteredCommunities, key = { it.id }) { hub ->
+                                val isMember = currentUser.uid in hub.memberIds
+                                val isHubAdmin = currentUser.uid == hub.ownerId || currentUser.uid in hub.adminIds
+                                Card(
+                                    shape = RoundedCornerShape(18.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { selectedCommunityForManage = hub }
+                                ) {
+                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(46.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(
+                                                        Brush.linearGradient(listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd))
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(Icons.Default.Diversity3, contentDescription = null, tint = Color.White)
+                                            }
+                                            Spacer(modifier = Modifier.width(12.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(hub.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                                                Text(
+                                                    text = "${hub.memberIds.size} members • ${hub.linkedChatIds.size} groups",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            if (isMember) {
+                                                FilledTonalButton(
+                                                    onClick = { selectedCommunityForManage = hub },
+                                                    modifier = Modifier.height(48.dp)
+                                                ) {
+                                                    Text(if (isHubAdmin) "Manage" else "View")
+                                                }
+                                            } else {
+                                                Button(
+                                                    onClick = { scope.launch { onJoinCommunity(hub.id) } },
+                                                    modifier = Modifier.height(48.dp)
+                                                ) {
+                                                    Text("Join")
+                                                }
+                                            }
+                                        }
+                                        if (hub.announcementText.isNotBlank()) {
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text(
+                                                    text = "📢 ${hub.announcementText}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (filtered.isEmpty()) {
                     Box(
                         modifier = Modifier.fillMaxSize().padding(28.dp),
                         contentAlignment = Alignment.Center
@@ -291,6 +431,113 @@ fun ChannelsScreen(
                 }
             }
         }
+    }
+
+    if (showCreateCommunityDialog) {
+        var hubName by remember { mutableStateOf("") }
+        var hubDesc by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreateCommunityDialog = false },
+            title = { Text("Create Community Hub") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = hubName,
+                        onValueChange = { hubName = it },
+                        label = { Text("Community Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = hubDesc,
+                        onValueChange = { hubDesc = it },
+                        label = { Text("Purpose / Description") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = hubName.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            onCreateCommunity(hubName, hubDesc)
+                            showCreateCommunityDialog = false
+                        }
+                    }
+                ) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateCommunityDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    selectedCommunityForManage?.let { hub ->
+        val isHubAdmin = currentUser.uid == hub.ownerId || currentUser.uid in hub.adminIds
+        var announcementInput by remember(hub.id) { mutableStateOf(hub.announcementText) }
+        AlertDialog(
+            onDismissRequest = { selectedCommunityForManage = null },
+            title = { Text(hub.name) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (hub.description.isNotBlank()) {
+                        Text(hub.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text(
+                        text = "Linked Groups (${hub.linkedChatIds.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val linkedNames = userGroups.filter { it.id in hub.linkedChatIds }.map { it.groupName.ifBlank { "Group" } }
+                    if (linkedNames.isNotEmpty()) {
+                        Text(linkedNames.joinToString(" • "), style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (isHubAdmin) {
+                        val linkable = userGroups.filter { it.id !in hub.linkedChatIds }
+                        if (linkable.isNotEmpty()) {
+                            Text("Tap a group below to link it:", style = MaterialTheme.typography.labelSmall)
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(linkable, key = { it.id }) { grp ->
+                                    AssistChip(
+                                        onClick = { scope.launch { onLinkChatToCommunity(hub.id, grp.id) } },
+                                        label = { Text("+ ${grp.groupName.ifBlank { "Group" }}") }
+                                    )
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = announcementInput,
+                            onValueChange = { announcementInput = it },
+                            label = { Text("Community Announcement") },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (isHubAdmin) {
+                    Button(
+                        enabled = announcementInput.isNotBlank(),
+                        onClick = {
+                            scope.launch {
+                                onPostCommunityAnnouncement(hub.id, announcementInput)
+                                selectedCommunityForManage = null
+                            }
+                        }
+                    ) { Text("Broadcast") }
+                } else {
+                    TextButton(onClick = { selectedCommunityForManage = null }) { Text("Close") }
+                }
+            },
+            dismissButton = {
+                if (isHubAdmin) {
+                    TextButton(onClick = { selectedCommunityForManage = null }) { Text("Close") }
+                }
+            }
+        )
     }
 
     if (showCreateDialog) {

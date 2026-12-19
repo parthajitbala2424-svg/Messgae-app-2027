@@ -587,6 +587,7 @@ internal fun DeviceSessionsSheet(
     deviceSessions: List<DeviceSession>,
     currentDeviceId: String,
     onRevokeSession: (String) -> Unit,
+    onOpenQrScanner: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val fmt = remember { SimpleDateFormat("MMM dd, hh:mm a", Locale.getDefault()) }
@@ -598,12 +599,23 @@ internal fun DeviceSessionsSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("Linked Devices", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text("Linked Devices & Web Companion", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text(
-                text = "Devices recently signed in with your ChatWave account.",
+                text = "Pair ChatWave Web / Desktop via QR code or manage signed-in Android sessions.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Button(
+                onClick = {
+                    onDismiss()
+                    onOpenQrScanner()
+                },
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) {
+                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Link Web / Desktop Browser (Scan QR)", fontWeight = FontWeight.Bold)
+            }
             if (deviceSessions.isEmpty()) {
                 Text("Current Android device active.", style = MaterialTheme.typography.bodyMedium)
             } else {

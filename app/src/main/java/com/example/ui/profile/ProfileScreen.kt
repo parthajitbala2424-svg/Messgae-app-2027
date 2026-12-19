@@ -85,6 +85,7 @@ fun ProfileScreen(
     onRevokeSession: (String) -> Unit = {},
     onOpenQrScanner: () -> Unit = {},
     onOpenSavedVault: () -> Unit = {},
+    onOpenWifiDirect: () -> Unit = {},
     chatsForBackup: List<ChatThread> = emptyList(),
     chatRepository: ChatRepository? = null,
     compressAvatar: suspend (Uri) -> String?,
@@ -99,6 +100,7 @@ fun ProfileScreen(
         showReadReceipts: Boolean,
         showOnlineStatus: Boolean
     ) -> Unit,
+    onUpdateExtendedProfile: suspend (UserProfile) -> Unit = {},
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -135,6 +137,8 @@ fun ProfileScreen(
     var showCrashDialog by remember { mutableStateOf(false) }
     var showStorageSheet by remember { mutableStateOf(false) }
     var showSessionsSheet by remember { mutableStateOf(false) }
+    var showGranularPrivacySheet by remember { mutableStateOf(false) }
+    var showBusinessStudioSheet by remember { mutableStateOf(false) }
 
     val backupManager = remember(context) { ChatBackupManager(context) }
     val backupGmail = remember(user.email) { backupManager.getBackupGmail(user.email ?: "") }
@@ -603,9 +607,43 @@ fun ProfileScreen(
                         icon = Icons.Default.Devices,
                         iconTint = MaterialTheme.colorScheme.primary,
                         title = strings.activeDevices,
-                        subtitle = "${deviceSessions.size.coerceAtLeast(1)} active device(s)",
+                        subtitle = "${deviceSessions.size.coerceAtLeast(1)} active • Link Web/Desktop via QR",
                         testTagName = "open_sessions_card",
                         onClick = { showSessionsSheet = true }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                    SettingsNavigationRow(
+                        icon = Icons.Default.Tune,
+                        iconTint = Color(0xFF0EA5E9),
+                        title = "Granular Privacy Rules",
+                        subtitle = "Who sees Last Seen, DP, Bio & Status",
+                        testTagName = "open_granular_privacy_card",
+                        onClick = { showGranularPrivacySheet = true }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                    SettingsNavigationRow(
+                        icon = Icons.Default.Storefront,
+                        iconTint = Color(0xFFF59E0B),
+                        title = "Business & Creator Studio",
+                        subtitle = if (currentUserProfile?.businessAccount == true) {
+                            "${currentUserProfile.catalogItems.size} catalog items • Auto-reply ready"
+                        } else {
+                            "Product Catalog, Orders & Away Auto-Reply"
+                        },
+                        testTagName = "open_business_studio_card",
+                        onClick = { showBusinessStudioSheet = true }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                    SettingsNavigationRow(
+                        icon = Icons.Default.WifiTethering,
+                        iconTint = Color(0xFF10B981),
+                        title = "Nearby Offline Chat (Wi-Fi Direct)",
+                        subtitle = "Send messages & files locally with zero internet",
+                        testTagName = "open_profile_wifi_direct_card",
+                        onClick = onOpenWifiDirect
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
@@ -894,7 +932,52 @@ fun ProfileScreen(
             deviceSessions = deviceSessions,
             currentDeviceId = currentDeviceId,
             onRevokeSession = onRevokeSession,
+            onOpenQrScanner = onOpenQrScanner,
             onDismiss = { showSessionsSheet = false }
+        )
+    }
+
+    if (showGranularPrivacySheet) {
+        val base = currentUserProfile ?: UserProfile(uid = user.uid, name = displayName)
+        GranularPrivacySheet(
+            currentProfile = base,
+            onSavePrivacy = { lastSeen, photo, bio, statusVis ->
+                scope.launch {
+                    onUpdateExtendedProfile(
+                        base.copy(
+                            lastSeenVisibility = lastSeen,
+                            photoVisibility = photo,
+                            bioVisibility = bio,
+                            statusVisibility = statusVis
+                        )
+                    )
+                    snackbarHostState.showSnackbar("Privacy rules updated!")
+                }
+            },
+            onDismiss = { showGranularPrivacySheet = false }
+        )
+    }
+
+    if (showBusinessStudioSheet) {
+        val base = currentUserProfile ?: UserProfile(uid = user.uid, name = displayName)
+        BusinessStudioSheet(
+            currentProfile = base,
+            onSaveBusiness = { enabled, cat, greeting, awayMsg, awayEn, catalog ->
+                scope.launch {
+                    onUpdateExtendedProfile(
+                        base.copy(
+                            businessAccount = enabled,
+                            businessCategory = cat,
+                            businessGreeting = greeting,
+                            businessAwayMessage = awayMsg,
+                            awayReplyEnabled = awayEn,
+                            catalogItems = catalog
+                        )
+                    )
+                    snackbarHostState.showSnackbar("Business Studio saved!")
+                }
+            },
+            onDismiss = { showBusinessStudioSheet = false }
         )
     }
 

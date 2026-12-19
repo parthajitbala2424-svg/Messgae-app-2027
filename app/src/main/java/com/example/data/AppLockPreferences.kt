@@ -99,6 +99,19 @@ class AppLockPreferences(context: Context) {
         prefs.edit().putBoolean(KEY_FOCUS_MODE, enabled).apply()
     }
 
+    fun isPeerSafetyVerified(peerUid: String, safetyCode: String): Boolean {
+        if (peerUid.isBlank() || safetyCode.isBlank()) return false
+        return prefs.getString("e2ee_verified_$peerUid", "") == safetyCode
+    }
+
+    fun setPeerSafetyVerified(peerUid: String, safetyCode: String, verified: Boolean) {
+        if (peerUid.isBlank()) return
+        prefs.edit().apply {
+            if (verified && safetyCode.isNotBlank()) putString("e2ee_verified_$peerUid", safetyCode)
+            else remove("e2ee_verified_$peerUid")
+        }.apply()
+    }
+
     companion object {
         private const val KEY_ENABLED = "lock_enabled"
         private const val KEY_PIN = "lock_pin"

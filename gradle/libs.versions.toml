@@ -44,6 +44,7 @@ streamWebrtc = "1.3.10"
 biometric = "1.1.0"
 workRuntimeKtx = "2.10.0"
 mlkitBarcodeScanning = "17.3.0"
+media3 = "1.5.1"
 
 
 [libraries]
@@ -103,6 +104,9 @@ androidx-biometric = { group = "androidx.biometric", name = "biometric", version
 androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workRuntimeKtx" }
 mlkit-barcode-scanning = { group = "com.google.mlkit", name = "barcode-scanning", version.ref = "mlkitBarcodeScanning" }
 firebase-messaging = { group = "com.google.firebase", name = "firebase-messaging" }
+firebase-storage = { group = "com.google.firebase", name = "firebase-storage" }
+androidx-media3-exoplayer = { group = "androidx.media3", name = "media3-exoplayer", version.ref = "media3" }
+androidx-media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "media3" }
 
 
 [plugins]

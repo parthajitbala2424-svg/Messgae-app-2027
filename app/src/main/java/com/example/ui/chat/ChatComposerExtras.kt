@@ -49,19 +49,31 @@ private val GesturesList = listOf(
     "👀", "💬", "💤", "💢", "💥", "💦", "✅", "❌", "⭐", "🔔"
 )
 
-private val ExpressiveQuickStickers = listOf(
-    "👍 Ok!" to "OK 👍",
-    "😂 Haha!" to "Haha 😂",
-    "🙏 Thanks!" to "Thank you so much 🙏",
-    "🔥 Darun!" to "Darun! 🔥",
-    "❤️ Love it" to "Love this ❤️",
-    "📞 Call me" to "Call me when free 📞",
-    "🚗 On my way" to "On my way! 🚗",
-    "⏳ Wait a min" to "Give me 2 mins ⏳",
-    "🎉 Congrats!" to "Congratulations! 🎉",
-    "👋 Good morning" to "Good morning ☀️",
-    "🌙 Good night" to "Good night 🌙",
-    "✅ Done!" to "Done! ✅"
+private val StickerPacks: List<Pair<String, List<Pair<String, String>>>> = listOf(
+    "🎉 Celebrate" to listOf(
+        "🎉 Congrats!" to "🎉 Congratulations!",
+        "🥳 Party Time!" to "🥳 Party Time!",
+        "🎂 Happy B'day!" to "🎂 Happy Birthday!",
+        "🔥 Darun!" to "🔥 Darun!",
+        "👏 Bravo!" to "👏 Bravo!",
+        "❤️ Love This!" to "❤️ Love This!"
+    ),
+    "🚀 Vibe" to listOf(
+        "👍 Ok!" to "OK 👍",
+        "😂 Haha!" to "Haha 😂",
+        "🙏 Thanks!" to "Thank you so much 🙏",
+        "🚗 On my way" to "On my way! 🚗",
+        "☕ Chai Break" to "☕ Chai Break!",
+        "🌙 Good Night" to "Good night 🌙"
+    ),
+    "💼 Work" to listOf(
+        "✅ Done!" to "Done! ✅",
+        "📞 Call Me" to "Call me when free 📞",
+        "⏳ 2 Mins" to "Give me 2 mins ⏳",
+        "🛍️ Order Ready" to "🛍️ Your order is ready!",
+        "💸 Sent Payment" to "💸 Payment completed!",
+        "🚀 Shipped!" to "🚀 Package shipped!"
+    )
 )
 
 @Composable
@@ -72,15 +84,16 @@ fun EmojiStickerDrawer(
     onClose: () -> Unit
 ) {
     val strings = LocalAppStrings.current
-    var selectedTab by remember { mutableIntStateOf(0) } // 0: Emojis, 1: Quick Stickers
+    var selectedTab by remember { mutableIntStateOf(0) } // 0: Emojis, 1: Animated Stickers
     var emojiCategory by remember { mutableIntStateOf(0) } // 0: Smileys, 1: Vibes, 2: Gestures
+    var stickerPackIdx by remember { mutableIntStateOf(0) }
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         tonalElevation = 4.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .height(260.dp)
+            .height(265.dp)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
@@ -170,6 +183,23 @@ fun EmojiStickerDrawer(
                     }
                 }
             } else {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(bottom = 4.dp)
+                ) {
+                    StickerPacks.forEachIndexed { idx, (packTitle, _) ->
+                        item {
+                            AssistChip(
+                                onClick = { stickerPackIdx = idx },
+                                label = { Text(packTitle) },
+                                colors = if (stickerPackIdx == idx) AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                                else AssistChipDefaults.assistChipColors()
+                            )
+                        }
+                    }
+                }
+                val activeStickers = StickerPacks.getOrNull(stickerPackIdx)?.second ?: StickerPacks.first().second
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -177,7 +207,7 @@ fun EmojiStickerDrawer(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(ExpressiveQuickStickers) { (label, payload) ->
+                    items(activeStickers) { (label, payload) ->
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),

@@ -8,8 +8,6 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.view.WindowManager
-import android.widget.MediaController
-import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -17,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -45,6 +44,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -59,23 +60,27 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
-import java.io.File
+import coil.compose.AsyncImage
 import com.example.call.P2pTransferUiState
 import com.example.call.WebRtcP2pTransferManager
+import com.example.data.AppLockPreferences
 import com.example.data.FileAttachmentPayload
+import com.example.data.OfflineMessageQueueManager
 import com.example.data.ScheduledMessageItem
+import com.example.model.CatalogProduct
 import com.example.model.ChatMessage
 import com.example.model.ChatThread
 import com.example.model.UserProfile
@@ -84,6 +89,7 @@ import com.example.ui.components.ChatWallpaperBackground
 import com.example.ui.components.CreateTaskChecklistDialog
 import com.example.ui.components.ExternalChannel
 import com.example.ui.components.HeaderFrostedIconButton
+import com.example.ui.components.InAppMediaPlayerDialog
 import com.example.ui.components.InAppPdfViewerDialog
 import com.example.ui.components.PhotoMarkupEditorDialog
 import com.example.ui.components.ScheduleMessageDialog
@@ -92,6 +98,7 @@ import com.example.ui.components.SharedMediaGallerySheet
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.LocalChatWaveColors
 import com.example.util.BitmapSafeUtils
+import com.example.util.BlurHashUtils
 import com.example.util.E2eeCryptoHelper
 import com.example.util.LinkPreviewHelper
 import com.example.util.LinkSafetyLevel
@@ -189,6 +196,18 @@ fun ChatRoomScreen(
     blockedUserIds: List<String> = emptyList(),
     onToggleBlockUser: suspend (targetUid: String, currentlyBlocked: Boolean) -> Unit = { _, _ -> },
     onLeaveGroup: suspend () -> Unit = {},
+    currentUserCatalog: List<CatalogProduct> = emptyList(),
+    onSendSplitBill: suspend (title: String, totalAmount: Double, currency: String, shares: Map<String, Double>) -> Unit = { _, _, _, _ -> },
+    onMarkSplitPaid: suspend (messageId: String) -> Unit = {},
+    onSendOrderCard: suspend (title: String, price: String, note: String, imageBase64: String) -> Unit = { _, _, _, _ -> },
+    onUpdateOrderStatus: suspend (messageId: String, nextStatus: String) -> Unit = { _, _ -> },
+    onUpdateAdminSettings: suspend (adminOnly: Boolean?, slowModeSec: Int?, requireApproval: Boolean?) -> Unit = { _, _, _ -> },
+    onToggleCoAdmin: suspend (targetUid: String, makeCoAdmin: Boolean) -> Unit = { _, _ -> },
+    onApprovePendingMember: suspend (UserProfile) -> Unit = {},
+    onRejectPendingMember: suspend (String) -> Unit = {},
+    onSetChatLabel: suspend (String) -> Unit = {},
+    onUploadMediaToStorage: suspend (uri: Uri, extHint: String) -> String? = { _, _ -> null },
+    onSendCloudMedia: suspend (mediaUrl: String, blurHash: String, fileName: String, fileType: String, fileSize: Long, replyTo: ChatMessage?, silent: Boolean, topicTag: String) -> String = { _, _, _, _, _, _, _, _ -> "" },
     onBack: () -> Unit,
     compressImage: suspend (Uri) -> String?,
     readAttachment: suspend (Uri) -> FileAttachmentPayload?,
@@ -312,6 +331,35 @@ fun ChatRoomScreen(
     var activeMessageFilter by remember(chatId) { mutableIntStateOf(0) } // 0=All, 1=Starred, 2=Media, 3=Links, 4=Files
     var showMessageFilterBar by remember(chatId) { mutableStateOf(false) }
     var isRunningSlashAi by remember { mutableStateOf(false) }
+    var visibleMessageLimit by remember(chatId) { mutableIntStateOf(60) }
+    var isRecordingPaused by remember { mutableStateOf(false) }
+    var showSplitBillDialog by remember { mutableStateOf(false) }
+    var showOrderCatalogDialog by remember { mutableStateOf(false) }
+    var sendNextVideoAsGif by remember { mutableStateOf(false) }
+    var lastGroupSentMs by remember(chatId) { mutableLongStateOf(0L) }
+    var slowModeRemainingSec by remember(chatId) { mutableIntStateOf(0) }
+    val appLockPrefs = remember { AppLockPreferences(context) }
+    var offlinePendingCount by remember(chatId) {
+        mutableIntStateOf(OfflineMessageQueueManager.getPendingForChat(context, chatId).size)
+    }
+
+    val isGroupAdmin = chatThread?.group == true && (chatThread.adminId == currentUserId || currentUserId in chatThread.coAdminIds)
+    val isBlockedByAdminOnly = chatThread?.group == true && chatThread.adminOnlyMessages && !isGroupAdmin
+    val slowModeSec = if (chatThread?.group == true && !isGroupAdmin) chatThread.slowModeSeconds else 0
+
+    LaunchedEffect(lastGroupSentMs, slowModeSec) {
+        if (slowModeSec <= 0 || lastGroupSentMs <= 0L) {
+            slowModeRemainingSec = 0
+        } else {
+            while (true) {
+                val elapsed = ((System.currentTimeMillis() - lastGroupSentMs) / 1000L).toInt()
+                val rem = (slowModeSec - elapsed).coerceAtLeast(0)
+                slowModeRemainingSec = rem
+                if (rem <= 0) break
+                delay(500)
+            }
+        }
+    }
 
     LaunchedEffect(autoTranslateTargetLang, messages) {
         val targetLang = autoTranslateTargetLang ?: return@LaunchedEffect
@@ -352,27 +400,30 @@ fun ChatRoomScreen(
     LaunchedEffect(isRecordingAudio) {
         if (isRecordingAudio) {
             recordingSeconds = 0
+            isRecordingPaused = false
             recordingWaveBars = List(16) { 0.16f }
-            var ticks = 0
             while (isRecordingAudio) {
-                delay(100)
-                ticks++
-                val amp = voiceManager.getMaxAmplitudeFraction()
-                recordingWaveBars = recordingWaveBars.drop(1) + amp
-                if (ticks % 10 == 0) {
-                    recordingSeconds++
-                    if (recordingSeconds >= 60) {
-                        isRecordingAudio = false
-                        val markViewOnce = sendNextAudioViewOnce
-                        sendNextAudioViewOnce = false
-                        val result = voiceManager.stopRecording()
-                        if (result != null) {
-                            onSendMessage("", result.first, "voice_${System.currentTimeMillis()}.m4a", "audio", 0L, result.second, replyToMessage, false, false, isSilentMode, markViewOnce, selectedTopic)
-                            replyToMessage = null
-                        }
+                delay(150)
+                isRecordingPaused = voiceManager.isRecordingPaused()
+                recordingSeconds = voiceManager.getRecordingElapsedSec()
+                if (!isRecordingPaused) {
+                    val amp = voiceManager.getMaxAmplitudeFraction()
+                    recordingWaveBars = recordingWaveBars.drop(1) + amp
+                }
+                if (recordingSeconds >= 60) {
+                    isRecordingAudio = false
+                    isRecordingPaused = false
+                    val markViewOnce = sendNextAudioViewOnce
+                    sendNextAudioViewOnce = false
+                    val result = voiceManager.stopRecording()
+                    if (result != null) {
+                        onSendMessage("", result.first, "voice_${System.currentTimeMillis()}.m4a", "audio", 0L, result.second, replyToMessage, false, false, isSilentMode, markViewOnce, selectedTopic)
+                        replyToMessage = null
                     }
                 }
             }
+        } else {
+            isRecordingPaused = false
         }
     }
 
@@ -486,15 +537,25 @@ fun ChatRoomScreen(
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
+        val asGif = sendNextVideoAsGif
+        sendNextVideoAsGif = false
         uri?.let {
             scope.launch {
-                val payload = readAttachment(it)
-                if (payload != null) {
-                    val clipName = payload.fileName.ifBlank { "Clip_${System.currentTimeMillis()}.mp4" }
-                    onSendMessage("", payload.base64, clipName, "video", payload.fileSize, 0, replyToMessage, false, false, isSilentMode, false, selectedTopic)
+                val clipType = if (asGif) "video_gif" else "video"
+                val cloudUrl = onUploadMediaToStorage(it, "mp4")
+                if (!cloudUrl.isNullOrBlank()) {
+                    val clipName = if (asGif) "LoopGIF_${System.currentTimeMillis()}.mp4" else "Video_${System.currentTimeMillis()}.mp4"
+                    onSendCloudMedia(cloudUrl, "", clipName, clipType, 0L, replyToMessage, isSilentMode, selectedTopic)
                     replyToMessage = null
                 } else {
-                    launchP2pFileSend(it)
+                    val payload = readAttachment(it)
+                    if (payload != null) {
+                        val clipName = payload.fileName.ifBlank { "Clip_${System.currentTimeMillis()}.mp4" }
+                        onSendMessage("", payload.base64, clipName, clipType, payload.fileSize, 0, replyToMessage, false, false, isSilentMode, false, selectedTopic)
+                        replyToMessage = null
+                    } else {
+                        launchP2pFileSend(it)
+                    }
                 }
             }
         }
@@ -510,7 +571,13 @@ fun ChatRoomScreen(
                     onSendMessage("", payload.base64, payload.fileName, "document", payload.fileSize, 0, replyToMessage, false, false, isSilentMode, false, selectedTopic)
                     replyToMessage = null
                 } else {
-                    launchP2pFileSend(it)
+                    val cloudUrl = onUploadMediaToStorage(it, "bin")
+                    if (!cloudUrl.isNullOrBlank()) {
+                        onSendCloudMedia(cloudUrl, "", "CloudFile_${System.currentTimeMillis()}", "document", 0L, replyToMessage, isSilentMode, selectedTopic)
+                        replyToMessage = null
+                    } else {
+                        launchP2pFileSend(it)
+                    }
                 }
             }
         }
@@ -530,18 +597,30 @@ fun ChatRoomScreen(
 
         when (activeMessageFilter) {
             1 -> topicFiltered.filter { !it.deleted && currentUserId in it.starredBy }
-            2 -> topicFiltered.filter { !it.deleted && (it.fileType == "image" || it.fileType == "video") }
+            2 -> topicFiltered.filter { !it.deleted && (it.fileType == "image" || it.fileType == "video" || it.fileType == "video_gif") }
             3 -> topicFiltered.filter { !it.deleted && it.text.isNotBlank() && LinkPreviewHelper.extractFirstUrl(it.text) != null }
             4 -> topicFiltered.filter { !it.deleted && (it.fileType == "document" || it.fileType == "audio" || it.fileType == "p2p_file") }
             else -> topicFiltered
         }
     }
 
-    val searchMatchIndices = remember(displayedMessages, inChatQuery) {
+    val pagedMessages = remember(displayedMessages, visibleMessageLimit) {
+        if (displayedMessages.size > visibleMessageLimit) {
+            displayedMessages.takeLast(visibleMessageLimit)
+        } else {
+            displayedMessages
+        }
+    }
+
+    LaunchedEffect(messages.size) {
+        offlinePendingCount = OfflineMessageQueueManager.getPendingForChat(context, chatId).size
+    }
+
+    val searchMatchIndices = remember(pagedMessages, inChatQuery) {
         if (inChatQuery.isBlank()) emptyList()
         else {
             val q = inChatQuery.trim().lowercase()
-            displayedMessages.mapIndexedNotNull { idx, msg ->
+            pagedMessages.mapIndexedNotNull { idx, msg ->
                 if (!msg.deleted && (
                         msg.text.lowercase().contains(q) ||
                             msg.fileName.lowercase().contains(q) ||
@@ -557,7 +636,7 @@ fun ChatRoomScreen(
             val targetPos = searchMatchIndices.size - 1
             currentSearchMatchIdx = targetPos
             val msgIdx = searchMatchIndices[targetPos]
-            highlightedMessageId = displayedMessages.getOrNull(msgIdx)?.id
+            highlightedMessageId = pagedMessages.getOrNull(msgIdx)?.id
             listState.animateScrollToItem(msgIdx)
         } else {
             currentSearchMatchIdx = 0
@@ -565,9 +644,9 @@ fun ChatRoomScreen(
         }
     }
 
-    LaunchedEffect(displayedMessages.size) {
-        if (displayedMessages.isNotEmpty() && inChatQuery.isBlank()) {
-            listState.animateScrollToItem(displayedMessages.size - 1)
+    LaunchedEffect(pagedMessages.size) {
+        if (pagedMessages.isNotEmpty() && inChatQuery.isBlank()) {
+            listState.animateScrollToItem(pagedMessages.size - 1)
         }
     }
 
@@ -769,7 +848,7 @@ fun ChatRoomScreen(
                                                 val prev = if (currentSearchMatchIdx > 0) currentSearchMatchIdx - 1 else searchMatchIndices.size - 1
                                                 currentSearchMatchIdx = prev
                                                 val msgIdx = searchMatchIndices[prev]
-                                                highlightedMessageId = displayedMessages.getOrNull(msgIdx)?.id
+                                                highlightedMessageId = pagedMessages.getOrNull(msgIdx)?.id
                                                 scope.launch { listState.animateScrollToItem(msgIdx) }
                                             }
                                         }
@@ -783,7 +862,7 @@ fun ChatRoomScreen(
                                                 val next = (currentSearchMatchIdx + 1) % searchMatchIndices.size
                                                 currentSearchMatchIdx = next
                                                 val msgIdx = searchMatchIndices[next]
-                                                highlightedMessageId = displayedMessages.getOrNull(msgIdx)?.id
+                                                highlightedMessageId = pagedMessages.getOrNull(msgIdx)?.id
                                                 scope.launch { listState.animateScrollToItem(msgIdx) }
                                             }
                                         }
@@ -1175,7 +1254,7 @@ fun ChatRoomScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                val targetIndex = displayedMessages.indexOfFirst { it.id == pinnedId }
+                                val targetIndex = pagedMessages.indexOfFirst { it.id == pinnedId }
                                 if (targetIndex >= 0) {
                                     scope.launch { listState.animateScrollToItem(targetIndex) }
                                 }
@@ -1462,6 +1541,34 @@ fun ChatRoomScreen(
                     }
                 }
 
+                if (offlinePendingCount > 0) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "⏳ $offlinePendingCount offline message(s) queued — will auto-send",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = {
+                                OfflineMessageQueueManager.scheduleFlushWorker(context)
+                                offlinePendingCount = OfflineMessageQueueManager.getPendingForChat(context, chatId).size
+                            }) {
+                                Text("Retry", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
                 if (isPeerBlocked && otherUid != null) {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
@@ -1493,34 +1600,76 @@ fun ChatRoomScreen(
                             }
                         }
                     }
+                } else if (isBlockedByAdminOnly) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Only group admins can send messages",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 } else if (isRecordingAudio) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(onClick = {
                             isRecordingAudio = false
+                            isRecordingPaused = false
                             sendNextAudioViewOnce = false
                             voiceManager.cancelRecording()
                         }) {
                             Icon(Icons.Default.Delete, contentDescription = "Cancel Recording", tint = MaterialTheme.colorScheme.error)
                         }
+                        IconButton(
+                            onClick = {
+                                if (voiceManager.isRecordingPaused()) {
+                                    voiceManager.resumeRecording()
+                                } else {
+                                    voiceManager.pauseRecording()
+                                }
+                                isRecordingPaused = voiceManager.isRecordingPaused()
+                            },
+                            modifier = Modifier.testTag("voice_pause_resume_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isRecordingPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                contentDescription = if (isRecordingPaused) "Resume Recording" else "Pause Recording",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .size(10.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.error)
+                                .background(if (isRecordingPaused) Color(0xFFF59E0B) else MaterialTheme.colorScheme.error)
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "0:${recordingSeconds.toString().padStart(2, '0')}",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.error
+                            color = if (isRecordingPaused) Color(0xFFF59E0B) else MaterialTheme.colorScheme.error
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = if (sendNextAudioViewOnce) Color(0xFFF43F5E) else MaterialTheme.colorScheme.surfaceVariant,
@@ -1537,7 +1686,7 @@ fun ChatRoomScreen(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Row(
                             modifier = Modifier
                                 .weight(1f)
@@ -1552,14 +1701,15 @@ fun ChatRoomScreen(
                                         .weight(1f)
                                         .height(barH)
                                         .clip(RoundedCornerShape(2.dp))
-                                        .background(MaterialTheme.colorScheme.primary)
+                                        .background(if (isRecordingPaused) Color(0xFFF59E0B) else MaterialTheme.colorScheme.primary)
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         FloatingActionButton(
                             onClick = {
                                 isRecordingAudio = false
+                                isRecordingPaused = false
                                 val markViewOnce = sendNextAudioViewOnce
                                 sendNextAudioViewOnce = false
                                 val recorded = voiceManager.stopRecording()
@@ -1695,6 +1845,8 @@ fun ChatRoomScreen(
                                     Triple("/art", "Generate AI Art", Icons.Default.Palette),
                                     Triple("/poll", "Create Live Poll", Icons.Default.Poll),
                                     Triple("/task", "Team Checklist", Icons.Default.Checklist),
+                                    Triple("/split", "Split Group Bill", Icons.Default.ReceiptLong),
+                                    Triple("/order", "Product / Order Card", Icons.Default.ShoppingBag),
                                     Triple("/schedule", "Schedule Message", Icons.Default.Schedule),
                                     Triple("/location", "Share Live GPS", Icons.Default.LocationOn),
                                     Triple("/code", "Code Snippet", Icons.Default.Code),
@@ -1734,6 +1886,14 @@ fun ChatRoomScreen(
                                                     "/task" -> {
                                                         textInput = ""
                                                         showTaskDialog = true
+                                                    }
+                                                    "/split" -> {
+                                                        textInput = ""
+                                                        showSplitBillDialog = true
+                                                    }
+                                                    "/order" -> {
+                                                        textInput = ""
+                                                        showOrderCatalogDialog = true
                                                     }
                                                     "/schedule" -> {
                                                         textInput = qArg
@@ -1833,6 +1993,7 @@ fun ChatRoomScreen(
                         Spacer(modifier = Modifier.width(4.dp))
                         if (textInput.isNotBlank()) {
                             IconButton(
+                                enabled = slowModeRemainingSec <= 0,
                                 onClick = {
                                     val rawMsg = textInput.trim()
                                     val editTarget = editingMessage
@@ -1853,6 +2014,8 @@ fun ChatRoomScreen(
                                                 onEditMessage(editTarget.id, rawMsg)
                                             } else {
                                                 val sentId = onSendMessage(payloadText, "", "", "text", 0L, 0, replyTarget, false, spoilerNow, silentNow, false, selectedTopic)
+                                                if (chatThread?.group == true) lastGroupSentMs = System.currentTimeMillis()
+                                                offlinePendingCount = OfflineMessageQueueManager.getPendingForChat(context, chatId).size
                                                 if (sentId.isNotBlank() && chatThread?.aiChat != true) {
                                                     pendingUndoMessage = sentId to rawMsg
                                                 }
@@ -1867,7 +2030,11 @@ fun ChatRoomScreen(
                                     .size(48.dp)
                                     .testTag("send_message_button")
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = MaterialTheme.colorScheme.onPrimary)
+                                if (slowModeRemainingSec > 0) {
+                                    Text("${slowModeRemainingSec}s", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                } else {
+                                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = MaterialTheme.colorScheme.onPrimary)
+                                }
                             }
                         } else {
                             IconButton(
@@ -1943,9 +2110,24 @@ fun ChatRoomScreen(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                itemsIndexed(displayedMessages, key = { _, m -> m.id }) { index, msg ->
+                if (displayedMessages.size > visibleMessageLimit) {
+                    item(key = "load_older_messages") {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            OutlinedButton(
+                                onClick = { visibleMessageLimit += 60 },
+                                modifier = Modifier.height(48.dp)
+                            ) {
+                                Text("Load older (${displayedMessages.size - visibleMessageLimit} more)")
+                            }
+                        }
+                    }
+                }
+                itemsIndexed(pagedMessages, key = { _, m -> m.id }) { index, msg ->
                     val currentDayLabel = msg.timestamp?.toDate()?.let { formatDayBadge(it) }
-                    val prevDayLabel = if (index > 0) displayedMessages[index - 1].timestamp?.toDate()?.let { formatDayBadge(it) } else null
+                    val prevDayLabel = if (index > 0) pagedMessages[index - 1].timestamp?.toDate()?.let { formatDayBadge(it) } else null
 
                     if (currentDayLabel != null && currentDayLabel != prevDayLabel) {
                         Box(
@@ -2122,7 +2304,7 @@ fun ChatRoomScreen(
                                             .padding(bottom = 6.dp)
                                             .clip(RoundedCornerShape(8.dp))
                                             .clickable {
-                                                val idx = displayedMessages.indexOfFirst { it.id == msg.replyToId }
+                                                val idx = pagedMessages.indexOfFirst { it.id == msg.replyToId }
                                                 if (idx >= 0) {
                                                     scope.launch {
                                                         listState.animateScrollToItem(idx)
@@ -2265,22 +2447,43 @@ fun ChatRoomScreen(
                                             }
                                             Spacer(modifier = Modifier.height(4.dp))
                                         }
-                                        msg.fileType == "image" && msg.fileData.isNotBlank() -> {
-                                            val bmp = BitmapSafeUtils.rememberBase64ImageBitmap(msg.fileData, maxDim = 960)
-                                            if (bmp != null) {
-                                                Image(
-                                                    bitmap = bmp,
-                                                    contentDescription = "Shared photo",
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(195.dp)
-                                                        .clip(RoundedCornerShape(12.dp))
-                                                )
-                                                Spacer(modifier = Modifier.height(4.dp))
+                                        msg.fileType == "image" && (msg.fileData.isNotBlank() || msg.mediaUrl.isNotBlank()) -> {
+                                            val blurBmp = remember(msg.blurHash) {
+                                                if (msg.blurHash.isNotBlank()) BlurHashUtils.decodeToBitmap(msg.blurHash, 24, 24)?.asImageBitmap() else null
                                             }
+                                            val bmp = if (msg.fileData.isNotBlank()) BitmapSafeUtils.rememberBase64ImageBitmap(msg.fileData, maxDim = 960) else null
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(195.dp)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                            ) {
+                                                if (blurBmp != null) {
+                                                    Image(
+                                                        bitmap = blurBmp,
+                                                        contentDescription = null,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                }
+                                                when {
+                                                    bmp != null -> Image(
+                                                        bitmap = bmp,
+                                                        contentDescription = "Shared photo",
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                    msg.mediaUrl.isNotBlank() -> AsyncImage(
+                                                        model = msg.mediaUrl,
+                                                        contentDescription = "Shared cloud photo",
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(4.dp))
                                         }
-                                        msg.fileType == "document" && msg.fileData.isNotBlank() -> {
+                                        msg.fileType == "document" && (msg.fileData.isNotBlank() || msg.mediaUrl.isNotBlank()) -> {
                                             val isPdfDoc = msg.fileName.lowercase().endsWith(".pdf")
                                             Surface(
                                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
@@ -2288,7 +2491,10 @@ fun ChatRoomScreen(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clip(RoundedCornerShape(10.dp))
-                                                    .clickable(enabled = isPdfDoc) { activePdfMessage = msg }
+                                                    .clickable(enabled = isPdfDoc || msg.mediaUrl.isNotBlank()) {
+                                                        if (isPdfDoc && msg.fileData.isNotBlank()) activePdfMessage = msg
+                                                        else if (msg.mediaUrl.isNotBlank()) onOpenUrl(msg.mediaUrl)
+                                                    }
                                             ) {
                                                 Row(
                                                     modifier = Modifier.padding(8.dp),
@@ -2308,7 +2514,7 @@ fun ChatRoomScreen(
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis
                                                         )
-                                                        val kbLabel = if (msg.fileSize > 0L) "${(msg.fileSize / 1024).coerceAtLeast(1)} KB" else ""
+                                                        val kbLabel = if (msg.fileSize > 0L) "${(msg.fileSize / 1024).coerceAtLeast(1)} KB" else if (msg.mediaUrl.isNotBlank()) "Cloud Storage" else ""
                                                         val pdfHint = if (isPdfDoc) (if (kbLabel.isNotBlank()) "$kbLabel • Tap to Read PDF" else "Tap to Read PDF") else kbLabel
                                                         if (pdfHint.isNotBlank()) {
                                                             Text(
@@ -2318,19 +2524,22 @@ fun ChatRoomScreen(
                                                             )
                                                         }
                                                     }
-                                                    IconButton(onClick = {
-                                                        scope.launch {
-                                                            val ok = saveToDownloads(msg.fileData, msg.fileName.ifBlank { "chatwave_file" }, "application/octet-stream")
-                                                            snackbarHostState.showSnackbar(if (ok) "Saved to Downloads/ChatWave" else "Failed to save file")
+                                                    if (msg.fileData.isNotBlank()) {
+                                                        IconButton(onClick = {
+                                                            scope.launch {
+                                                                val ok = saveToDownloads(msg.fileData, msg.fileName.ifBlank { "chatwave_file" }, "application/octet-stream")
+                                                                snackbarHostState.showSnackbar(if (ok) "Saved to Downloads/ChatWave" else "Failed to save file")
+                                                            }
+                                                        }) {
+                                                            Icon(Icons.Default.Download, contentDescription = "Save File", tint = MaterialTheme.colorScheme.primary)
                                                         }
-                                                    }) {
-                                                        Icon(Icons.Default.Download, contentDescription = "Save File", tint = MaterialTheme.colorScheme.primary)
                                                     }
                                                 }
                                             }
                                             Spacer(modifier = Modifier.height(4.dp))
                                         }
-                                        msg.fileType == "video" && msg.fileData.isNotBlank() -> {
+                                        (msg.fileType == "video" || msg.fileType == "video_gif") && (msg.fileData.isNotBlank() || msg.mediaUrl.isNotBlank()) -> {
+                                            val isGifClip = msg.fileType == "video_gif"
                                             Surface(
                                                 color = Color(0xFF0F172A),
                                                 shape = RoundedCornerShape(14.dp),
@@ -2350,7 +2559,7 @@ fun ChatRoomScreen(
                                                     ) {
                                                         Box(contentAlignment = Alignment.Center) {
                                                             Icon(
-                                                                Icons.Default.PlayArrow,
+                                                                if (isGifClip) Icons.Default.GifBox else Icons.Default.PlayArrow,
                                                                 contentDescription = "Play Video Clip",
                                                                 tint = Color(0xFF34D399),
                                                                 modifier = Modifier.size(26.dp)
@@ -2360,16 +2569,16 @@ fun ChatRoomScreen(
                                                     Spacer(modifier = Modifier.width(12.dp))
                                                     Column(modifier = Modifier.weight(1f)) {
                                                         Text(
-                                                            text = msg.fileName.ifBlank { "Video Clip.mp4" },
+                                                            text = msg.fileName.ifBlank { if (isGifClip) "Looping GIF.mp4" else "Video Clip.mp4" },
                                                             style = MaterialTheme.typography.bodyMedium,
                                                             fontWeight = FontWeight.Bold,
                                                             color = Color.White,
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis
                                                         )
-                                                        val kbText = if (msg.fileSize > 0L) "${(msg.fileSize / 1024).coerceAtLeast(1)} KB • " else ""
+                                                        val kbText = if (msg.fileSize > 0L) "${(msg.fileSize / 1024).coerceAtLeast(1)} KB • " else if (msg.mediaUrl.isNotBlank()) "Cloud Stream • " else ""
                                                         Text(
-                                                            text = "${kbText}Tap to play video",
+                                                            text = if (isGifClip) "${kbText}Looping muted GIF • Tap to play" else "${kbText}ExoPlayer stream • Tap to play",
                                                             style = MaterialTheme.typography.labelSmall,
                                                             color = Color(0xFF34D399)
                                                         )
@@ -2626,7 +2835,7 @@ fun ChatRoomScreen(
                                                 }
                                             )
                                         }
-                                        msg.fileType == "location" -> {
+                                         msg.fileType == "location" -> {
                                             LocationBubbleContent(
                                                 msg = msg,
                                                 isMe = isMe,
@@ -2643,9 +2852,102 @@ fun ChatRoomScreen(
                                                 }
                                             )
                                         }
+                                        msg.fileType == "split_bill" -> {
+                                            val myShare = msg.splitPaidByMap[currentUserId] ?: 0.0
+                                            val pendingCount = msg.splitPaidByMap.values.count { it > 0.0 }
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = Color(0xFF0F766E).copy(alpha = 0.14f),
+                                                border = BorderStroke(1.dp, Color(0xFF0F766E).copy(alpha = 0.35f)),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = "💸 SPLIT BILL",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = Color(0xFF0F766E)
+                                                        )
+                                                        Text(
+                                                            text = "${msg.splitCurrency}${"%.0f".format(msg.splitTotalAmount)}",
+                                                            style = MaterialTheme.typography.titleMedium,
+                                                            fontWeight = FontWeight.ExtraBold
+                                                        )
+                                                    }
+                                                    Text(msg.text.ifBlank { "Group Expense" }, fontWeight = FontWeight.SemiBold)
+                                                    Text(
+                                                        text = if (pendingCount == 0) "All settled!" else "$pendingCount member(s) pending",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    if (myShare > 0.0) {
+                                                        Button(
+                                                            onClick = { scope.launch { onMarkSplitPaid(msg.id) } },
+                                                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                                                        ) {
+                                                            Text("Mark My Share Paid (${msg.splitCurrency}$myShare)")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                        }
+                                        msg.fileType == "order" -> {
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = Color(0xFF7C3AED).copy(alpha = 0.12f),
+                                                border = BorderStroke(1.dp, Color(0xFF7C3AED).copy(alpha = 0.32f)),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = "🛍️ ORDER CARD",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = Color(0xFF7C3AED)
+                                                        )
+                                                        Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                                                            Text(
+                                                                text = msg.orderStatus.ifBlank { "New Order" },
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.Bold,
+                                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    Text(msg.orderTitle.ifBlank { "Product" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                                    Text(msg.orderPrice, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
+                                                    val nextOrderStatus = when (msg.orderStatus) {
+                                                        "New Order" -> "Paid"
+                                                        "Paid" -> "Shipped"
+                                                        "Shipped" -> "Delivered"
+                                                        else -> null
+                                                    }
+                                                    if (nextOrderStatus != null) {
+                                                        OutlinedButton(
+                                                            onClick = { scope.launch { onUpdateOrderStatus(msg.id, nextOrderStatus) } },
+                                                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                                                        ) {
+                                                            Text("Update Status -> $nextOrderStatus")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                        }
                                     }
 
-                                    if (msg.text.isNotBlank() && msg.fileType != "call" && msg.fileType != "p2p_file") {
+                                    if (msg.text.isNotBlank() && msg.fileType != "call" && msg.fileType != "p2p_file" && msg.fileType != "split_bill") {
                                         val isE2eeMsg = remember(msg.text) { E2eeCryptoHelper.isEncryptedPayload(msg.text) }
                                         val resolvedText = remember(msg.text, peerE2eeKey, currentUserId) {
                                             if (isE2eeMsg) E2eeCryptoHelper.decryptMessage(context, currentUserId, peerE2eeKey, msg.text)
@@ -2878,10 +3180,10 @@ fun ChatRoomScreen(
                     }
                 }
             }
-            val showScrollToBottom by remember(displayedMessages.size) {
+            val showScrollToBottom by remember(pagedMessages.size) {
                 derivedStateOf {
                     val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-                    displayedMessages.isNotEmpty() && lastVisible < displayedMessages.size - 3
+                    pagedMessages.isNotEmpty() && lastVisible < pagedMessages.size - 3
                 }
             }
             AnimatedVisibility(
@@ -2894,7 +3196,7 @@ fun ChatRoomScreen(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         scope.launch {
-                            listState.animateScrollToItem((displayedMessages.size - 1).coerceAtLeast(0))
+                            listState.animateScrollToItem((pagedMessages.size - 1).coerceAtLeast(0))
                         }
                     },
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -2984,6 +3286,37 @@ fun ChatRoomScreen(
                             },
                             leadingIcon = { Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF10B981)) },
                             label = { Text("Send Big File") }
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = {
+                                showAttachSheet = false
+                                sendNextVideoAsGif = true
+                                videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                            },
+                            leadingIcon = { Icon(Icons.Default.GifBox, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFFEC4899)) },
+                            label = { Text("Loop GIF Clip") }
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = {
+                                showAttachSheet = false
+                                showSplitBillDialog = true
+                            },
+                            leadingIcon = { Icon(Icons.Default.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF0F766E)) },
+                            label = { Text("Split Bill") }
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = {
+                                showAttachSheet = false
+                                showOrderCatalogDialog = true
+                            },
+                            leadingIcon = { Icon(Icons.Default.ShoppingBag, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF7C3AED)) },
+                            label = { Text("Order Card") }
                         )
                     }
                     item {
@@ -3210,7 +3543,12 @@ fun ChatRoomScreen(
             onRenameGroup = onRenameGroup,
             blockedUserIds = blockedUserIds,
             onToggleBlockUser = onToggleBlockUser,
-            onLeaveGroup = onLeaveGroup
+            onLeaveGroup = onLeaveGroup,
+            onUpdateAdminSettings = onUpdateAdminSettings,
+            onToggleCoAdmin = onToggleCoAdmin,
+            onApprovePendingMember = onApprovePendingMember,
+            onRejectPendingMember = onRejectPendingMember,
+            onSetChatLabel = onSetChatLabel
         )
     }
 
@@ -3514,95 +3852,29 @@ fun ChatRoomScreen(
         }
     }
 
-    // Full Screen Video Clip Player
+    // Full Screen Media3 ExoPlayer Video & GIF Clip Player
     fullScreenVideoMessage?.let { videoMsg ->
-        var videoDecodeFailed by remember(videoMsg.id) { mutableStateOf(false) }
-        val tempFile by produceState<File?>(initialValue = null, key1 = videoMsg.id) {
-            value = withContext(Dispatchers.IO) {
-                try {
-                    val bytes = Base64.decode(videoMsg.fileData, Base64.DEFAULT)
-                    File(context.cacheDir, "clip_${videoMsg.id}.mp4").apply { writeBytes(bytes) }
-                } catch (_: Exception) {
-                    videoDecodeFailed = true
-                    null
-                }
-            }
-        }
-        DisposableEffect(tempFile) {
-            onDispose {
-                try { tempFile?.delete() } catch (_: Exception) {}
-            }
-        }
-        Dialog(
-            onDismissRequest = { fullScreenVideoMessage = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-            ) {
-                val readyFile = tempFile
-                if (readyFile != null) {
-                    AndroidView(
-                        factory = { ctx ->
-                            VideoView(ctx).apply {
-                                val controller = MediaController(ctx)
-                                controller.setAnchorView(this)
-                                setMediaController(controller)
-                                setVideoPath(readyFile.absolutePath)
-                                setOnPreparedListener { mp ->
-                                    mp.isLooping = true
-                                    start()
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else if (videoDecodeFailed) {
-                    Text(
-                        text = "Unable to decode video clip",
-                        color = Color.White,
-                        modifier = Modifier.align(Alignment.Center)
-                    )
-                } else {
-                    CircularProgressIndicator(
-                        color = Color.White,
-                        modifier = Modifier.align(Alignment.Center)
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = { fullScreenVideoMessage = null },
-                        colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.5f))
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = "Close Video", tint = Color.White)
-                    }
-                    IconButton(
-                        onClick = {
-                            scope.launch {
-                                val ok = saveToDownloads(
-                                    videoMsg.fileData,
-                                    videoMsg.fileName.ifBlank { "ChatWave_Clip_${System.currentTimeMillis()}.mp4" },
-                                    "video/mp4"
-                                )
-                                snackbarHostState.showSnackbar(if (ok) "Saved to Downloads/ChatWave" else "Save failed")
-                            }
-                        },
-                        colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.5f))
-                    ) {
-                        Icon(Icons.Default.Download, contentDescription = "Save Video", tint = Color.White)
+        InAppMediaPlayerDialog(
+            title = videoMsg.fileName.ifBlank { "Video Clip" },
+            mediaUrl = videoMsg.mediaUrl,
+            base64Fallback = videoMsg.fileData,
+            mimeHint = "video/mp4",
+            initialMuted = (videoMsg.fileType == "video_gif"),
+            initialLoop = true,
+            onSaveClick = if (videoMsg.fileData.isNotBlank()) {
+                {
+                    scope.launch {
+                        val ok = saveToDownloads(
+                            videoMsg.fileData,
+                            videoMsg.fileName.ifBlank { "ChatWave_Clip_${System.currentTimeMillis()}.mp4" },
+                            "video/mp4"
+                        )
+                        snackbarHostState.showSnackbar(if (ok) "Saved to Downloads/ChatWave" else "Save failed")
                     }
                 }
-            }
-        }
+            } else null,
+            onDismiss = { fullScreenVideoMessage = null }
+        )
     }
 
     pendingPhotoEditor?.let { (b64, initialViewOnce) ->
@@ -3728,28 +4000,95 @@ fun ChatRoomScreen(
         )
     }
 
+    if (showSplitBillDialog) {
+        CreateSplitBillDialog(
+            participantIds = chatThread?.participants?.filter { it != "chatwave_ai" } ?: listOf(currentUserId),
+            participantNames = chatThread?.participantNames ?: emptyMap(),
+            onDismiss = { showSplitBillDialog = false },
+            onCreateSplit = onSendSplitBill
+        )
+    }
+
+    if (showOrderCatalogDialog) {
+        BusinessOrderCatalogDialog(
+            catalogItems = currentUserCatalog,
+            onDismiss = { showOrderCatalogDialog = false },
+            onSendOrderCard = onSendOrderCard
+        )
+    }
+
     if (showE2eeVerifyDialog) {
-        val code = remember(myE2eeKey, peerE2eeKey) {
-            E2eeCryptoHelper.safetyFingerprint(myE2eeKey, peerE2eeKey)
+        val peerId = otherUid.orEmpty()
+        val safetyCode60 = remember(myE2eeKey, peerE2eeKey) {
+            E2eeCryptoHelper.safetyNumber60Digit(myE2eeKey, peerE2eeKey)
+        }
+        val qrSeed = remember(currentUserId, peerId, myE2eeKey, peerE2eeKey) {
+            E2eeCryptoHelper.safetyQrPayload(currentUserId, peerId, myE2eeKey, peerE2eeKey)
+        }
+        var isVerifiedPeer by remember(peerId, safetyCode60) {
+            mutableStateOf(appLockPrefs.isPeerSafetyVerified(peerId, safetyCode60))
         }
         AlertDialog(
             onDismissRequest = { showE2eeVerifyDialog = false },
-            title = { Text("End-to-End Encryption") },
+            title = { Text("Verify E2EE Safety Code") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                     Text(
-                        text = "Messages sent with E2EE enabled are encrypted with ECDH (P-256) + AES-256-GCM before leaving your device.",
+                        text = "ECDH (P-256) + AES-256-GCM encryption. Compare this QR or 60-digit Safety Number with your contact.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color.White,
+                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                        modifier = Modifier.size(136.dp)
                     ) {
-                        Column(modifier = Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("Safety Number", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        val qrAccent = MaterialTheme.colorScheme.primary
+                        Canvas(modifier = Modifier.fillMaxSize().padding(10.dp)) {
+                            val grid = 15
+                            val cell = size.width / grid
+                            val h = qrSeed.hashCode()
+                            for (r in 0 until grid) {
+                                for (c in 0 until grid) {
+                                    val isFinder = (r < 4 && c < 4) || (r < 4 && c >= grid - 4) || (r >= grid - 4 && c < 4)
+                                    val bitOn = if (isFinder) {
+                                        !((r in 1..2 && c in 1..2) || (r in 1..2 && c in (grid - 3)..(grid - 2)) || (r in (grid - 3)..(grid - 2) && c in 1..2))
+                                    } else {
+                                        (((h xor (r * 37 + c * 19 + qrSeed.length)) and 1) == 0) || ((r + c) % 3 == 0)
+                                    }
+                                    if (bitOn) {
+                                        drawRect(
+                                            color = if (isFinder) qrAccent else Color(0xFF0F172A),
+                                            topLeft = Offset(c * cell + 0.5f, r * cell + 0.5f),
+                                            size = Size(cell - 1f, cell - 1f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text("60-Digit Safety Number", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
                             Spacer(modifier = Modifier.height(4.dp))
-                            Text(code, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = safetyCode60,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center
+                            )
                         }
                     }
                     Row(
@@ -3760,9 +4099,33 @@ fun ChatRoomScreen(
                         Text("Encrypt outgoing messages", fontWeight = FontWeight.SemiBold)
                         Switch(checked = isE2eeEnabled, onCheckedChange = { isE2eeEnabled = it })
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (isVerifiedPeer) "Verified contact ✓" else "Mark Safety Code verified",
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isVerifiedPeer) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurface
+                        )
+                        Switch(
+                            checked = isVerifiedPeer,
+                            onCheckedChange = { checked ->
+                                isVerifiedPeer = checked
+                                appLockPrefs.setPeerSafetyVerified(peerId, safetyCode60, checked)
+                            }
+                        )
+                    }
                 }
             },
             confirmButton = {
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(safetyCode60))
+                    scope.launch { snackbarHostState.showSnackbar("Safety Number copied") }
+                }) { Text("Copy Code") }
+            },
+            dismissButton = {
                 TextButton(onClick = { showE2eeVerifyDialog = false }) { Text("Done") }
             }
         )

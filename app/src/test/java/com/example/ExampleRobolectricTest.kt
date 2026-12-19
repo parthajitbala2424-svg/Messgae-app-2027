@@ -114,4 +114,54 @@ class ExampleRobolectricTest {
     clickable?.linkInteractionListener?.onClick(clickable)
     org.junit.Assert.assertEquals("https://example.com/docs", openedUrl)
   }
+
+  @Test
+  fun `blurHash roundtrip encodes and decodes bitmap`() {
+    val src = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+    src.eraseColor(android.graphics.Color.rgb(34, 139, 230))
+    val hash = com.example.util.BlurHashUtils.encode(src, componentX = 4, componentY = 3)
+    org.junit.Assert.assertTrue(hash.length >= 6)
+    val decoded = com.example.util.BlurHashUtils.decodeToBitmap(hash, 16, 16)
+    org.junit.Assert.assertNotNull(decoded)
+    assertEquals(16, decoded!!.width)
+    assertEquals(16, decoded.height)
+  }
+
+  @Test
+  fun `e2ee 60 digit safety number is deterministic and order independent`() {
+    val a = "key_alpha_pub_123"
+    val b = "key_beta_pub_456"
+    val code1 = com.example.util.E2eeCryptoHelper.safetyNumber60Digit(a, b)
+    val code2 = com.example.util.E2eeCryptoHelper.safetyNumber60Digit(b, a)
+    assertEquals(code1, code2)
+    assertEquals(12, code1.split(" ").size)
+    val qr = com.example.util.E2eeCryptoHelper.safetyQrPayload("u1", "u2", a, b)
+    org.junit.Assert.assertTrue(qr.startsWith("chatwave://safety?"))
+  }
+
+  @Test
+  fun `contact phone normalization matches last 10 digits across country codes`() {
+    val n1 = com.example.util.ContactBookSyncHelper.normalizePhoneDigits("+880 1711-234567")
+    val n2 = com.example.util.ContactBookSyncHelper.normalizePhoneDigits("01711234567")
+    assertEquals("1711234567", n1)
+    assertEquals(n1, n2)
+  }
+
+  @Test
+  fun `offline message queue enqueues reads and removes pending messages`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val item = com.example.data.QueuedOfflineMessage(
+      id = "q_test_1",
+      chatId = "chat_offline",
+      senderId = "u1",
+      senderName = "Alice",
+      text = "Hello offline"
+    )
+    com.example.data.OfflineMessageQueueManager.enqueue(context, item)
+    val pending = com.example.data.OfflineMessageQueueManager.getPendingForChat(context, "chat_offline")
+    org.junit.Assert.assertTrue(pending.any { it.id == "q_test_1" && it.text == "Hello offline" })
+    com.example.data.OfflineMessageQueueManager.removeById(context, "q_test_1")
+    val afterRemove = com.example.data.OfflineMessageQueueManager.getPendingForChat(context, "chat_offline")
+    org.junit.Assert.assertTrue(afterRemove.none { it.id == "q_test_1" })
+  }
 }

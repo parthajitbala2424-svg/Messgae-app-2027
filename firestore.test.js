@@ -205,3 +205,66 @@ test("View-Once wipe by recipient & User Cloud Backups/Sessions permissions", as
   );
 });
 
+test("Communities, Split Bill, and Order Card rules", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+
+  await assertSucceeds(
+    aliceDb.collection("communities").doc("comm_1").set({
+      name: "Builders",
+      ownerId: ALICE_UID,
+      adminIds: [ALICE_UID],
+      memberIds: [ALICE_UID],
+      linkedChatIds: [],
+      announcementText: "Welcome!",
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("communities").doc("comm_1").update({
+      memberIds: [ALICE_UID, BOB_UID],
+      updatedAt: new Date(),
+    })
+  );
+  await assertFails(
+    bobDb.collection("communities").doc("comm_1").update({
+      announcementText: "Hijacked",
+    })
+  );
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const fsDb = ctx.firestore();
+    await fsDb.collection("chats").doc("grp_1").set({
+      participants: [ALICE_UID, BOB_UID],
+      group: true,
+      requireMemberApproval: true,
+      pendingMemberIds: [],
+    });
+    await fsDb.collection("chats").doc("grp_1").collection("messages").doc("bill_1").set({
+      senderId: ALICE_UID,
+      fileType: "split_bill",
+      splitPaidByMap: { [ALICE_UID]: 0, [BOB_UID]: 250 },
+    });
+    await fsDb.collection("chats").doc("grp_1").collection("messages").doc("ord_1").set({
+      senderId: ALICE_UID,
+      fileType: "order",
+      orderStatus: "New Order",
+    });
+  });
+
+  await assertSucceeds(
+    charlieDb.collection("chats").doc("grp_1").update({
+      pendingMemberIds: [CHARLIE_UID],
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("chats").doc("grp_1").collection("messages").doc("bill_1").update({
+      splitPaidByMap: { [ALICE_UID]: 0, [BOB_UID]: 0 },
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("chats").doc("grp_1").collection("messages").doc("ord_1").update({
+      orderStatus: "Paid",
+    })
+  );
+});

@@ -150,4 +150,31 @@ object E2eeCryptoHelper {
             (v % 10000).toString().padStart(4, '0')
         }
     }
+
+    /**
+     * Generates a deterministic 60-digit (12 x 5-digit) E2EE Safety Number matching WhatsApp/Signal format.
+     */
+    fun safetyNumber60Digit(myPubB64: String, peerPubB64: String): String {
+        if (myPubB64.isBlank() || peerPubB64.isBlank()) return "00000 ".repeat(12).trim()
+        val pair = listOf(myPubB64, peerPubB64).sorted().joinToString("|")
+        val md = MessageDigest.getInstance("SHA-256")
+        val d1 = md.digest(pair.toByteArray(Charsets.UTF_8))
+        val d2 = md.digest(d1 + pair.toByteArray(Charsets.UTF_8))
+        val combined = d1 + d2 // 64 bytes -> take 12 chunks of 5 bytes? 12 * 4 bytes = 48 bytes
+        val blocks = (0 until 12).map { idx ->
+            val off = idx * 4
+            val v = ((combined[off].toLong() and 0xFFL) shl 24) or
+                ((combined[off + 1].toLong() and 0xFFL) shl 16) or
+                ((combined[off + 2].toLong() and 0xFFL) shl 8) or
+                (combined[off + 3].toLong() and 0xFFL)
+            (v % 100_000L).toString().padStart(5, '0')
+        }
+        return blocks.joinToString(" ")
+    }
+
+    fun safetyQrPayload(myUid: String, peerUid: String, myPubB64: String, peerPubB64: String): String {
+        val code = safetyNumber60Digit(myPubB64, peerPubB64).replace(" ", "")
+        val uids = listOf(myUid, peerUid).sorted().joinToString(":")
+        return "chatwave://safety?u=$uids&c=$code"
+    }
 }

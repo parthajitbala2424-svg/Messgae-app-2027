@@ -1,5 +1,11 @@
 package com.example.ui.contacts
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,10 +26,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.model.CallSession
 import com.example.model.MeetingSession
 import com.example.model.UserProfile
@@ -31,8 +39,12 @@ import com.example.ui.components.ChatWaveMainHeader
 import com.example.ui.components.ExternalChannel
 import com.example.ui.components.HeaderFrostedIconButton
 import com.example.ui.components.UserAvatar
+import com.example.util.ContactBookSyncHelper
+import com.example.util.DevicePhoneContact
 import com.example.util.LocalAppStrings
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -55,14 +67,75 @@ fun ContactsScreen(
     onOpenSocialBridge: (channel: ExternalChannel, phone: String, instagram: String) -> Unit,
     onOpenMeetings: () -> Unit = {},
     onJoinMeeting: (String) -> Unit = {},
-    onOpenQrScanner: () -> Unit = {}
+    onOpenQrScanner: () -> Unit = {},
+    onOpenWifiDirect: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     var selectedHubTab by remember { mutableStateOf(PeopleHubTab.CONTACTS) }
     var query by remember { mutableStateOf("") }
     var remoteResults by remember { mutableStateOf<List<UserProfile>?>(null) }
+    var syncedContacts by remember { mutableStateOf<List<DevicePhoneContact>>(emptyList()) }
+    var isSyncingContacts by remember { mutableStateOf(false) }
+    var contactsSyncedOnce by remember { mutableStateOf(false) }
+    var contactsPermissionDenied by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val strings = LocalAppStrings.current
     val isBn = strings.langCode == "bn"
+
+    fun runContactSync() {
+        scope.launch {
+            isSyncingContacts = true
+            contactsPermissionDenied = false
+            val list = withContext(Dispatchers.IO) {
+                ContactBookSyncHelper.syncAndMatchContacts(context, allUsers)
+            }
+            syncedContacts = list
+            contactsSyncedOnce = true
+            isSyncingContacts = false
+        }
+    }
+
+    val contactsPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            runContactSync()
+        } else {
+            contactsPermissionDenied = true
+        }
+    }
+
+    // Auto-refresh matched badges if permission is already granted
+    LaunchedEffect(allUsers.size) {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            val list = withContext(Dispatchers.IO) {
+                ContactBookSyncHelper.syncAndMatchContacts(context, allUsers)
+            }
+            syncedContacts = list
+            contactsSyncedOnce = true
+        }
+    }
+
+    val matchedPhoneByUid = remember(syncedContacts) {
+        syncedContacts.mapNotNull { entry ->
+            entry.matchedUser?.uid?.let { uid -> uid to entry.displayName }
+        }.toMap()
+    }
+
+    val inviteContacts = remember(syncedContacts, query) {
+        val unjoined = syncedContacts.filter { it.matchedUser == null }
+        if (query.isBlank()) unjoined.take(25)
+        else {
+            val q = query.trim().lowercase()
+            unjoined.filter {
+                it.displayName.lowercase().contains(q) || it.phoneNumber.lowercase().contains(q)
+            }.take(25)
+        }
+    }
 
     val displayedUsers = remember(query, allUsers, remoteResults) {
         if (query.isBlank()) allUsers
@@ -90,6 +163,13 @@ fun ContactsScreen(
                     "${allUsers.size} contacts • ${recentCalls.size} calls • ${activeMeetings.size} meetings"
                 },
                 actions = {
+                    HeaderFrostedIconButton(
+                        onClick = onOpenWifiDirect,
+                        contentDescription = "Nearby Wi-Fi Direct Chat",
+                        modifier = Modifier.testTag("contacts_wifi_direct_btn")
+                    ) {
+                        Icon(Icons.Default.WifiTethering, contentDescription = "Nearby Wi-Fi Direct Chat")
+                    }
                     HeaderFrostedIconButton(
                         onClick = onOpenQrScanner,
                         contentDescription = strings.quickQrScanLabel,
@@ -178,26 +258,137 @@ fun ContactsScreen(
 
                         Spacer(modifier = Modifier.height(6.dp))
 
-                        if (displayedUsers.isEmpty()) {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = "No matching contacts found",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            item(key = "contact_sync_banner") {
+                                Card(
+                                    shape = RoundedCornerShape(18.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.ContactPhone,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = if (isBn) "কন্টাক্ট বুক সিঙ্ক" else "Device Contact Book Sync",
+                                                    fontWeight = FontWeight.Bold,
+                                                    style = MaterialTheme.typography.titleSmall
+                                                )
+                                                Text(
+                                                    text = when {
+                                                        contactsPermissionDenied -> "Contacts permission denied. Tap Sync to retry."
+                                                        contactsSyncedOnce -> "${matchedPhoneByUid.size} friends on ChatWave • ${inviteContacts.size} to invite"
+                                                        else -> "Find phone contacts on ChatWave & send 1-tap invites"
+                                                    },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    val granted = ContextCompat.checkSelfPermission(
+                                                        context,
+                                                        Manifest.permission.READ_CONTACTS
+                                                    ) == PackageManager.PERMISSION_GRANTED
+                                                    if (granted) runContactSync()
+                                                    else contactsPermLauncher.launch(Manifest.permission.READ_CONTACTS)
+                                                },
+                                                enabled = !isSyncingContacts,
+                                                modifier = Modifier
+                                                    .height(48.dp)
+                                                    .testTag("sync_contacts_button")
+                                            ) {
+                                                if (isSyncingContacts) {
+                                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                } else {
+                                                    Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(if (contactsSyncedOnce) "Refresh" else "Sync")
+                                                }
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = onOpenWifiDirect,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("open_wifi_direct_card_btn"),
+                                            shape = RoundedCornerShape(14.dp)
+                                        ) {
+                                            Icon(Icons.Default.WifiTethering, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = if (isBn) "ইন্টারনেট ছাড়াই কাছাকাছি চ্যাট (Wi-Fi Direct)" else "Nearby Offline Chat (Wi-Fi Direct)",
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
+
+                            if (displayedUsers.isEmpty()) {
+                                item(key = "empty_users") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 32.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "No matching contacts found",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            } else {
                                 items(displayedUsers, key = { it.uid }) { user ->
                                     ContactHubCard(
                                         user = user,
+                                        deviceBookName = matchedPhoneByUid[user.uid],
                                         onStartChat = { scope.launch { onStartChat(user) } },
                                         onStartCall = { type -> scope.launch { onStartCall(user, type) } },
                                         onOpenSocialBridge = { ch ->
                                             onOpenSocialBridge(ch, user.phoneNumber, user.instagramHandle)
+                                        }
+                                    )
+                                }
+                            }
+
+                            if (inviteContacts.isNotEmpty()) {
+                                item(key = "invite_header") {
+                                    Text(
+                                        text = if (isBn) "ChatWave-এ ইনভাইট করুন" else "Invite to ChatWave",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                                    )
+                                }
+                                items(inviteContacts, key = { "invite_${it.normalizedDigits}_${it.phoneNumber}_${it.displayName.hashCode()}" }) { entry ->
+                                    InvitePhoneContactCard(
+                                        entry = entry,
+                                        onInvite = {
+                                            val body = "Hey ${entry.displayName}! Join me on ChatWave for encrypted chats, HD calls & channels."
+                                            val smsIntent = Intent(Intent.ACTION_SENDTO).apply {
+                                                data = Uri.parse("smsto:${Uri.encode(entry.phoneNumber)}")
+                                                putExtra("sms_body", body)
+                                            }
+                                            runCatching { context.startActivity(smsIntent) }.onFailure {
+                                                onOpenSocialBridge(ExternalChannel.SMS, entry.phoneNumber, "")
+                                            }
                                         }
                                     )
                                 }
@@ -340,6 +531,7 @@ fun ContactsScreen(
 @Composable
 private fun ContactHubCard(
     user: UserProfile,
+    deviceBookName: String? = null,
     onStartChat: () -> Unit,
     onStartCall: (String) -> Unit,
     onOpenSocialBridge: (ExternalChannel) -> Unit
@@ -366,12 +558,37 @@ private fun ContactHubCard(
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = user.name.ifBlank { user.username },
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.titleMedium
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = user.name.ifBlank { user.username },
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (!deviceBookName.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFF10B981).copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = "In Contacts",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF059669),
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
                     val handles = buildList {
+                        if (!deviceBookName.isNullOrBlank() && !deviceBookName.equals(user.name, ignoreCase = true)) {
+                            add("Saved as $deviceBookName")
+                        }
                         if (user.username.isNotBlank()) add("@${user.username}")
                         if (user.phoneNumber.isNotBlank()) add(user.phoneNumber)
                     }.joinToString(" • ")
@@ -611,6 +828,63 @@ private fun MeetingHubCard(
                 modifier = Modifier.height(48.dp)
             ) {
                 Text("Join", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun InvitePhoneContactCard(
+    entry: DevicePhoneContact,
+    onInvite: () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = entry.displayName.take(1).uppercase().ifBlank { "?" },
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = entry.displayName,
+                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = entry.phoneNumber,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+            FilledTonalButton(
+                onClick = onInvite,
+                modifier = Modifier.height(48.dp)
+            ) {
+                Icon(Icons.Default.PersonAddAlt1, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Invite", fontWeight = FontWeight.Bold)
             }
         }
     }

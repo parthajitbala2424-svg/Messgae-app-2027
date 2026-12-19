@@ -1,5 +1,7 @@
 package com.example.ui.status
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -21,9 +23,12 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -36,6 +41,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -43,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
 import com.example.model.StatusStory
 import com.example.util.BitmapSafeUtils
 import com.example.model.UserProfile
@@ -51,6 +58,8 @@ import com.example.ui.components.HeaderFrostedIconButton
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.LocalChatWaveColors
 import com.example.util.LocalAppStrings
+import com.example.util.VoiceNoteManager
+import com.example.util.formatDurationSec
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -63,21 +72,57 @@ fun StatusScreen(
     allUsers: List<UserProfile> = emptyList(),
     statuses: List<StatusStory>,
     onPostStatus: suspend (text: String, imageBase64: String, bgColorHex: Long) -> Unit,
+    onPostVoiceStatus: suspend (caption: String, audioBase64: String, durationSec: Int, bgColorHex: Long) -> Unit = { _, _, _, _ -> },
     onMarkViewed: suspend (String) -> Unit,
     onDeleteStatus: suspend (String) -> Unit,
     onReplyToStory: suspend (targetUserId: String, targetUserName: String, storySummary: String, replyText: String) -> Unit = { _, _, _, _ -> },
     compressImage: suspend (Uri) -> String?
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val chatColors = LocalChatWaveColors.current
     val strings = LocalAppStrings.current
+    val voiceManager = remember(context) { VoiceNoteManager(context) }
+    DisposableEffect(voiceManager) {
+        onDispose {
+            voiceManager.cancelRecording()
+            voiceManager.stopPlayback()
+        }
+    }
 
     var showTextStatusDialog by remember { mutableStateOf(false) }
+    var showVoiceStatusDialog by remember { mutableStateOf(false) }
+    var isRecordingVoiceStatus by remember { mutableStateOf(false) }
+    var recordedVoiceElapsed by remember { mutableIntStateOf(0) }
+    var recordedVoicePayload by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    var voiceCaption by remember { mutableStateOf("") }
+    var playingStoryAudioId by remember { mutableStateOf<String?>(null) }
     var statusText by remember { mutableStateOf("") }
     var pendingPhotoBase64 by remember { mutableStateOf<String?>(null) }
     var pendingPhotoCaption by remember { mutableStateOf("") }
     var isPosting by remember { mutableStateOf(false) }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            recordedVoicePayload = null
+            if (voiceManager.startRecording(noiseSuppression = true)) {
+                isRecordingVoiceStatus = true
+                recordedVoiceElapsed = 0
+            }
+        } else {
+            scope.launch { snackbarHostState.showSnackbar("Microphone permission is needed for Voice Status") }
+        }
+    }
+
+    LaunchedEffect(isRecordingVoiceStatus) {
+        while (isRecordingVoiceStatus) {
+            delay(400L)
+            recordedVoiceElapsed = voiceManager.getRecordingElapsedSec()
+        }
+    }
 
     val bgColors = listOf(0xFF008069L, 0xFF0284C7L, 0xFF6366F1L, 0xFFD946EFL, 0xFFEA580CL)
     var selectedColorIndex by remember { mutableIntStateOf(0) }
@@ -138,10 +183,17 @@ fun StatusScreen(
         },
         floatingActionButton = {
             Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.End,
                 modifier = Modifier.padding(bottom = 8.dp)
             ) {
+                SmallFloatingActionButton(
+                    onClick = { showVoiceStatusDialog = true },
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                    modifier = Modifier.testTag("add_voice_status_fab")
+                ) {
+                    Icon(Icons.Default.Mic, contentDescription = "Voice Status")
+                }
                 SmallFloatingActionButton(
                     onClick = { showTextStatusDialog = true },
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -489,6 +541,121 @@ fun StatusScreen(
         )
     }
 
+    if (showVoiceStatusDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!isPosting) {
+                    voiceManager.cancelRecording()
+                    isRecordingVoiceStatus = false
+                    recordedVoicePayload = null
+                    showVoiceStatusDialog = false
+                }
+            },
+            title = { Text("Post Voice Status") },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = voiceCaption,
+                        onValueChange = { voiceCaption = it },
+                        label = { Text("Caption (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Default.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Text(
+                                    text = when {
+                                        isRecordingVoiceStatus -> "Recording ${formatDurationSec(recordedVoiceElapsed)}"
+                                        recordedVoicePayload != null -> "Recorded ${formatDurationSec(recordedVoicePayload!!.second)}"
+                                        else -> "Tap Mic to record voice status"
+                                    },
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    if (isRecordingVoiceStatus) {
+                                        recordedVoicePayload = voiceManager.stopRecording()
+                                        isRecordingVoiceStatus = false
+                                    } else {
+                                        val granted = ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.RECORD_AUDIO
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (granted) {
+                                            recordedVoicePayload = null
+                                            if (voiceManager.startRecording(noiseSuppression = true)) {
+                                                isRecordingVoiceStatus = true
+                                                recordedVoiceElapsed = 0
+                                            }
+                                        } else {
+                                            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isRecordingVoiceStatus) Icons.Default.Stop else Icons.Default.Mic,
+                                    contentDescription = if (isRecordingVoiceStatus) "Stop Recording" else "Record Voice Status",
+                                    tint = if (isRecordingVoiceStatus) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = recordedVoicePayload != null && !isRecordingVoiceStatus && !isPosting,
+                    onClick = {
+                        val payload = recordedVoicePayload ?: return@Button
+                        val color = bgColors[selectedColorIndex]
+                        scope.launch {
+                            isPosting = true
+                            try {
+                                onPostVoiceStatus(voiceCaption.trim().ifBlank { "🎤 Voice Status" }, payload.first, payload.second, color)
+                                voiceCaption = ""
+                                recordedVoicePayload = null
+                                showVoiceStatusDialog = false
+                                snackbarHostState.showSnackbar("Voice status posted!")
+                            } catch (e: Exception) {
+                                snackbarHostState.showSnackbar("Failed: ${e.localizedMessage}")
+                            } finally {
+                                isPosting = false
+                            }
+                        }
+                    }
+                ) { Text(if (isPosting) "Posting..." else "Post Voice") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isPosting,
+                    onClick = {
+                        voiceManager.cancelRecording()
+                        isRecordingVoiceStatus = false
+                        recordedVoicePayload = null
+                        showVoiceStatusDialog = false
+                    }
+                ) { Text("Cancel") }
+            }
+        )
+    }
+
     // Multi-Story Interactive Deck Viewer
     activeStoryDeck?.let { (stories, idx) ->
         val story = stories.getOrNull(idx) ?: return@let
@@ -561,7 +728,56 @@ fun StatusScreen(
                         )
                     }
                 }
-                if (story.text.isNotBlank()) {
+                if (story.audioData.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(22.dp),
+                            color = Color.Black.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                val isPlayingThis = playingStoryAudioId == story.id
+                                IconButton(
+                                    onClick = {
+                                        voiceManager.togglePlay(
+                                            messageId = story.id,
+                                            base64Audio = story.audioData,
+                                            onStateChanged = { playingStoryAudioId = it }
+                                        )
+                                    },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPlayingThis) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = if (isPlayingThis) "Pause voice status" else "Play voice status",
+                                        tint = Color.White
+                                    )
+                                }
+                                Column {
+                                    Text(
+                                        text = story.text.ifBlank { "Voice Note Status" },
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = formatDurationSec(story.audioDurationSec),
+                                        color = Color.White.copy(alpha = 0.78f),
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else if (story.text.isNotBlank()) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()

@@ -12,6 +12,8 @@ class VoiceNoteManager(private val context: Context) {
     private var recorder: MediaRecorder? = null
     private var outputFile: File? = null
     private var startTimeMs: Long = 0L
+    private var accumulatedDurationMs: Long = 0L
+    private var isPaused: Boolean = false
 
     private var player: MediaPlayer? = null
     private var playingMessageId: String? = null
@@ -52,6 +54,8 @@ class VoiceNoteManager(private val context: Context) {
             mr.prepare()
             mr.start()
             recorder = mr
+            accumulatedDurationMs = 0L
+            isPaused = false
             startTimeMs = System.currentTimeMillis()
             true
         } catch (t: Throwable) {
@@ -61,11 +65,50 @@ class VoiceNoteManager(private val context: Context) {
             try { createdFile?.delete() } catch (_: Throwable) {}
             recorder = null
             outputFile = null
+            accumulatedDurationMs = 0L
+            isPaused = false
             false
         }
     }
 
+    fun pauseRecording(): Boolean {
+        val mr = recorder ?: return false
+        if (isPaused) return true
+        return try {
+            mr.pause()
+            accumulatedDurationMs += (System.currentTimeMillis() - startTimeMs).coerceAtLeast(0L)
+            isPaused = true
+            true
+        } catch (t: Throwable) {
+            Log.w("VoiceNote", "pauseRecording failed: ${t.message}")
+            false
+        }
+    }
+
+    fun resumeRecording(): Boolean {
+        val mr = recorder ?: return false
+        if (!isPaused) return true
+        return try {
+            mr.resume()
+            startTimeMs = System.currentTimeMillis()
+            isPaused = false
+            true
+        } catch (t: Throwable) {
+            Log.w("VoiceNote", "resumeRecording failed: ${t.message}")
+            false
+        }
+    }
+
+    fun isRecordingPaused(): Boolean = isPaused
+
+    fun getRecordingElapsedSec(): Int {
+        if (recorder == null) return 0
+        val currentSlice = if (isPaused) 0L else (System.currentTimeMillis() - startTimeMs).coerceAtLeast(0L)
+        return ((accumulatedDurationMs + currentSlice) / 1000L).toInt().coerceAtLeast(0)
+    }
+
     fun getMaxAmplitudeFraction(): Float {
+        if (isPaused) return 0.10f
         return try {
             val amp = recorder?.maxAmplitude ?: 0
             (amp.toFloat() / 24000f).coerceIn(0.10f, 1.0f)
@@ -78,12 +121,16 @@ class VoiceNoteManager(private val context: Context) {
     fun stopRecording(): Pair<String, Int>? {
         val mr = recorder ?: return null
         val file = outputFile
+        val activeSlice = if (isPaused) 0L else (System.currentTimeMillis() - startTimeMs).coerceAtLeast(0L)
+        val totalMs = accumulatedDurationMs + activeSlice
         recorder = null
         outputFile = null
+        accumulatedDurationMs = 0L
+        isPaused = false
         return try {
             mr.stop()
             mr.release()
-            val durationSec = ((System.currentTimeMillis() - startTimeMs) / 1000L).toInt().coerceAtLeast(1)
+            val durationSec = (totalMs / 1000L).toInt().coerceAtLeast(1)
             if (file != null && file.exists() && file.length() > 0) {
                 val bytes = file.readBytes()
                 file.delete()
@@ -116,6 +163,8 @@ class VoiceNoteManager(private val context: Context) {
             recorder?.release()
         } catch (_: Throwable) {}
         recorder = null
+        accumulatedDurationMs = 0L
+        isPaused = false
         try {
             outputFile?.delete()
         } catch (_: Throwable) {}

@@ -7,6 +7,16 @@ import com.google.firebase.firestore.IgnoreExtraProperties
 
 @Keep
 @IgnoreExtraProperties
+data class CatalogProduct(
+    val id: String = "",
+    val title: String = "",
+    val priceLabel: String = "",
+    val description: String = "",
+    val imageBase64: String = ""
+)
+
+@Keep
+@IgnoreExtraProperties
 data class UserProfile(
     val uid: String = "",
     val name: String = "",
@@ -21,6 +31,16 @@ data class UserProfile(
     val showOnlineStatus: Boolean = true,
     val e2eePublicKey: String = "",
     val blockedUserIds: List<String> = emptyList(),
+    val lastSeenVisibility: String = "Everyone",
+    val photoVisibility: String = "Everyone",
+    val bioVisibility: String = "Everyone",
+    val statusVisibility: String = "Everyone",
+    val businessAccount: Boolean = false,
+    val businessCategory: String = "",
+    val businessGreeting: String = "",
+    val businessAwayMessage: String = "",
+    val awayReplyEnabled: Boolean = false,
+    val catalogItems: List<CatalogProduct> = emptyList(),
     val lastSeen: Timestamp? = null
 )
 
@@ -48,7 +68,14 @@ data class ChatThread(
     val disappearSeconds: Long = 0L,
     val lastMessageReadBy: List<String> = emptyList(),
     val savedVault: Boolean = false,
-    val topics: List<String> = emptyList()
+    val topics: List<String> = emptyList(),
+    val coAdminIds: List<String> = emptyList(),
+    val adminOnlyMessages: Boolean = false,
+    val slowModeSeconds: Int = 0,
+    val requireMemberApproval: Boolean = false,
+    val pendingMemberIds: List<String> = emptyList(),
+    val communityId: String = "",
+    val chatLabel: String = ""
 )
 
 @Keep
@@ -59,8 +86,10 @@ data class ChatMessage(
     val senderName: String = "",
     val text: String = "",
     val fileData: String = "",
+    val mediaUrl: String = "",
+    val blurHash: String = "",
     val fileName: String = "",
-    val fileType: String = "text", // "text", "image", "document", "audio", "poll"
+    val fileType: String = "text", // "text", "image", "video", "document", "audio", "poll", "split_bill", "order", "p2p_file", "task_list", "location"
     val fileSize: Long = 0L,
     val audioDurationSec: Int = 0,
     val replyToId: String = "",
@@ -87,6 +116,13 @@ data class ChatMessage(
     val viewOnce: Boolean = false,
     val viewOnceOpened: Boolean = false,
     val topicTag: String = "",
+    val splitTotalAmount: Double = 0.0,
+    val splitCurrency: String = "₹",
+    val splitPaidByMap: Map<String, Double> = emptyMap(),
+    val orderTitle: String = "",
+    val orderPrice: String = "",
+    val orderStatus: String = "",
+    val queuedOffline: Boolean = false,
     val timestamp: Timestamp? = null
 )
 
@@ -110,8 +146,25 @@ data class StatusStory(
     val userPhoto: String = "",
     val text: String = "",
     val imageData: String = "",
+    val audioData: String = "",
+    val audioDurationSec: Int = 0,
     val bgColorHex: Long = 0xFF008069,
     val viewedBy: List<String> = emptyList(),
+    val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CommunityHub(
+    @DocumentId val id: String = "",
+    val name: String = "",
+    val description: String = "",
+    val ownerId: String = "",
+    val adminIds: List<String> = emptyList(),
+    val memberIds: List<String> = emptyList(),
+    val linkedChatIds: List<String> = emptyList(),
+    val announcementText: String = "",
+    val updatedAt: Timestamp? = null,
     val createdAt: Timestamp? = null
 )
 

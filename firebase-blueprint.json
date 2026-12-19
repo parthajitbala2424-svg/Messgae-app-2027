@@ -16,6 +16,16 @@
         "showReadReceipts": { "type": "boolean" },
         "showOnlineStatus": { "type": "boolean" },
         "e2eePublicKey": { "type": "string" },
+        "lastSeenVisibility": { "type": "string" },
+        "photoVisibility": { "type": "string" },
+        "bioVisibility": { "type": "string" },
+        "statusVisibility": { "type": "string" },
+        "businessAccount": { "type": "boolean" },
+        "businessCategory": { "type": "string" },
+        "businessGreeting": { "type": "string" },
+        "businessAwayMessage": { "type": "string" },
+        "awayReplyEnabled": { "type": "boolean" },
+        "catalogItems": { "type": "array" },
         "lastSeen": { "type": "string", "format": "date-time" }
       }
     },
@@ -65,7 +75,14 @@
         "pinnedMessageId": { "type": "string" },
         "pinnedMessageText": { "type": "string" },
         "disappearSeconds": { "type": "integer" },
-        "lastMessageReadBy": { "type": "array" }
+        "lastMessageReadBy": { "type": "array" },
+        "coAdminIds": { "type": "array" },
+        "adminOnlyMessages": { "type": "boolean" },
+        "slowModeSeconds": { "type": "integer" },
+        "requireMemberApproval": { "type": "boolean" },
+        "pendingMemberIds": { "type": "array" },
+        "communityId": { "type": "string" },
+        "chatLabel": { "type": "string" }
       }
     },
     "ChatMessage": {
@@ -221,6 +238,22 @@
         "raisedHands": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" }
       }
+    },
+    "CommunityHub": {
+      "title": "CommunityHub",
+      "description": "Hub linking multiple group chats with shared announcements",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "adminIds": { "type": "array" },
+        "memberIds": { "type": "array" },
+        "linkedChatIds": { "type": "array" },
+        "announcementText": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      }
     }
   },
   "firestore": {
@@ -275,6 +308,10 @@
     "/meetings/{meetingId}/strokes/{strokeId}": {
       "schema": { "$ref": "#/entities/SketchStroke" },
       "description": "Real-time shared sketchboard strokes in a meeting"
+    },
+    "/communities/{communityId}": {
+      "schema": { "$ref": "#/entities/CommunityHub" },
+      "description": "Communities grouping multiple chats with announcements"
     }
   }
 }

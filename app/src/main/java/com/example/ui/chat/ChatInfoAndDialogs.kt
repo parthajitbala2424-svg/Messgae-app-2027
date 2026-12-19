@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.model.CatalogProduct
 import com.example.model.ChatMessage
 import com.example.model.ChatThread
 import com.example.model.UserProfile
@@ -263,7 +264,12 @@ fun ChatVaultInfoSheet(
     onRenameGroup: suspend (String) -> Unit,
     blockedUserIds: List<String> = emptyList(),
     onToggleBlockUser: suspend (targetUid: String, currentlyBlocked: Boolean) -> Unit = { _, _ -> },
-    onLeaveGroup: suspend () -> Unit = {}
+    onLeaveGroup: suspend () -> Unit = {},
+    onUpdateAdminSettings: suspend (adminOnly: Boolean?, slowModeSec: Int?, requireApproval: Boolean?) -> Unit = { _, _, _ -> },
+    onToggleCoAdmin: suspend (targetUid: String, makeCoAdmin: Boolean) -> Unit = { _, _ -> },
+    onApprovePendingMember: suspend (UserProfile) -> Unit = {},
+    onRejectPendingMember: suspend (String) -> Unit = {},
+    onSetChatLabel: suspend (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -284,7 +290,8 @@ fun ChatVaultInfoSheet(
     val otherUser = remember(otherUid, allUsers) { allUsers.firstOrNull { it.uid == otherUid } }
 
     val isMuted = chatThread != null && currentUserId in chatThread.mutedBy
-    val isAdmin = chatThread?.group == true && chatThread.adminId == currentUserId
+    val isAdmin = chatThread?.group == true && (chatThread.adminId == currentUserId || currentUserId in chatThread.coAdminIds)
+    val isPrimaryAdmin = chatThread?.group == true && chatThread.adminId == currentUserId
     var showAddMemberDialog by remember { mutableStateOf(false) }
     var renameInput by remember(chatThread?.groupName) { mutableStateOf(chatThread?.groupName ?: "") }
 
@@ -580,6 +587,24 @@ fun ChatVaultInfoSheet(
                             }
                         }
 
+                        // Chat Business / Workflow Label
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Chat Label", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                val labelOptions = listOf("", "New Order", "Paid", "Pending", "VIP")
+                                @OptIn(ExperimentalLayoutApi::class)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    labelOptions.forEach { lbl ->
+                                        FilterChip(
+                                            selected = (chatThread?.chatLabel ?: "") == lbl,
+                                            onClick = { scope.launch { onSetChatLabel(lbl) } },
+                                            label = { Text(lbl.ifBlank { "None" }, style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         // Export Chat Transcript
                         item {
                             OutlinedButton(
@@ -598,7 +623,7 @@ fun ChatVaultInfoSheet(
                             }
                         }
 
-                        if (isAdmin) {
+                        if (isAdmin && chatThread != null) {
                             item {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedTextField(
@@ -611,6 +636,81 @@ fun ChatVaultInfoSheet(
                                     Button(onClick = { scope.launch { onRenameGroup(renameInput) } }) {
                                         Text("Save")
                                     }
+                                }
+                            }
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text("Group Admin Controls", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("Admins Only Chat", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                                Text("Only admins can send messages", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            Switch(
+                                                checked = chatThread.adminOnlyMessages,
+                                                onCheckedChange = { scope.launch { onUpdateAdminSettings(it, null, null) } }
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("Approve New Members", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                                Text("Require admin approval before joining", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            Switch(
+                                                checked = chatThread.requireMemberApproval,
+                                                onCheckedChange = { scope.launch { onUpdateAdminSettings(null, null, it) } }
+                                            )
+                                        }
+                                        Text("Slow Mode Cooldown", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            listOf(0 to "Off", 10 to "10s", 30 to "30s", 60 to "60s").forEach { (sec, label) ->
+                                                FilterChip(
+                                                    selected = chatThread.slowModeSeconds == sec,
+                                                    onClick = { scope.launch { onUpdateAdminSettings(null, sec, null) } },
+                                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (chatThread.pendingMemberIds.isNotEmpty()) {
+                                item {
+                                    Text("Pending Join Requests (${chatThread.pendingMemberIds.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                }
+                                items(chatThread.pendingMemberIds, key = { "pending_$it" }) { pendingUid ->
+                                    val candidate = allUsers.firstOrNull { it.uid == pendingUid }
+                                        ?: UserProfile(uid = pendingUid, name = "User ${pendingUid.take(5)}")
+                                    ListItem(
+                                        leadingContent = { UserAvatar(name = candidate.name, photoUrl = candidate.photoUrl, size = 36.dp) },
+                                        headlineContent = { Text(candidate.name.ifBlank { candidate.username }) },
+                                        trailingContent = {
+                                            Row {
+                                                IconButton(onClick = { scope.launch { onApprovePendingMember(candidate) } }) {
+                                                    Icon(Icons.Default.CheckCircle, contentDescription = "Approve", tint = MaterialTheme.colorScheme.primary)
+                                                }
+                                                IconButton(onClick = { scope.launch { onRejectPendingMember(pendingUid) } }) {
+                                                    Icon(Icons.Default.Cancel, contentDescription = "Reject", tint = MaterialTheme.colorScheme.error)
+                                                }
+                                            }
+                                        }
+                                    )
                                 }
                             }
                             item {
@@ -668,10 +768,25 @@ fun ChatVaultInfoSheet(
                                 val liveUser = allUsers.firstOrNull { it.uid == uid }
                                 val memberName = liveUser?.name?.ifBlank { liveUser.username } ?: chatThread.participantNames[uid] ?: "Member"
                                 val photo = liveUser?.photoUrl?.takeIf { it.isNotBlank() } ?: chatThread.participantPhotos[uid] ?: ""
+                                val memberIsCoAdmin = uid in chatThread.coAdminIds
                                 ListItem(
                                     leadingContent = { UserAvatar(name = memberName, photoUrl = photo, size = 36.dp) },
                                     headlineContent = { Text(memberName) },
-                                    supportingContent = { if (uid == chatThread.adminId) Text("Admin", color = MaterialTheme.colorScheme.primary) }
+                                    supportingContent = {
+                                        when {
+                                            uid == chatThread.adminId -> Text("Owner Admin", color = MaterialTheme.colorScheme.primary)
+                                            memberIsCoAdmin -> Text("Co-Admin", color = MaterialTheme.colorScheme.secondary)
+                                        }
+                                    },
+                                    trailingContent = if (isPrimaryAdmin && uid != chatThread.adminId) {
+                                        {
+                                            TextButton(
+                                                onClick = { scope.launch { onToggleCoAdmin(uid, !memberIsCoAdmin) } }
+                                            ) {
+                                                Text(if (memberIsCoAdmin) "Demote" else "Make Admin")
+                                            }
+                                        }
+                                    } else null
                                 )
                             }
                         }
@@ -735,4 +850,160 @@ fun ChatVaultInfoSheet(
             }
         )
     }
+}
+
+@Composable
+fun CreateSplitBillDialog(
+    participantIds: List<String>,
+    participantNames: Map<String, String>,
+    onDismiss: () -> Unit,
+    onCreateSplit: suspend (title: String, totalAmount: Double, currency: String, shares: Map<String, Double>) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var title by remember { mutableStateOf("") }
+    var amountText by remember { mutableStateOf("") }
+    var currency by remember { mutableStateOf("₹") }
+    val validAmount = amountText.toDoubleOrNull() ?: 0.0
+    val count = participantIds.size.coerceAtLeast(1)
+    val perPerson = if (validAmount > 0.0) ((validAmount / count) * 100.0).toInt() / 100.0 else 0.0
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Split Bill with Group") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Expense title (e.g. Dinner, Cab)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("₹", "৳", "$").forEach { sym ->
+                        FilterChip(
+                            selected = currency == sym,
+                            onClick = { currency = sym },
+                            label = { Text(sym) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                    label = { Text("Total amount ($currency)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (validAmount > 0.0) {
+                    Text(
+                        text = "$currency$perPerson per person across $count members",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = title.isNotBlank() && validAmount > 0.0,
+                onClick = {
+                    val shares = participantIds.associateWith { perPerson }
+                    scope.launch {
+                        onCreateSplit(title.trim(), validAmount, currency, shares)
+                        onDismiss()
+                    }
+                }
+            ) { Text("Send Split") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun BusinessOrderCatalogDialog(
+    catalogItems: List<CatalogProduct>,
+    onDismiss: () -> Unit,
+    onSendOrderCard: suspend (title: String, price: String, note: String, imageBase64: String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var customTitle by remember { mutableStateOf("") }
+    var customPrice by remember { mutableStateOf("") }
+    var customNote by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Send Product / Order Card") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (catalogItems.isNotEmpty()) {
+                    Text("From Business Catalog", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    LazyColumn(modifier = Modifier.heightIn(max = 170.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(catalogItems, key = { it.id }) { prod ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        scope.launch {
+                                            onSendOrderCard(prod.title, prod.priceLabel, prod.description, prod.imageBase64)
+                                            onDismiss()
+                                        }
+                                    }
+                            ) {
+                                Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(prod.title, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                                        Text(prod.priceLabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                    Text("Send", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                }
+                Text("Or Quick Order Card", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                OutlinedTextField(
+                    value = customTitle,
+                    onValueChange = { customTitle = it },
+                    label = { Text("Product or Service Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = customPrice,
+                    onValueChange = { customPrice = it },
+                    label = { Text("Price (e.g. ₹499 or ৳1200)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = customNote,
+                    onValueChange = { customNote = it },
+                    label = { Text("Order note (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = customTitle.isNotBlank() && customPrice.isNotBlank(),
+                onClick = {
+                    scope.launch {
+                        onSendOrderCard(customTitle, customPrice, customNote, "")
+                        onDismiss()
+                    }
+                }
+            ) { Text("Send Order") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }

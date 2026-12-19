@@ -28,7 +28,14 @@ service cloud.firestore {
         request.resource.data.participants is list &&
         request.resource.data.participants.size() <= 50 &&
         request.auth.uid in request.resource.data.participants;
-      allow update: if isSignedIn() && request.auth.uid in resource.data.participants;
+      allow update: if isSignedIn() && (
+        request.auth.uid in resource.data.participants ||
+        (
+          resource.data.group == true &&
+          resource.data.requireMemberApproval == true &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['pendingMemberIds'])
+        )
+      );
       allow delete: if isSignedIn() && request.auth.uid == resource.data.adminId;
 
       match /messages/{messageId} {
@@ -47,7 +54,7 @@ service cloud.firestore {
           request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants &&
           (
             resource.data.senderId == request.auth.uid ||
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy', 'reactions', 'starredBy', 'pollVotes', 'taskDoneBy']) ||
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy', 'reactions', 'starredBy', 'pollVotes', 'taskDoneBy', 'splitPaidByMap', 'orderStatus']) ||
             (
               request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewOnceOpened', 'fileData']) &&
               resource.data.viewOnce == true &&
@@ -143,6 +150,18 @@ service cloud.firestore {
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reactions', 'viewedBy', 'pollVotes'])
         );
       }
+    }
+
+    match /communities/{communityId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() &&
+        request.resource.data.ownerId == request.auth.uid &&
+        request.auth.uid in request.resource.data.adminIds;
+      allow update: if isSignedIn() && (
+        request.auth.uid in resource.data.adminIds ||
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberIds', 'updatedAt'])
+      );
+      allow delete: if isSignedIn() && resource.data.ownerId == request.auth.uid;
     }
   }
 }

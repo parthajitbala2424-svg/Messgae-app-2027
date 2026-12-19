@@ -11,9 +11,12 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.service.NotificationActionReceiver
 
 object ChatNotificationHelper {
     const val CHANNEL_MESSAGES = "chatwave_messages_v2"
@@ -23,6 +26,12 @@ object ChatNotificationHelper {
     const val EXTRA_CHAT_ID = "extra_open_chat_id"
     const val EXTRA_CHAT_TITLE = "extra_open_chat_title"
     const val EXTRA_CALL_ID = "extra_open_call_id"
+
+    const val KEY_DIRECT_REPLY = "key_direct_reply"
+    const val ACTION_DIRECT_REPLY = "com.example.chatwave.ACTION_DIRECT_REPLY"
+    const val ACTION_ACCEPT_CALL = "com.example.chatwave.ACTION_ACCEPT_CALL"
+    const val ACTION_DECLINE_CALL = "com.example.chatwave.ACTION_DECLINE_CALL"
+    const val ACTION_HANGUP_CALL = "com.example.chatwave.ACTION_HANGUP_CALL"
 
     const val FOREGROUND_SERVICE_NOTIFICATION_ID = 9001
 
@@ -114,6 +123,33 @@ object ChatNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val replyIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_DIRECT_REPLY
+            putExtra(EXTRA_CHAT_ID, chatId)
+            putExtra(EXTRA_CHAT_TITLE, senderTitle)
+        }
+        val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val replyPendingIntent = PendingIntent.getBroadcast(
+            context,
+            notifId + 1,
+            replyIntent,
+            replyFlags
+        )
+        val remoteInput = RemoteInput.Builder(KEY_DIRECT_REPLY)
+            .setLabel("Reply to $senderTitle...")
+            .build()
+        val replyAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_send,
+            "Reply",
+            replyPendingIntent
+        ).addRemoteInput(remoteInput)
+            .setAllowGeneratedReplies(true)
+            .build()
+
         val bodyText = if (showPreview) messagePreview else "New encrypted message received"
         val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
             .setSmallIcon(R.mipmap.ic_launcher_round)
@@ -124,6 +160,7 @@ object ChatNotificationHelper {
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
+            .addAction(replyAction)
             .build()
 
         try {
@@ -142,27 +179,114 @@ object ChatNotificationHelper {
         ensureChannels(context)
 
         val notifId = ((callId.hashCode() and 0x3fffffff) + 5000)
-        val intent = Intent(context, MainActivity::class.java).apply {
+        val fullScreenIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_CALL_ID, callId)
         }
-        val pendingIntent = PendingIntent.getActivity(
+        val fullScreenPendingIntent = PendingIntent.getActivity(
             context,
             notifId,
-            intent,
+            fullScreenIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val answerIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_ACCEPT_CALL
+            putExtra(EXTRA_CALL_ID, callId)
+        }
+        val answerPendingIntent = PendingIntent.getBroadcast(
+            context,
+            notifId + 1,
+            answerIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val declineIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_DECLINE_CALL
+            putExtra(EXTRA_CALL_ID, callId)
+        }
+        val declinePendingIntent = PendingIntent.getBroadcast(
+            context,
+            notifId + 2,
+            declineIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val callerPerson = Person.Builder()
+            .setName(callerName.ifBlank { "ChatWave User" })
+            .setImportant(true)
+            .build()
+
         val label = if (callType == "video") "Incoming Video Call" else "Incoming Voice Call"
+        val callStyle = NotificationCompat.CallStyle
+            .forIncomingCall(callerPerson, declinePendingIntent, answerPendingIntent)
+            .setIsVideo(callType == "video")
+
         val notification = NotificationCompat.Builder(context, CHANNEL_CALLS)
             .setSmallIcon(R.mipmap.ic_launcher_round)
             .setContentTitle(callerName.ifBlank { "ChatWave User" })
-            .setContentText("$label • Tap to answer")
+            .setContentText(label)
+            .setStyle(callStyle)
+            .addPerson(callerPerson)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setAutoCancel(true)
-            .setFullScreenIntent(pendingIntent, true)
-            .setContentIntent(pendingIntent)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setFullScreenIntent(fullScreenPendingIntent, true)
+            .setContentIntent(fullScreenPendingIntent)
+            .build()
+
+        try {
+            NotificationManagerCompat.from(context).notify(notifId, notification)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun showOngoingCallNotification(
+        context: Context,
+        callId: String,
+        peerName: String,
+        callType: String
+    ) {
+        if (!hasNotificationPermission(context) || callId.isBlank()) return
+        ensureChannels(context)
+
+        val notifId = ((callId.hashCode() and 0x3fffffff) + 5000)
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_CALL_ID, callId)
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            context,
+            notifId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val hangupIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_HANGUP_CALL
+            putExtra(EXTRA_CALL_ID, callId)
+        }
+        val hangupPendingIntent = PendingIntent.getBroadcast(
+            context,
+            notifId + 3,
+            hangupIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val callerPerson = Person.Builder()
+            .setName(peerName.ifBlank { "ChatWave Call" })
+            .setImportant(true)
+            .build()
+        val callStyle = NotificationCompat.CallStyle
+            .forOngoingCall(callerPerson, hangupPendingIntent)
+            .setIsVideo(callType == "video")
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_CALLS)
+            .setSmallIcon(R.mipmap.ic_launcher_round)
+            .setStyle(callStyle)
+            .addPerson(callerPerson)
+            .setOngoing(true)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setContentIntent(openPendingIntent)
             .build()
 
         try {
