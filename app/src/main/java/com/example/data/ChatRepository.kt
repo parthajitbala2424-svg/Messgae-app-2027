@@ -2787,4 +2787,27 @@ class ChatRepository(context: Context) {
                 )
             ).await()
     }
+
+    suspend fun submitSpamReport(
+        targetId: String,
+        targetType: String,
+        reason: String
+    ): Boolean {
+        val reporter = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser ?: return false
+        return try {
+            firestore.collection("reports").add(
+                mapOf(
+                    "reporterId" to reporter.uid,
+                    "targetId" to targetId,
+                    "targetType" to targetType,
+                    "reason" to reason.trim().take(500),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            true
+        } catch (e: Exception) {
+            Log.w("ChatRepo", "submitSpamReport failed: ${e.message}")
+            false
+        }
+    }
 }

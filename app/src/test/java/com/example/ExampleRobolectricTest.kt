@@ -164,4 +164,101 @@ class ExampleRobolectricTest {
     val afterRemove = com.example.data.OfflineMessageQueueManager.getPendingForChat(context, "chat_offline")
     org.junit.Assert.assertTrue(afterRemove.none { it.id == "q_test_1" })
   }
+
+  @Test
+  fun `e2ee ratchet derives unique forward-secret keys and roundtrips group sender key`() {
+    val root = com.example.util.E2eeRatchetHelper.generateGroupSenderKey("grp_1", "u_alice")
+    val initial = com.example.util.E2eeRatchetHelper.ChainState(root, index = 0)
+    val step0 = com.example.util.E2eeRatchetHelper.ratchetStep(initial)
+    val step1 = com.example.util.E2eeRatchetHelper.ratchetStep(step0.nextState)
+    org.junit.Assert.assertFalse(step0.messageKey.contentEquals(step1.messageKey))
+
+    val enc = com.example.util.E2eeRatchetHelper.encryptWithMessageKey(
+      plaintext = "Secret Forward-Secure Msg",
+      messageKey = step1.messageKey,
+      messageIndex = 1,
+      encoder = { android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) }
+    )
+    val derived = com.example.util.E2eeRatchetHelper.deriveKeyAtIndex(initial, 1)!!
+    val dec = com.example.util.E2eeRatchetHelper.decryptWithMessageKey(
+      payload = enc,
+      messageKey = derived,
+      decoder = { android.util.Base64.decode(it, android.util.Base64.NO_WRAP) }
+    )
+    assertEquals("Secret Forward-Secure Msg", dec)
+    // Wrong key index must fail authentication
+    org.junit.Assert.assertNull(
+      com.example.util.E2eeRatchetHelper.decryptWithMessageKey(
+        payload = enc,
+        messageKey = step0.messageKey,
+        decoder = { android.util.Base64.decode(it, android.util.Base64.NO_WRAP) }
+      )
+    )
+  }
+
+  @Test
+  fun `encrypted backup roundtrip works and rejects wrong password`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val mgr = com.example.data.ChatBackupManager(context)
+    val sample = "{\"chats\":[{\"id\":\"c1\",\"text\":\"Hello\"}]}"
+    val enc = mgr.encryptBackupPayload(sample, "StrongPass#9")
+    org.junit.Assert.assertTrue(enc.contains("AES-256-GCM-PBKDF2"))
+    assertEquals(sample, mgr.decryptBackupPayload(enc, "StrongPass#9"))
+    var rejected = false
+    try {
+      mgr.decryptBackupPayload(enc, "WrongPass123")
+    } catch (_: javax.crypto.AEADBadTagException) {
+      rejected = true
+    }
+    org.junit.Assert.assertTrue(rejected)
+  }
+
+  @Test
+  fun `media auto download policy separates wifi and mobile data`() {
+    val cfg = com.example.data.MediaAutoDownloadConfig(
+      wifiVideos = true,
+      mobileVideos = false,
+      wifiDocuments = true,
+      mobileDocuments = false
+    )
+    org.junit.Assert.assertTrue(cfg.shouldAutoDownload("video", isWifi = true))
+    org.junit.Assert.assertFalse(cfg.shouldAutoDownload("video", isWifi = false))
+    org.junit.Assert.assertTrue(cfg.shouldAutoDownload("document", isWifi = true))
+    org.junit.Assert.assertFalse(cfg.shouldAutoDownload("document", isWifi = false))
+  }
+
+  @Test
+  fun `bengali strings set populates all new localized keys`() {
+    val bn = com.example.util.stringsForCode("bn")
+    assertEquals("bn", bn.langCode)
+    org.junit.Assert.assertTrue(bn.granularPrivacyTitle.isNotBlank())
+    org.junit.Assert.assertTrue(bn.autoDownloadTitle.isNotBlank())
+    org.junit.Assert.assertTrue(bn.encryptedBackupTitle.isNotBlank())
+    org.junit.Assert.assertTrue(bn.myStickersTab.isNotBlank())
+    org.junit.Assert.assertTrue(bn.pdfReceiptLabel.isNotBlank())
+  }
+
+  @Test
+  fun `invoice pdf generator formats receipt cleanly`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val msg = com.example.model.ChatMessage(
+      id = "ord_01",
+      senderName = "Test Boutique",
+      fileType = "order",
+      orderTitle = "Cotton Kurta",
+      orderPrice = "₹1299",
+      orderStatus = "Paid"
+    )
+    val text = com.example.util.InvoicePdfGenerator.buildReceiptText(msg, "Shop Chat")
+    org.junit.Assert.assertTrue(text.contains("ChatWave Order Invoice"))
+    org.junit.Assert.assertTrue(text.contains("Cotton Kurta"))
+    org.junit.Assert.assertTrue(text.contains("₹1299"))
+    org.junit.Assert.assertTrue(text.contains("Paid"))
+    // Native PdfDocument may be unsupported under Robolectric Skia; verify no crash if invoked
+    val pdf = com.example.util.InvoicePdfGenerator.generateOrderOrSplitPdf(context, msg, "Shop Chat")
+    if (pdf != null) {
+      org.junit.Assert.assertTrue(pdf.exists())
+      pdf.delete()
+    }
+  }
 }

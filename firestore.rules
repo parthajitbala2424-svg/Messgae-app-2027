@@ -20,6 +20,11 @@ service cloud.firestore {
       match /sessions/{sessionId} {
         allow read, create, update, delete: if isOwner(userId);
       }
+
+      match /preKeys/{keyId} {
+        allow read: if isSignedIn();
+        allow create, update, delete: if isOwner(userId);
+      }
     }
 
     match /chats/{chatId} {
@@ -162,6 +167,25 @@ service cloud.firestore {
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberIds', 'updatedAt'])
       );
       allow delete: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /webSessions/{sessionId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.status == "pending";
+      allow update: if isSignedIn() && (
+        request.resource.data.ownerUid == request.auth.uid ||
+        resource.data.ownerUid == request.auth.uid
+      );
+      allow delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+    }
+
+    match /reports/{reportId} {
+      allow create: if isSignedIn() &&
+        request.resource.data.reporterId == request.auth.uid &&
+        request.resource.data.reason is string &&
+        request.resource.data.reason.size() > 0 &&
+        request.resource.data.reason.size() <= 500;
+      allow read, update, delete: if false;
     }
   }
 }

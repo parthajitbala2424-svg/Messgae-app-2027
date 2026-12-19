@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ChatWave Web Companion</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Pairing Screen -->
+    <section id="pairScreen" class="pair-card">
+      <div class="brand-row">
+        <div class="brand-badge">CW</div>
+        <div>
+          <h1>ChatWave Web</h1>
+          <p class="subtitle">Link your phone securely via QR code</p>
+        </div>
+      </div>
+
+      <div class="pair-grid">
+        <div class="qr-panel">
+          <canvas id="qrCanvas" width="220" height="220" aria-label="ChatWave Web Pairing QR"></canvas>
+          <p id="pairCodeText" class="pair-code">Session: Initializing...</p>
+          <button id="refreshQrBtn" class="btn-secondary" type="button">Regenerate Session</button>
+        </div>
+        <div class="steps-panel">
+          <h2>How to link</h2>
+          <ol>
+            <li>Open <strong>ChatWave</strong> on your Android phone.</li>
+            <li>Go to <strong>Profile &gt; Linked Devices</strong>.</li>
+            <li>Tap <strong>Link Web / Desktop (QR)</strong>.</li>
+            <li>Scan this QR code to sync encrypted chats &amp; files.</li>
+          </ol>
+          <div class="status-pill" id="sessionStatus">Awaiting phone approval</div>
+          <p class="hint">
+            Uses end-to-end session pairing payload (<code>chatwave://web?s=...&amp;k=...</code>).
+            Host via <code>firebase deploy --only hosting</code>.
+          </p>
+          <button id="demoPreviewBtn" class="btn-primary" type="button">Preview Desktop Workspace</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Linked Workspace Screen -->
+    <section id="workspaceScreen" class="workspace hidden">
+      <aside class="sidebar">
+        <header class="sidebar-header">
+          <div class="brand-mini">ChatWave Web</div>
+          <div class="header-actions">
+            <button id="themeToggleBtn" class="icon-btn" title="Toggle Dark Mode" type="button">◐</button>
+            <button id="unlinkBtn" class="icon-btn" title="Unlink Device" type="button">⏻</button>
+          </div>
+        </header>
+        <div class="search-wrap">
+          <input id="chatSearchInput" type="search" placeholder="Search chats or messages..." />
+        </div>
+        <ul id="chatList" class="chat-list"></ul>
+      </aside>
+
+      <main class="chat-pane">
+        <header class="chat-header">
+          <div>
+            <div id="activeChatTitle" class="chat-title">Select a chat</div>
+            <div id="activeChatSub" class="chat-sub">End-to-end encrypted desktop companion</div>
+          </div>
+          <span class="e2ee-badge">E2EE Verified</span>
+        </header>
+        <div id="messagesArea" class="messages-area"></div>
+        <form id="composerForm" class="composer">
+          <input id="composerInput" type="text" placeholder="Type a message..." autocomplete="off" />
+          <button type="submit" class="btn-send">Send</button>
+        </form>
+      </main>
+    </section>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

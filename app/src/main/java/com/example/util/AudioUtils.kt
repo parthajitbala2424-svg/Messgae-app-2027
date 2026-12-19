@@ -298,3 +298,43 @@ fun formatDurationSec(seconds: Int): String {
     val s = safe % 60
     return "$m:${s.toString().padStart(2, '0')}"
 }
+
+/**
+ * Hardware-backed voice DSP chain attaching NoiseSuppressor, AcousticEchoCanceler,
+ * and AutomaticGainControl safely to any active audio recording session ID.
+ */
+object AudioDspEnhancer {
+    data class DspHandle(
+        val noiseSuppressor: android.media.audiofx.NoiseSuppressor?,
+        val echoCanceler: android.media.audiofx.AcousticEchoCanceler?,
+        val gainControl: android.media.audiofx.AutomaticGainControl?
+    ) {
+        fun release() {
+            try { noiseSuppressor?.release() } catch (_: Throwable) {}
+            try { echoCanceler?.release() } catch (_: Throwable) {}
+            try { gainControl?.release() } catch (_: Throwable) {}
+        }
+    }
+
+    fun attach(audioSessionId: Int, enableNoiseFilter: Boolean = true): DspHandle {
+        val ns = if (enableNoiseFilter && android.media.audiofx.NoiseSuppressor.isAvailable()) {
+            try {
+                android.media.audiofx.NoiseSuppressor.create(audioSessionId)?.apply { enabled = true }
+            } catch (_: Throwable) { null }
+        } else null
+
+        val aec = if (android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+            try {
+                android.media.audiofx.AcousticEchoCanceler.create(audioSessionId)?.apply { enabled = true }
+            } catch (_: Throwable) { null }
+        } else null
+
+        val agc = if (android.media.audiofx.AutomaticGainControl.isAvailable()) {
+            try {
+                android.media.audiofx.AutomaticGainControl.create(audioSessionId)?.apply { enabled = true }
+            } catch (_: Throwable) { null }
+        } else null
+
+        return DspHandle(ns, aec, agc)
+    }
+}

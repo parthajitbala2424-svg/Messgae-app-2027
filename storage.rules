@@ -1,0 +1,33 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isUnderMaxSize(maxMb) {
+      return request.resource.size < maxMb * 1024 * 1024;
+    }
+
+    match /chats/{chatId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && isUnderMaxSize(50);
+      allow delete: if isSignedIn();
+    }
+
+    match /statuses/{userId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && request.auth.uid == userId && isUnderMaxSize(20);
+      allow delete: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    match /backups/{userId}/{fileName} {
+      allow read, write, delete: if isSignedIn() && request.auth.uid == userId && isUnderMaxSize(100);
+    }
+
+    match /stickers/{userId}/{fileName} {
+      allow read: if isSignedIn();
+      allow write, delete: if isSignedIn() && request.auth.uid == userId && isUnderMaxSize(5);
+    }
+  }
+}

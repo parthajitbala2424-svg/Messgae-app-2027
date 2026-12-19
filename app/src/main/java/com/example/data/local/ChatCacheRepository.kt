@@ -51,6 +51,27 @@ class ChatCacheRepository(context: Context) {
         }
     }
 
+    suspend fun getCachedMessagesPaged(chatId: String, limit: Int, offset: Int): List<ChatMessage> = withContext(Dispatchers.IO) {
+        if (chatId.isBlank()) return@withContext emptyList()
+        try {
+            dao.getMessagesPaged(chatId, limit.coerceIn(1, 200), offset.coerceAtLeast(0))
+                .mapNotNull { decodeMessage(it.payloadJson) }
+                .reversed()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun searchMessagesOffline(query: String): List<ChatMessage> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.length < 2) return@withContext emptyList()
+        try {
+            dao.searchMessagesOffline(clean).mapNotNull { decodeMessage(it.payloadJson) }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     suspend fun cacheMessages(chatId: String, messages: List<ChatMessage>) = withContext(Dispatchers.IO) {
         if (chatId.isBlank()) return@withContext
         try {

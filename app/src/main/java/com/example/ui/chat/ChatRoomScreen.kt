@@ -534,31 +534,49 @@ fun ChatRoomScreen(
         uri?.let(launchP2pFileSend)
     }
 
+    var pendingTrimVideoUri by remember { mutableStateOf<Uri?>(null) }
+
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
-        val asGif = sendNextVideoAsGif
-        sendNextVideoAsGif = false
-        uri?.let {
-            scope.launch {
-                val clipType = if (asGif) "video_gif" else "video"
-                val cloudUrl = onUploadMediaToStorage(it, "mp4")
-                if (!cloudUrl.isNullOrBlank()) {
-                    val clipName = if (asGif) "LoopGIF_${System.currentTimeMillis()}.mp4" else "Video_${System.currentTimeMillis()}.mp4"
-                    onSendCloudMedia(cloudUrl, "", clipName, clipType, 0L, replyToMessage, isSilentMode, selectedTopic)
-                    replyToMessage = null
-                } else {
-                    val payload = readAttachment(it)
-                    if (payload != null) {
-                        val clipName = payload.fileName.ifBlank { "Clip_${System.currentTimeMillis()}.mp4" }
-                        onSendMessage("", payload.base64, clipName, clipType, payload.fileSize, 0, replyToMessage, false, false, isSilentMode, false, selectedTopic)
+        if (uri != null) {
+            pendingTrimVideoUri = uri
+        } else {
+            sendNextVideoAsGif = false
+        }
+    }
+
+    if (pendingTrimVideoUri != null) {
+        com.example.ui.components.VideoTrimAndGifDialog(
+            videoUri = pendingTrimVideoUri!!,
+            onDismiss = {
+                pendingTrimVideoUri = null
+                sendNextVideoAsGif = false
+            },
+            onSendTrimmed = { finalUri, isMutedOrGif, durationSec ->
+                val asGif = sendNextVideoAsGif || isMutedOrGif
+                sendNextVideoAsGif = false
+                pendingTrimVideoUri = null
+                scope.launch {
+                    val clipType = if (asGif) "video_gif" else "video"
+                    val cloudUrl = onUploadMediaToStorage(finalUri, "mp4")
+                    if (!cloudUrl.isNullOrBlank()) {
+                        val clipName = if (asGif) "LoopGIF_${durationSec}s.mp4" else "Video_${durationSec}s.mp4"
+                        onSendCloudMedia(cloudUrl, "", clipName, clipType, 0L, replyToMessage, isSilentMode, selectedTopic)
                         replyToMessage = null
                     } else {
-                        launchP2pFileSend(it)
+                        val payload = readAttachment(finalUri)
+                        if (payload != null) {
+                            val clipName = payload.fileName.ifBlank { "Clip_${durationSec}s.mp4" }
+                            onSendMessage("", payload.base64, clipName, clipType, payload.fileSize, durationSec, replyToMessage, false, false, isSilentMode, false, selectedTopic)
+                            replyToMessage = null
+                        } else {
+                            launchP2pFileSend(finalUri)
+                        }
                     }
                 }
             }
-        }
+        )
     }
 
     val docPicker = rememberLauncherForActivityResult(
@@ -2063,6 +2081,19 @@ fun ChatRoomScreen(
                     AnimatedVisibility(visible = showEmojiStickerPanel && !isRecordingAudio && !isPeerBlocked) {
                         EmojiStickerDrawer(
                             onPickEmoji = { emoji -> textInput += emoji },
+                            onSendCustomSticker = { stk ->
+                                showEmojiStickerPanel = false
+                                val replyTarget = replyToMessage
+                                replyToMessage = null
+                                scope.launch {
+                                    val b64 = com.example.util.CustomStickerStore.loadAsBase64(stk)
+                                    if (!b64.isNullOrBlank()) {
+                                        onSendMessage(stk.label, b64, "${stk.label}.png", "image", b64.length.toLong(), 0, replyTarget, false, false, isSilentMode, false, selectedTopic)
+                                    } else {
+                                        onSendMessage("🎨 ${stk.label}", "", "", "text", 0L, 0, replyTarget, false, false, isSilentMode, false, selectedTopic)
+                                    }
+                                }
+                            },
                             onSendStickerText = { stickerPayload ->
                                 showEmojiStickerPanel = false
                                 val replyTarget = replyToMessage
@@ -2893,6 +2924,19 @@ fun ChatRoomScreen(
                                                             Text("Mark My Share Paid (${msg.splitCurrency}$myShare)")
                                                         }
                                                     }
+                                                    TextButton(
+                                                        onClick = {
+                                                            val pdf = com.example.util.InvoicePdfGenerator.generateOrderOrSplitPdf(context, msg, effectiveTitle)
+                                                            if (pdf != null) {
+                                                                com.example.util.InvoicePdfGenerator.sharePdf(context, pdf, "Split Bill Receipt")
+                                                            }
+                                                        },
+                                                        modifier = Modifier.align(Alignment.End)
+                                                    ) {
+                                                        Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text(strings.pdfReceiptLabel, style = MaterialTheme.typography.labelMedium)
+                                                    }
                                                 }
                                             }
                                             Spacer(modifier = Modifier.height(4.dp))
@@ -2940,6 +2984,19 @@ fun ChatRoomScreen(
                                                         ) {
                                                             Text("Update Status -> $nextOrderStatus")
                                                         }
+                                                    }
+                                                    TextButton(
+                                                        onClick = {
+                                                            val pdf = com.example.util.InvoicePdfGenerator.generateOrderOrSplitPdf(context, msg, effectiveTitle)
+                                                            if (pdf != null) {
+                                                                com.example.util.InvoicePdfGenerator.sharePdf(context, pdf, "Order Invoice - ${msg.orderTitle}")
+                                                            }
+                                                        },
+                                                        modifier = Modifier.align(Alignment.End)
+                                                    ) {
+                                                        Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text(strings.pdfReceiptLabel, style = MaterialTheme.typography.labelMedium)
                                                     }
                                                 }
                                             }

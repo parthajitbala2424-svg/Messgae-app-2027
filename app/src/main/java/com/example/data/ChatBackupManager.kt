@@ -341,6 +341,117 @@ class ChatBackupManager(
         return restoredCount
     }
 
+    fun encryptBackupPayload(plaintextJson: String, passphrase: String): String {
+        val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        val iv = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }
+        val keySpec = javax.crypto.spec.PBEKeySpec(passphrase.toCharArray(), salt, 65_536, 256)
+        val keyBytes = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            .generateSecret(keySpec).encoded
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            javax.crypto.Cipher.ENCRYPT_MODE,
+            javax.crypto.spec.SecretKeySpec(keyBytes, "AES"),
+            javax.crypto.spec.GCMParameterSpec(128, iv)
+        )
+        val cipherBytes = cipher.doFinal(plaintextJson.toByteArray(Charsets.UTF_8))
+        val saltHex = salt.joinToString("") { "%02x".format(it) }
+        val ivHex = iv.joinToString("") { "%02x".format(it) }
+        val ctHex = cipherBytes.joinToString("") { "%02x".format(it) }
+        return JSONObject().apply {
+            put("enc", "AES-256-GCM-PBKDF2")
+            put("iterations", 65_536)
+            put("saltHex", saltHex)
+            put("ivHex", ivHex)
+            put("cipherHex", ctHex)
+        }.toString()
+    }
+
+    fun decryptBackupPayload(encryptedEnvelope: String, passphrase: String): String {
+        val env = JSONObject(encryptedEnvelope)
+        require(env.optString("enc") == "AES-256-GCM-PBKDF2") { "Unsupported backup format" }
+        val iterations = env.optInt("iterations", 65_536)
+        val salt = hexToBytes(env.getString("saltHex"))
+        val iv = hexToBytes(env.getString("ivHex"))
+        val ct = hexToBytes(env.getString("cipherHex"))
+        val keySpec = javax.crypto.spec.PBEKeySpec(passphrase.toCharArray(), salt, iterations, 256)
+        val keyBytes = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            .generateSecret(keySpec).encoded
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            javax.crypto.Cipher.DECRYPT_MODE,
+            javax.crypto.spec.SecretKeySpec(keyBytes, "AES"),
+            javax.crypto.spec.GCMParameterSpec(128, iv)
+        )
+        return String(cipher.doFinal(ct), Charsets.UTF_8)
+    }
+
+    private fun hexToBytes(hex: String): ByteArray {
+        val clean = hex.trim()
+        return ByteArray(clean.length / 2) { i ->
+            clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+    }
+
+    suspend fun createEncryptedBackup(
+        uid: String,
+        userName: String,
+        gmailEmail: String,
+        passphrase: String,
+        appearance: AppAppearanceConfig,
+        chats: List<ChatThread>,
+        chatRepository: ChatRepository
+    ): BackupOperationResult = withContext(Dispatchers.IO) {
+        if (passphrase.length < 6) {
+            return@withContext BackupOperationResult(false, "Passphrase must be at least 6 characters.")
+        }
+        val base = createAndSyncBackup(uid, userName, gmailEmail, appearance, chats, chatRepository)
+        if (!base.success || base.backupFile == null) return@withContext base
+        return@withContext try {
+            val raw = base.backupFile.readText()
+            val encrypted = encryptBackupPayload(raw, passphrase)
+            val encFile = File(base.backupFile.parentFile, base.backupFile.nameWithoutExtension + ".cwbackup.enc")
+            encFile.writeText(encrypted)
+            base.backupFile.delete()
+
+            // Best-effort upload to Cloud Storage vault
+            try {
+                val ref = com.google.firebase.storage.FirebaseStorage.getInstance().reference
+                    .child("backups/$uid/latest.cwbackup.enc")
+                ref.putBytes(encrypted.toByteArray(Charsets.UTF_8)).await()
+            } catch (e: Exception) {
+                Log.w(TAG, "Encrypted backup cloud storage upload skipped: ${e.message}")
+            }
+
+            BackupOperationResult(
+                success = true,
+                message = "Encrypted AES-256 backup saved (${encFile.name})!",
+                backupFile = encFile
+            )
+        } catch (t: Throwable) {
+            BackupOperationResult(false, "Encryption failed: ${t.localizedMessage ?: "Error"}")
+        }
+    }
+
+    suspend fun restoreEncryptedBackupFromUri(
+        uri: Uri,
+        passphrase: String,
+        currentAppearance: AppAppearanceConfig,
+        onApplyAppearance: (AppAppearanceConfig) -> Unit
+    ): BackupOperationResult = withContext(Dispatchers.IO) {
+        try {
+            val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                ?: return@withContext BackupOperationResult(false, "Unable to read encrypted backup.")
+            val decryptedJson = decryptBackupPayload(raw, passphrase)
+            val root = JSONObject(decryptedJson)
+            val restored = applyRestoreJson(root, currentAppearance, onApplyAppearance)
+            BackupOperationResult(true, "Decrypted & restored $restored settings/items successfully!")
+        } catch (_: javax.crypto.AEADBadTagException) {
+            BackupOperationResult(false, "Wrong password or tampered backup file.")
+        } catch (t: Throwable) {
+            BackupOperationResult(false, "Restore failed: ${t.localizedMessage ?: "Invalid archive"}")
+        }
+    }
+
     companion object {
         private const val TAG = "ChatBackupManager"
         private const val KEY_BACKUP_GMAIL = "backup_gmail_address"

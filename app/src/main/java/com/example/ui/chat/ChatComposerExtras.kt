@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -80,13 +81,17 @@ private val StickerPacks: List<Pair<String, List<Pair<String, String>>>> = listO
 fun EmojiStickerDrawer(
     onPickEmoji: (String) -> Unit,
     onSendStickerText: (String) -> Unit,
+    onSendCustomSticker: ((com.example.util.CustomStickerItem) -> Unit)? = null,
     onBackspace: () -> Unit,
     onClose: () -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val strings = LocalAppStrings.current
-    var selectedTab by remember { mutableIntStateOf(0) } // 0: Emojis, 1: Animated Stickers
+    var selectedTab by remember { mutableIntStateOf(0) } // 0: Emojis, 1: Packs, 2: My Stickers
     var emojiCategory by remember { mutableIntStateOf(0) } // 0: Smileys, 1: Vibes, 2: Gestures
     var stickerPackIdx by remember { mutableIntStateOf(0) }
+    var customStickers by remember { mutableStateOf(com.example.util.CustomStickerStore.loadAll(context)) }
+    var showStickerMaker by remember { mutableStateOf(false) }
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -114,7 +119,15 @@ fun EmojiStickerDrawer(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
                         leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text(strings.stickersTab, style = MaterialTheme.typography.labelMedium) }
+                        label = { Text(strings.stickersTab, style = MaterialTheme.typography.labelMedium, maxLines = 1) }
+                    )
+                    FilterChip(
+                        selected = selectedTab == 2,
+                        onClick = {
+                            customStickers = com.example.util.CustomStickerStore.loadAll(context)
+                            selectedTab = 2
+                        },
+                        label = { Text(strings.myStickersTab, style = MaterialTheme.typography.labelMedium, maxLines = 1) }
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -182,7 +195,7 @@ fun EmojiStickerDrawer(
                         }
                     }
                 }
-            } else {
+            } else if (selectedTab == 1) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -234,8 +247,74 @@ fun EmojiStickerDrawer(
                         }
                     }
                 }
+            } else if (selectedTab == 2) {
+                Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { showStickerMaker = true },
+                        modifier = Modifier.fillMaxWidth().height(44.dp)
+                    ) {
+                        Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.createStickerLabel, fontWeight = FontWeight.Bold)
+                    }
+                    if (customStickers.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                "No custom stickers yet. Tap '${strings.createStickerLabel}' to make one!",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 72.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(customStickers, key = { it.id }) { stk ->
+                                val bmp = remember(stk.filePath) {
+                                    android.graphics.BitmapFactory.decodeFile(stk.filePath)
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                    modifier = Modifier
+                                        .size(72.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            if (onSendCustomSticker != null) onSendCustomSticker(stk)
+                                            else onSendStickerText("🎨 ${stk.label}")
+                                        }
+                                ) {
+                                    if (bmp != null) {
+                                        androidx.compose.foundation.Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = stk.label,
+                                            modifier = Modifier.fillMaxSize().padding(4.dp)
+                                        )
+                                    } else {
+                                        Box(contentAlignment = Alignment.Center) { Text(stk.label.take(6), fontSize = 11.sp) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+
+    if (showStickerMaker) {
+        com.example.ui.components.StickerMakerDialog(
+            onDismiss = { showStickerMaker = false },
+            onStickerCreated = { created ->
+                showStickerMaker = false
+                customStickers = com.example.util.CustomStickerStore.loadAll(context)
+                if (onSendCustomSticker != null) onSendCustomSticker(created)
+            }
+        )
     }
 }
 

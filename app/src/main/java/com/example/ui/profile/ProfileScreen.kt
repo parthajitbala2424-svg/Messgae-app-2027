@@ -139,10 +139,28 @@ fun ProfileScreen(
     var showSessionsSheet by remember { mutableStateOf(false) }
     var showGranularPrivacySheet by remember { mutableStateOf(false) }
     var showBusinessStudioSheet by remember { mutableStateOf(false) }
-
+    var showAutoDownloadSheet by remember { mutableStateOf(false) }
+    var showEncryptedBackupDialog by remember { mutableStateOf(false) }
     val backupManager = remember(context) { ChatBackupManager(context) }
     val backupGmail = remember(user.email) { backupManager.getBackupGmail(user.email ?: "") }
     var backupSummary by remember { mutableStateOf(backupManager.getLastBackupSummary()) }
+
+    val mediaPrefs = remember(context) { com.example.data.MediaPreferences(context) }
+    var mediaConfig by remember { mutableStateOf(mediaPrefs.load()) }
+    var pendingEncryptedRestorePass by remember { mutableStateOf<String?>(null) }
+
+    val encryptedRestorePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        val pass = pendingEncryptedRestorePass
+        pendingEncryptedRestorePass = null
+        if (uri != null && !pass.isNullOrBlank()) {
+            scope.launch {
+                val res = backupManager.restoreEncryptedBackupFromUri(uri, pass, appearanceConfig, onUpdateAppearance)
+                snackbarHostState.showSnackbar(res.message)
+            }
+        }
+    }
 
     val networkMonitor = remember(context) { AdaptiveNetworkMonitor(context) }
     val networkStatus by networkMonitor.status.collectAsState()
@@ -616,8 +634,8 @@ fun ProfileScreen(
                     SettingsNavigationRow(
                         icon = Icons.Default.Tune,
                         iconTint = Color(0xFF0EA5E9),
-                        title = "Granular Privacy Rules",
-                        subtitle = "Who sees Last Seen, DP, Bio & Status",
+                        title = strings.granularPrivacyTitle,
+                        subtitle = strings.granularPrivacySubtitle,
                         testTagName = "open_granular_privacy_card",
                         onClick = { showGranularPrivacySheet = true }
                     )
@@ -626,7 +644,7 @@ fun ProfileScreen(
                     SettingsNavigationRow(
                         icon = Icons.Default.Storefront,
                         iconTint = Color(0xFFF59E0B),
-                        title = "Business & Creator Studio",
+                        title = strings.businessStudioTitle,
                         subtitle = if (currentUserProfile?.businessAccount == true) {
                             "${currentUserProfile.catalogItems.size} catalog items • Auto-reply ready"
                         } else {
@@ -640,8 +658,8 @@ fun ProfileScreen(
                     SettingsNavigationRow(
                         icon = Icons.Default.WifiTethering,
                         iconTint = Color(0xFF10B981),
-                        title = "Nearby Offline Chat (Wi-Fi Direct)",
-                        subtitle = "Send messages & files locally with zero internet",
+                        title = strings.wifiDirectTitle,
+                        subtitle = strings.wifiDirectSubtitle,
                         testTagName = "open_profile_wifi_direct_card",
                         onClick = onOpenWifiDirect
                     )
@@ -741,6 +759,26 @@ fun ProfileScreen(
                             }
                         }
                     }
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                    SettingsNavigationRow(
+                        icon = Icons.Default.CloudDownload,
+                        iconTint = Color(0xFF0284C7),
+                        title = strings.autoDownloadTitle,
+                        subtitle = strings.autoDownloadSubtitle,
+                        testTagName = "open_auto_download_card",
+                        onClick = { showAutoDownloadSheet = true }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                    SettingsNavigationRow(
+                        icon = Icons.Default.EnhancedEncryption,
+                        iconTint = Color(0xFF059669),
+                        title = strings.encryptedBackupTitle,
+                        subtitle = strings.encryptedBackupSubtitle,
+                        testTagName = "open_encrypted_backup_card",
+                        onClick = { showEncryptedBackupDialog = true }
+                    )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
                     SettingsNavigationRow(
@@ -995,6 +1033,51 @@ fun ProfileScreen(
             onBackupUpdated = { summary, _ -> backupSummary = summary },
             onFeedback = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
             onDismiss = { showBackupSheet = false }
+        )
+    }
+
+    if (showAutoDownloadSheet) {
+        com.example.ui.components.AutoDownloadSettingsSheet(
+            current = mediaConfig,
+            onSave = { updated ->
+                mediaPrefs.save(updated)
+                mediaConfig = updated
+                scope.launch { snackbarHostState.showSnackbar("Auto-download & voice DSP saved!") }
+            },
+            onDismiss = { showAutoDownloadSheet = false }
+        )
+    }
+
+    if (showEncryptedBackupDialog) {
+        com.example.ui.components.EncryptedBackupDialog(
+            onDismiss = { showEncryptedBackupDialog = false },
+            onCreateEncrypted = { pass ->
+                val repo = chatRepository
+                if (repo == null) {
+                    scope.launch { snackbarHostState.showSnackbar("Backup repository unavailable") }
+                    return@EncryptedBackupDialog
+                }
+                scope.launch {
+                    val res = backupManager.createEncryptedBackup(
+                        uid = user.uid,
+                        userName = displayName,
+                        gmailEmail = backupGmail,
+                        passphrase = pass,
+                        appearance = appearanceConfig,
+                        chats = chatsForBackup,
+                        chatRepository = repo
+                    )
+                    if (res.success) {
+                        backupSummary = backupManager.getLastBackupSummary()
+                        res.backupFile?.let { backupManager.shareBackupViaGmail(it, backupGmail) }
+                    }
+                    snackbarHostState.showSnackbar(res.message)
+                }
+            },
+            onPickEncryptedToRestore = { pass ->
+                pendingEncryptedRestorePass = pass
+                encryptedRestorePicker.launch(arrayOf("*/*"))
+            }
         )
     }
 

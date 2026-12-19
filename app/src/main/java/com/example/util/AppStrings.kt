@@ -78,7 +78,24 @@ data class AppStringsSet(
     val unreadBriefingTitle: String,
     val slashCommandsTitle: String,
     val storyReplyHint: String,
-    val markAllReadLabel: String
+    val markAllReadLabel: String,
+    // Complete production & Bengali localization keys
+    val granularPrivacyTitle: String,
+    val granularPrivacySubtitle: String,
+    val businessStudioTitle: String,
+    val wifiDirectTitle: String,
+    val wifiDirectSubtitle: String,
+    val autoDownloadTitle: String,
+    val autoDownloadSubtitle: String,
+    val encryptedBackupTitle: String,
+    val encryptedBackupSubtitle: String,
+    val noiseFilterTitle: String,
+    val reportLabel: String,
+    val cancelLabel: String,
+    val pdfReceiptLabel: String,
+    val myStickersTab: String,
+    val createStickerLabel: String,
+    val videoTrimTitle: String
 )
 
 val EnglishStrings = AppStringsSet(
@@ -153,7 +170,23 @@ val EnglishStrings = AppStringsSet(
     unreadBriefingTitle = "AI Daily Briefing",
     slashCommandsTitle = "Slash Commands",
     storyReplyHint = "Reply to story...",
-    markAllReadLabel = "Mark all read"
+    markAllReadLabel = "Mark all read",
+    granularPrivacyTitle = "Granular Privacy Rules",
+    granularPrivacySubtitle = "Who sees Last Seen, DP, Bio & Status",
+    businessStudioTitle = "Business & Creator Studio",
+    wifiDirectTitle = "Nearby Offline Chat (Wi-Fi Direct)",
+    wifiDirectSubtitle = "Send messages & files locally with zero internet",
+    autoDownloadTitle = "Auto-Download & Voice DSP",
+    autoDownloadSubtitle = "Wi-Fi / Mobile rules, cache limit & noise filter",
+    encryptedBackupTitle = "Encrypted Backup (AES-256)",
+    encryptedBackupSubtitle = "Password-locked local & cloud backup archive",
+    noiseFilterTitle = "Voice Noise Suppression",
+    reportLabel = "Report",
+    cancelLabel = "Cancel",
+    pdfReceiptLabel = "PDF Receipt",
+    myStickersTab = "My Stickers",
+    createStickerLabel = "Create Sticker",
+    videoTrimTitle = "Trim, Mute & GIF Clip"
 )
 
 val BengaliStrings = AppStringsSet(
@@ -228,7 +261,23 @@ val BengaliStrings = AppStringsSet(
     unreadBriefingTitle = "AI ডেইলি ব্রিফিং",
     slashCommandsTitle = "স্ল্যাশ কমান্ড",
     storyReplyHint = "স্ট্যাটাসে রিপ্লাই লিখুন...",
-    markAllReadLabel = "সবগুলো সিন করুন"
+    markAllReadLabel = "সবগুলো সিন করুন",
+    granularPrivacyTitle = "প্রাইভেসি কন্ট্রোল রুলস",
+    granularPrivacySubtitle = "কে Last Seen, DP, Bio ও Status দেখবে ঠিক করুন",
+    businessStudioTitle = "বিজনেস ও ক্রিয়েটর স্টুডিও",
+    wifiDirectTitle = "অফলাইন লোকাল চ্যাট (Wi-Fi Direct)",
+    wifiDirectSubtitle = "ইন্টারনেট ছাড়াই কাছের বন্ধুর সাথে মেসেজ ও ফাইল পাঠান",
+    autoDownloadTitle = "অটো-ডাউনলোড ও নয়েজ ফিল্টার",
+    autoDownloadSubtitle = "Wi-Fi / মোবাইল ডেটা, ক্যাশ লিমিট ও ভয়েস DSP",
+    encryptedBackupTitle = "পাসওয়ার্ড-লকড ব্যাকআপ (AES-256)",
+    encryptedBackupSubtitle = "এনক্রিপ্টেড লোকাল ও ক্লাউড চ্যাট ব্যাকআপ",
+    noiseFilterTitle = "ভয়েস নয়েজ সাপ্রেশন",
+    reportLabel = "রিপোর্ট",
+    cancelLabel = "বাতিল",
+    pdfReceiptLabel = "PDF রিসিপ্ট",
+    myStickersTab = "আমার স্টিকার",
+    createStickerLabel = "স্টিকার বানান",
+    videoTrimTitle = "ভিডিও ট্রিম, মিউট ও GIF"
 )
 
 val LocalAppStrings = staticCompositionLocalOf { EnglishStrings }

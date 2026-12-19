@@ -19,6 +19,15 @@ interface ChatCacheDao {
     @Query("SELECT * FROM cached_messages WHERE chatId = :chatId ORDER BY timestampMs ASC")
     suspend fun getMessagesForChat(chatId: String): List<CachedMessageEntity>
 
+    @Query("SELECT * FROM cached_messages WHERE chatId = :chatId ORDER BY timestampMs DESC LIMIT :limit OFFSET :offset")
+    suspend fun getMessagesPaged(chatId: String, limit: Int, offset: Int): List<CachedMessageEntity>
+
+    @Query("SELECT * FROM cached_messages WHERE LOWER(payloadJson) LIKE '%' || LOWER(:query) || '%' ORDER BY timestampMs DESC LIMIT 60")
+    suspend fun searchMessagesOffline(query: String): List<CachedMessageEntity>
+
+    @Query("SELECT COUNT(*) FROM cached_messages")
+    suspend fun countCachedMessages(): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMessages(messages: List<CachedMessageEntity>)
 
