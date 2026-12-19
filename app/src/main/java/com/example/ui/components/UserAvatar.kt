@@ -1,5 +1,11 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,7 +34,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -187,16 +195,79 @@ fun UserAvatar(
             }
         }
 
-        if (isOnline && !isGroup && !isAi && !isVault) {
+        if (isAi) {
+            val aiPulse by rememberInfiniteTransition(label = "ai_ring").animateFloat(
+                initialValue = 0.96f,
+                targetValue = 1.06f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(1600, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "ai_scale"
+            )
             Box(
                 modifier = Modifier
-                    .size((size * 0.28f).coerceAtLeast(10.dp))
-                    .align(Alignment.BottomEnd)
-                    .offset(x = (-1).dp, y = (-1).dp)
-                    .clip(CircleShape)
-                    .background(chatColors.onlineIndicator)
-                    .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                    .matchParentSize()
+                    .scale(aiPulse)
+                    .border(
+                        width = 1.8.dp,
+                        brush = Brush.sweepGradient(
+                            listOf(
+                                Color(0xFF38BDF8),
+                                Color(0xFFA855F7),
+                                Color(0xFF22D3EE),
+                                Color(0xFF38BDF8)
+                            )
+                        ),
+                        shape = CircleShape
+                    )
             )
+        }
+
+        if (isOnline && !isGroup && !isAi && !isVault) {
+            val pulseTransition = rememberInfiniteTransition(label = "online_pulse")
+            val pulseScale by pulseTransition.animateFloat(
+                initialValue = 1.0f,
+                targetValue = 1.55f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(1400, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "online_scale"
+            )
+            val pulseAlpha by pulseTransition.animateFloat(
+                initialValue = 0.65f,
+                targetValue = 0f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(1400, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "online_alpha"
+            )
+            val dotSize = (size * 0.28f).coerceAtLeast(10.dp)
+            Box(
+                modifier = Modifier
+                    .size(dotSize)
+                    .align(Alignment.BottomEnd)
+                    .offset(x = (-1).dp, y = (-1).dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .scale(pulseScale)
+                        .alpha(pulseAlpha)
+                        .clip(CircleShape)
+                        .background(chatColors.onlineIndicator)
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clip(CircleShape)
+                        .background(chatColors.onlineIndicator)
+                        .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                )
+            }
         }
     }
 }

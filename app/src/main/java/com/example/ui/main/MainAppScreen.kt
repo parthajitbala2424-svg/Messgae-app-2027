@@ -16,6 +16,15 @@ import com.example.R
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,10 +42,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -131,6 +143,7 @@ fun MainAppScreen(
     onConsumeDeepLinkChat: () -> Unit = {},
     deepLinkCallId: String? = null,
     onConsumeDeepLinkCall: () -> Unit = {},
+    onScreenSecurityChanged: (Boolean) -> Unit = {},
     onSignOut: () -> Unit
 ) {
     var currentScreen by remember { mutableStateOf<Screen>(Screen.MainNav) }
@@ -183,9 +196,43 @@ fun MainAppScreen(
     var isDecoyMode by remember { mutableStateOf(false) }
     var lockedChatIds by remember { mutableStateOf(appLockPrefs.getLockedChatIds()) }
     var appLanguage by remember { mutableStateOf(appLockPrefs.getAppLanguage()) }
+    var isScreenSecurityEnabled by remember { mutableStateOf(appLockPrefs.isScreenSecurityEnabled()) }
+    var isIncognitoPreviewEnabled by remember { mutableStateOf(appLockPrefs.isIncognitoPreviewEnabled()) }
+    var isFocusModeEnabled by remember { mutableStateOf(appLockPrefs.isFocusModeEnabled()) }
     var isAppUnlocked by remember { mutableStateOf(!appLockPrefs.isLockEnabled()) }
     var lastBackgroundMs by remember { mutableLongStateOf(0L) }
     var pendingUnlockChat by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    val toggleIncognitoPreview: () -> Unit = {
+        val next = !isIncognitoPreviewEnabled
+        isIncognitoPreviewEnabled = next
+        appLockPrefs.setIncognitoPreviewEnabled(next)
+        scope.launch {
+            snackbarHostState.showSnackbar(
+                if (next) "Incognito previews ON (snippets hidden)" else "Incognito previews OFF"
+            )
+        }
+    }
+    val toggleFocusMode: () -> Unit = {
+        val next = !isFocusModeEnabled
+        isFocusModeEnabled = next
+        appLockPrefs.setFocusModeEnabled(next)
+        scope.launch {
+            snackbarHostState.showSnackbar(
+                if (next) "Focus Mode ON (Chimes & floating alerts silenced)" else "Focus Mode OFF"
+            )
+        }
+    }
+    val updateScreenSecurity: (Boolean) -> Unit = { enabled ->
+        isScreenSecurityEnabled = enabled
+        appLockPrefs.setScreenSecurityEnabled(enabled)
+        onScreenSecurityChanged(enabled)
+        scope.launch {
+            snackbarHostState.showSnackbar(
+                if (enabled) "Screen Shield ON (Screenshots blocked)" else "Screen Shield OFF"
+            )
+        }
+    }
 
     val cacheRepo = remember { ChatCacheRepository(context) }
     var deviceSessions by remember { mutableStateOf<List<DeviceSession>>(emptyList()) }
@@ -418,7 +465,7 @@ fun MainAppScreen(
                 val isMuted = currentUserId in chat.mutedBy
                 val fromOther = chat.lastSenderId.isNotBlank() && chat.lastSenderId != currentUserId
 
-                if (updatedMs > prevMs && unread > 0 && !isMuted && fromOther && chat.id != openRoomId) {
+                if (!isFocusModeEnabled && updatedMs > prevMs && unread > 0 && !isMuted && fromOther && chat.id != openRoomId) {
                     if (notifConfig.sendReceiveSfxEnabled) {
                         SoundEffectsEngine.playNotificationChime(
                             context = context,
@@ -436,10 +483,15 @@ fun MainAppScreen(
                         val otherUid = chat.participants.firstOrNull { it != currentUserId }
                         val livePhoto = otherUid?.let { uid -> allUsers.firstOrNull { it.uid == uid }?.photoUrl?.takeIf { it.isNotBlank() } }
                         val photo = if (!chat.group && !chat.aiChat && otherUid != null) (livePhoto ?: chat.participantPhotos[otherUid] ?: "") else ""
+                        val bannerPreview = when {
+                            !notifConfig.showMessagePreviewInNotif -> "New message received"
+                            isIncognitoPreviewEnabled && !chat.aiChat -> stringsForCode(appLanguage).hiddenPreviewLabel
+                            else -> chat.lastMessage
+                        }
                         floatingBanner = InAppNotificationBannerData(
                             chatId = chat.id,
                             chatTitle = title,
-                            preview = if (notifConfig.showMessagePreviewInNotif) chat.lastMessage else "New message received",
+                            preview = bannerPreview,
                             senderPhoto = photo
                         )
                     }
@@ -778,7 +830,23 @@ fun MainAppScreen(
     CompositionLocalProvider(LocalAppStrings provides localizedStrings) {
     val strings = LocalAppStrings.current
     Box(modifier = Modifier.fillMaxSize()) {
-        when (val screen = currentScreen) {
+        AnimatedContent(
+            targetState = currentScreen,
+            contentKey = { it is Screen.Room },
+            transitionSpec = {
+                if (targetState is Screen.Room && initialState is Screen.MainNav) {
+                    (slideInHorizontally(tween(240)) { it / 3 } + fadeIn(tween(220))) togetherWith
+                        (slideOutHorizontally(tween(220)) { -it / 5 } + fadeOut(tween(180)))
+                } else if (targetState is Screen.MainNav && initialState is Screen.Room) {
+                    (slideInHorizontally(tween(220)) { -it / 5 } + fadeIn(tween(200))) togetherWith
+                        (slideOutHorizontally(tween(240)) { it / 3 } + fadeOut(tween(180)))
+                } else {
+                    fadeIn(tween(180)) togetherWith fadeOut(tween(180))
+                }
+            },
+            label = "main_screen_nav"
+        ) { screen ->
+        when (screen) {
             is Screen.Room -> {
                 val otherUid = activeChatThread?.participants?.firstOrNull { it != currentUserId }
                 val isOtherOnline = otherUid != null && allUsers.any { it.uid == otherUid && it.online }
@@ -877,10 +945,12 @@ fun MainAppScreen(
                         )
                     },
                     onTranslateMessage = { txt -> chatRepository.translateMessageWithAi(txt) },
+                    onTranslateToLanguage = { txt, lang -> chatRepository.translateToLanguageWithAi(txt, lang) },
                     onRewriteTone = { draft, tone -> chatRepository.rewriteMessageToneWithAi(draft, tone) },
                     onSummarizeChat = { msgs -> chatRepository.summarizeChatWithAi(msgs) },
                     onGenerateSmartReplies = { txt -> chatRepository.generateSmartReplies(txt) },
                     onGenerateAiImage = { prompt -> chatRepository.generateAiImageWithGemini(prompt) },
+                    onAskCopilot = { q -> chatRepository.askCopilotWithAi(q) },
                     readReceiptsEnabled = readReceiptsEnabled,
                     onToggleReadReceipts = toggleReadReceiptsQuick,
                     onOpenThemeStudio = { showThemeStudio = true },
@@ -1001,7 +1071,14 @@ fun MainAppScreen(
 
                     val tabContent: @Composable (Modifier) -> Unit = { contentMod ->
                         Box(modifier = contentMod) {
-                            when (selectedTab) {
+                            AnimatedContent(
+                                targetState = selectedTab,
+                                transitionSpec = {
+                                    fadeIn(tween(190)) togetherWith fadeOut(tween(150))
+                                },
+                                label = "main_tab_nav"
+                            ) { activeTab ->
+                            when (activeTab) {
                                 0 -> ChatListScreen(
                                     currentUserId = currentUserId,
                                     chats = chats,
@@ -1071,7 +1148,38 @@ fun MainAppScreen(
                                             scope.launch { snackbarHostState.showSnackbar(msg) }
                                         }
                                     },
-                                    draftsMap = draftsMap
+                                    draftsMap = draftsMap,
+                                    incognitoPreviewEnabled = isIncognitoPreviewEnabled,
+                                    onToggleIncognitoPreview = toggleIncognitoPreview,
+                                    isFocusModeEnabled = isFocusModeEnabled,
+                                    onToggleFocusMode = toggleFocusMode,
+                                    onGenerateUnreadBriefing = {
+                                        val unreadLines = chats.filter {
+                                            currentUserId !in it.archivedBy && (it.unreadCounts[currentUserId] ?: 0) > 0
+                                        }.map { c ->
+                                            val title = when {
+                                                c.aiChat -> "ChatWave AI"
+                                                c.savedVault -> "Saved Vault"
+                                                c.group -> c.groupName.ifBlank { "Group Chat" }
+                                                else -> c.participantNames.entries.firstOrNull { it.key != currentUserId }?.value ?: "Chat"
+                                            }
+                                            val cnt = c.unreadCounts[currentUserId] ?: 0
+                                            val snippet = if (isIncognitoPreviewEnabled && !c.aiChat) "(private message)" else c.lastMessage.take(120)
+                                            "$title ($cnt unread): $snippet"
+                                        }
+                                        chatRepository.summarizeUnreadBriefingWithAi(
+                                            unreadSummaryLines = unreadLines,
+                                            preferBengali = appLanguage == "bn"
+                                        )
+                                    },
+                                    onMarkAllRead = {
+                                        val unreadChats = chats.filter {
+                                            currentUserId !in it.archivedBy && (it.unreadCounts[currentUserId] ?: 0) > 0
+                                        }
+                                        unreadChats.forEach { c ->
+                                            chatRepository.markChatAsRead(c.id, currentUserId, emptyList(), sendReadReceipt = readReceiptsEnabled)
+                                        }
+                                    }
                                 )
                                 1 -> ChannelsScreen(
                                     currentUser = fallbackProfile,
@@ -1112,6 +1220,27 @@ fun MainAppScreen(
                                     },
                                     onMarkViewed = { statusId -> chatRepository.markStatusViewed(statusId, currentUserId) },
                                     onDeleteStatus = { statusId -> chatRepository.deleteStatusStory(statusId) },
+                                    onReplyToStory = { targetUserId, targetUserName, storySummary, replyText ->
+                                        val targetProfile = allUsers.firstOrNull { it.uid == targetUserId }
+                                            ?: UserProfile(uid = targetUserId, name = targetUserName)
+                                        val dmChatId = chatRepository.getOrCreateChat(fallbackProfile, targetProfile)
+                                        chatRepository.sendMessage(
+                                            chatId = dmChatId,
+                                            senderId = currentUserId,
+                                            senderName = currentUserName,
+                                            text = "💬 Story Reply (\"$storySummary\"): $replyText",
+                                            fileData = "",
+                                            fileName = "",
+                                            fileType = "text",
+                                            fileSize = 0L,
+                                            audioDurationSec = 0,
+                                            replyTo = null,
+                                            forwarded = false
+                                        )
+                                        if (!isFocusModeEnabled) {
+                                            SoundEffectsEngine.playMessageSent(notifConfig.sendReceiveSfxEnabled)
+                                        }
+                                    },
                                     compressImage = { uri -> chatRepository.compressImageToBase64(context, uri) }
                                 )
                                 3 -> ContactsScreen(
@@ -1177,6 +1306,12 @@ fun MainAppScreen(
                                             isAppUnlocked = false
                                         }
                                     },
+                                    isScreenSecurityEnabled = isScreenSecurityEnabled,
+                                    onToggleScreenSecurity = updateScreenSecurity,
+                                    isIncognitoPreviewEnabled = isIncognitoPreviewEnabled,
+                                    onToggleIncognitoPreview = toggleIncognitoPreview,
+                                    isFocusModeEnabled = isFocusModeEnabled,
+                                    onToggleFocusMode = toggleFocusMode,
                                     appLanguage = appLanguage,
                                     onChangeLanguage = { lang ->
                                         appLockPrefs.setAppLanguage(lang)
@@ -1225,6 +1360,7 @@ fun MainAppScreen(
                                         }
                                     }
                                 )
+                            }
                             }
                         }
                     }
@@ -1353,6 +1489,7 @@ fun MainAppScreen(
                     }
                 }
             }
+        }
         }
 
         // Dynamic Floating In-App Alert Banner
@@ -1642,6 +1779,9 @@ fun MainAppScreen(
         AiCommandCenterSheet(
             onTranslateToLanguage = { text, lang -> chatRepository.translateToLanguageWithAi(text, lang) },
             onRewriteTone = { draft, tone -> chatRepository.rewriteMessageToneWithAi(draft, tone) },
+            onGenerateAiImage = { prompt -> chatRepository.generateAiImageWithGemini(prompt) },
+            onAskCopilot = { question -> chatRepository.askCopilotWithAi(question) },
+            onSaveImage = { b64, fname -> chatRepository.saveBase64ToDownloads(context, b64, fname, "image/jpeg") },
             onOpenAiChat = {
                 showAiStudio = false
                 scope.launch {
@@ -1745,8 +1885,22 @@ private fun DockNavItem(
     modifier: Modifier = Modifier,
     badgeCount: Int = 0
 ) {
-    val activeBg = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
-    val contentTint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    val haptics = LocalHapticFeedback.current
+    val activeBg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        animationSpec = tween(200),
+        label = "dock_bg"
+    )
+    val contentTint by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(200),
+        label = "dock_tint"
+    )
+    val iconScale by animateFloatAsState(
+        targetValue = if (selected) 1.12f else 1.0f,
+        animationSpec = tween(200),
+        label = "dock_scale"
+    )
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1755,7 +1909,10 @@ private fun DockNavItem(
             .heightIn(min = 50.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(activeBg)
-            .clickable(onClick = onClick)
+            .clickable {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
             .padding(vertical = 5.dp, horizontal = 2.dp)
     ) {
         BadgedBox(
@@ -1775,7 +1932,9 @@ private fun DockNavItem(
                 imageVector = icon,
                 contentDescription = label,
                 tint = contentTint,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier
+                    .size(22.dp)
+                    .scale(iconScale)
             )
         }
         Spacer(modifier = Modifier.height(2.dp))

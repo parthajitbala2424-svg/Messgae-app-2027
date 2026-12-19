@@ -1,5 +1,7 @@
 package com.example.ui.chat
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -10,8 +12,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -22,7 +26,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,7 +98,13 @@ fun ChatListScreen(
     lockedChatIds: Set<String> = emptySet(),
     isDecoyMode: Boolean = false,
     onToggleChatLock: (String) -> Unit = {},
-    draftsMap: Map<String, String> = emptyMap()
+    draftsMap: Map<String, String> = emptyMap(),
+    incognitoPreviewEnabled: Boolean = false,
+    onToggleIncognitoPreview: () -> Unit = {},
+    isFocusModeEnabled: Boolean = false,
+    onToggleFocusMode: () -> Unit = {},
+    onGenerateUnreadBriefing: suspend () -> String = { "" },
+    onMarkAllRead: suspend () -> Unit = {}
 ) {
     var searchFilter by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
@@ -101,11 +113,20 @@ fun ChatListScreen(
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf("") }
     var newFolderChatIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedChatIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBriefingDialog by remember { mutableStateOf(false) }
+    var briefingText by remember { mutableStateOf("") }
+    var isLoadingBriefing by remember { mutableStateOf(false) }
 
     var showNewChatDialog by remember { mutableStateOf(false) }
     var showGroupDialog by remember { mutableStateOf(false) }
     var showHeaderHubMenu by remember { mutableStateOf(false) }
+    var isFabMenuOpen by remember { mutableStateOf(false) }
     var actionTargetChat by remember { mutableStateOf<Pair<ChatThread, String>?>(null) }
+
+    if (selectedChatIds.isNotEmpty()) {
+        BackHandler { selectedChatIds = emptySet() }
+    }
 
     var dialogSearchQuery by remember { mutableStateOf("") }
     var dialogResults by remember { mutableStateOf<List<UserProfile>>(emptyList()) }
@@ -117,6 +138,7 @@ fun ChatListScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val chatColors = LocalChatWaveColors.current
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val downloadState by InAppUpdateDownloader.state.collectAsState()
 
     LaunchedEffect(availableUpdate?.versionName) {
@@ -181,7 +203,78 @@ fun ChatListScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            if (isSearchActive) {
+            if (selectedChatIds.isNotEmpty()) {
+                val selectedChatsSnapshot = chats.filter { it.id in selectedChatIds }
+                ChatWaveMainHeader(
+                    title = "${selectedChatIds.size} selected",
+                    subtitle = "Tap chats to toggle • Batch actions",
+                    navigationIcon = {
+                        HeaderFrostedIconButton(
+                            onClick = { selectedChatIds = emptySet() },
+                            contentDescription = "Exit multi-select"
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Close")
+                        }
+                    },
+                    actions = {
+                        HeaderFrostedIconButton(
+                            onClick = {
+                                val targets = selectedChatsSnapshot
+                                selectedChatIds = emptySet()
+                                scope.launch {
+                                    val allPinned = targets.all { currentUserId in it.pinnedBy }
+                                    targets.forEach { onTogglePinChat(it.id, allPinned) }
+                                    snackbarHostState.showSnackbar(if (allPinned) "Unpinned ${targets.size} chats" else "Pinned ${targets.size} chats")
+                                }
+                            },
+                            contentDescription = "Pin or unpin selected"
+                        ) {
+                            Icon(Icons.Default.PushPin, contentDescription = "Pin selected")
+                        }
+                        HeaderFrostedIconButton(
+                            onClick = {
+                                val targets = selectedChatsSnapshot
+                                selectedChatIds = emptySet()
+                                scope.launch {
+                                    targets.forEach { onMarkChatRead(it.id) }
+                                    snackbarHostState.showSnackbar("Marked ${targets.size} chats read")
+                                }
+                            },
+                            contentDescription = "Mark selected read"
+                        ) {
+                            Icon(Icons.Default.DoneAll, contentDescription = "Mark read")
+                        }
+                        HeaderFrostedIconButton(
+                            onClick = {
+                                val targets = selectedChatsSnapshot
+                                selectedChatIds = emptySet()
+                                scope.launch {
+                                    val allMuted = targets.all { currentUserId in it.mutedBy }
+                                    targets.forEach { onToggleMuteChat(it.id, allMuted) }
+                                    snackbarHostState.showSnackbar(if (allMuted) "Unmuted ${targets.size} chats" else "Muted ${targets.size} chats")
+                                }
+                            },
+                            contentDescription = "Mute or unmute selected"
+                        ) {
+                            Icon(Icons.Default.NotificationsOff, contentDescription = "Mute selected")
+                        }
+                        HeaderFrostedIconButton(
+                            onClick = {
+                                val targets = selectedChatsSnapshot
+                                selectedChatIds = emptySet()
+                                scope.launch {
+                                    val allArchived = targets.all { currentUserId in it.archivedBy }
+                                    targets.forEach { onToggleArchiveChat(it.id, allArchived) }
+                                    snackbarHostState.showSnackbar(if (allArchived) "Unarchived ${targets.size} chats" else "Archived ${targets.size} chats")
+                                }
+                            },
+                            contentDescription = "Archive or unarchive selected"
+                        ) {
+                            Icon(Icons.Default.Archive, contentDescription = "Archive selected")
+                        }
+                    }
+                )
+            } else if (isSearchActive) {
                 ChatWaveMainHeader(
                     title = "Search Chats",
                     navigationIcon = {
@@ -222,10 +315,16 @@ fun ChatListScreen(
                 )
             } else {
                 val onlineCount = allUsers.count { it.online && it.showOnlineStatus }
+                val headerBadge = when {
+                    isFocusModeEnabled && !readReceiptsEnabled -> "Focus • Stealth"
+                    isFocusModeEnabled -> "Focus"
+                    !readReceiptsEnabled -> "Stealth"
+                    else -> null
+                }
                 ChatWaveMainHeader(
                     title = strings.appTitle,
                     subtitle = "$onlineCount online • ${if (unseenCount > 0) "$unseenCount unseen" else "All caught up"}",
-                    badgeText = if (!readReceiptsEnabled) "Stealth" else null,
+                    badgeText = headerBadge,
                     actions = {
                         HeaderFrostedIconButton(
                             onClick = { isSearchActive = true },
@@ -254,6 +353,11 @@ fun ChatListScreen(
                                 onDismissRequest = { showHeaderHubMenu = false }
                             ) {
                                 DropdownMenuItem(
+                                    text = { Text(strings.aiSuperStudioTitle) },
+                                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                    onClick = { showHeaderHubMenu = false; onOpenAiStudio() }
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Theme Studio") },
                                     leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null) },
                                     onClick = { showHeaderHubMenu = false; onOpenThemeStudio() }
@@ -279,6 +383,16 @@ fun ChatListScreen(
                                     onClick = { showHeaderHubMenu = false; onOpenWebLinks() }
                                 )
                                 DropdownMenuItem(
+                                    text = { Text(if (incognitoPreviewEnabled) "Show Chat Previews" else strings.incognitoPreviewTitle) },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (incognitoPreviewEnabled) Icons.Default.Visibility else Icons.Default.PrivacyTip,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = { showHeaderHubMenu = false; onToggleIncognitoPreview() }
+                                )
+                                DropdownMenuItem(
                                     text = { Text(if (readReceiptsEnabled) "Enable Stealth Unseen" else "Disable Stealth Mode") },
                                     leadingIcon = {
                                         Icon(
@@ -287,6 +401,17 @@ fun ChatListScreen(
                                         )
                                     },
                                     onClick = { showHeaderHubMenu = false; onToggleReadReceipts() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (isFocusModeEnabled) "Disable Focus Mode" else strings.focusModeTitle) },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.DoNotDisturbOn,
+                                            contentDescription = null,
+                                            tint = if (isFocusModeEnabled) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    onClick = { showHeaderHubMenu = false; onToggleFocusMode() }
                                 )
                                 DropdownMenuItem(
                                     text = { Text("App Updates & Sync") },
@@ -300,12 +425,94 @@ fun ChatListScreen(
             }
         },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { showNewChatDialog = true },
-                containerColor = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.testTag("new_chat_fab")
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(Icons.Default.AddComment, contentDescription = "New Chat", tint = MaterialTheme.colorScheme.onPrimary)
+                if (isFabMenuOpen) {
+                    SmallFloatingActionButton(
+                        onClick = { isFabMenuOpen = false; onStartAiChat() },
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.testTag("ai_assistant_card")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text(strings.quickAiLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    SmallFloatingActionButton(
+                        onClick = { isFabMenuOpen = false; onOpenMeetings() },
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.Groups, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text(strings.quickMeetingLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    SmallFloatingActionButton(
+                        onClick = { isFabMenuOpen = false; showGroupDialog = true },
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.GroupAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text(strings.newGroup, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    SmallFloatingActionButton(
+                        onClick = { isFabMenuOpen = false; showNewChatDialog = true },
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text(strings.newChat, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SmallFloatingActionButton(
+                        onClick = { isFabMenuOpen = !isFabMenuOpen },
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    ) {
+                        Icon(
+                            if (isFabMenuOpen) Icons.Default.Close else Icons.Default.Bolt,
+                            contentDescription = "Quick Actions"
+                        )
+                    }
+                    FloatingActionButton(
+                        onClick = {
+                            isFabMenuOpen = false
+                            showNewChatDialog = true
+                        },
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.testTag("new_chat_fab")
+                    ) {
+                        Icon(Icons.Default.AddComment, contentDescription = strings.newChat, tint = MaterialTheme.colorScheme.onPrimary)
+                    }
+                }
             }
         }
     ) { innerPadding ->
@@ -321,9 +528,85 @@ fun ChatListScreen(
                     .widthIn(max = 720.dp),
                 contentPadding = PaddingValues(bottom = 88.dp)
             ) {
-            // Futuristic Bento Pulse Strip (8:16 Safe)
-            item(key = "bento_pulse_strip") {
-                val activeOnline = allUsers.count { it.online && it.showOnlineStatus }
+            // Spotlight Omni-Search Bar & People Match when Search is active
+            if (isSearchActive && searchFilter.isNotBlank()) {
+                item(key = "spotlight_ai_search") {
+                    val qTrim = searchFilter.trim()
+                    val peopleMatches = remember(qTrim, allUsers) {
+                        val ql = qTrim.lowercase().removePrefix("@")
+                        allUsers.filter {
+                            it.name.lowercase().contains(ql) || it.username.lowercase().contains(ql)
+                        }.take(5)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    isSearchActive = false
+                                    onOpenAiStudio()
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Open ${strings.aiSuperStudioTitle}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "Translate, polish or generate AI art for \"$qTrim\"",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(Icons.Default.NorthEast, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            }
+                        }
+
+                        if (peopleMatches.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                items(peopleMatches, key = { "spot_${it.uid}" }) { person ->
+                                    AssistChip(
+                                        onClick = {
+                                            isSearchActive = false
+                                            searchFilter = ""
+                                            scope.launch { onStartDirectChat(person) }
+                                        },
+                                        leadingIcon = {
+                                            UserAvatar(
+                                                name = person.name.ifBlank { person.username },
+                                                photoUrl = person.photoUrl,
+                                                size = 24.dp,
+                                                isOnline = person.online
+                                            )
+                                        },
+                                        label = { Text(person.name.ifBlank { "@${person.username}" }) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Compact 4-Shortcut Action Strip (keeps chats immediately visible)
+            item(key = "quick_actions_strip") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -331,25 +614,32 @@ fun ChatListScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     BentoMetricPill(
-                        icon = Icons.Default.Bolt,
-                        value = "$activeOnline Online",
-                        accent = Color(0xFF10B981),
-                        onClick = { showNewChatDialog = true },
-                        modifier = Modifier.weight(1f)
-                    )
-                    BentoMetricPill(
-                        icon = if (readReceiptsEnabled) Icons.Default.DoneAll else Icons.Default.VisibilityOff,
-                        value = if (readReceiptsEnabled) "Seen ON" else "Stealth",
-                        accent = if (readReceiptsEnabled) MaterialTheme.colorScheme.primary else Color(0xFFA855F7),
-                        onClick = onToggleReadReceipts,
-                        modifier = Modifier.weight(1f)
+                        icon = Icons.Default.AutoAwesome,
+                        value = strings.quickAiLabel,
+                        accent = MaterialTheme.colorScheme.primary,
+                        onClick = onOpenAiStudio,
+                        modifier = Modifier.weight(1f).testTag("ai_assistant_quick_pill")
                     )
                     BentoMetricPill(
                         icon = Icons.Default.Groups,
-                        value = "Meetings",
+                        value = strings.quickMeetingLabel,
                         accent = Color(0xFF6366F1),
                         onClick = onOpenMeetings,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).testTag("quick_meetings_button")
+                    )
+                    BentoMetricPill(
+                        icon = Icons.Default.Bookmark,
+                        value = strings.quickSavedLabel,
+                        accent = Color(0xFF0EA5E9),
+                        onClick = onOpenSavedVault,
+                        modifier = Modifier.weight(1f).testTag("quick_saved_vault_button")
+                    )
+                    BentoMetricPill(
+                        icon = Icons.Default.QrCodeScanner,
+                        value = strings.quickQrScanLabel,
+                        accent = Color(0xFF10B981),
+                        onClick = onOpenQrScanner,
+                        modifier = Modifier.weight(1f).testTag("quick_qr_scan_button")
                     )
                 }
             }
@@ -436,77 +726,168 @@ fun ChatListScreen(
                 }
             }
 
-            // Stories & Active People Strip
-            if (storyUsers.isNotEmpty() || allUsers.any { it.online }) {
-                item {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        items(storyUsers, key = { "story_${it.id}" }) { story ->
-                            val seen = currentUserId in story.viewedBy
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
+            // Stories & Active People Strip (includes 1-tap Add Status bubble)
+            item(key = "stories_active_strip") {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item(key = "my_status_shortcut") {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .width(64.dp)
+                                .clickable { onOpenStatusTab() }
+                        ) {
+                            Box(
                                 modifier = Modifier
-                                    .width(64.dp)
-                                    .clickable { onOpenStatusTab() }
+                                    .size(54.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .border(
-                                            width = 2.5.dp,
-                                            brush = if (seen) {
-                                                Brush.linearGradient(listOf(MaterialTheme.colorScheme.outline, MaterialTheme.colorScheme.outline))
-                                            } else {
-                                                Brush.linearGradient(listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd))
-                                            },
-                                            shape = CircleShape
-                                        )
-                                        .padding(3.dp)
-                                ) {
-                                    val storyLivePhoto = usersById[story.userId]?.photoUrl?.takeIf { it.isNotBlank() } ?: story.userPhoto
-                                    UserAvatar(
-                                        name = story.userName,
-                                        photoUrl = storyLivePhoto,
-                                        size = 50.dp
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = story.userName.substringBefore(" "),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                Icon(
+                                    Icons.Default.AddCircle,
+                                    contentDescription = strings.yourStatusLabel,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(28.dp)
                                 )
                             }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = strings.yourStatusLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        items(allUsers.filter { u -> u.online && storyUsers.none { it.userId == u.uid } }.take(8), key = { "online_${it.uid}" }) { onlineUser ->
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                    }
+                    items(storyUsers, key = { "story_${it.id}" }) { story ->
+                        val seen = currentUserId in story.viewedBy
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .width(64.dp)
+                                .clickable { onOpenStatusTab() }
+                        ) {
+                            Box(
                                 modifier = Modifier
-                                    .width(64.dp)
-                                    .clickable { scope.launch { onStartDirectChat(onlineUser) } }
+                                    .border(
+                                        width = 2.5.dp,
+                                        brush = if (seen) {
+                                            Brush.linearGradient(listOf(MaterialTheme.colorScheme.outline, MaterialTheme.colorScheme.outline))
+                                        } else {
+                                            Brush.linearGradient(listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd))
+                                        },
+                                        shape = CircleShape
+                                    )
+                                    .padding(3.dp)
                             ) {
+                                val storyLivePhoto = usersById[story.userId]?.photoUrl?.takeIf { it.isNotBlank() } ?: story.userPhoto
                                 UserAvatar(
-                                    name = onlineUser.name.ifBlank { onlineUser.username },
-                                    photoUrl = onlineUser.photoUrl,
-                                    size = 54.dp,
-                                    isOnline = true
+                                    name = story.userName,
+                                    photoUrl = storyLivePhoto,
+                                    size = 48.dp
                                 )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = onlineUser.name.substringBefore(" ").ifBlank { onlineUser.username },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = story.userName.substringBefore(" "),
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    items(allUsers.filter { u -> u.online && storyUsers.none { it.userId == u.uid } }.take(8), key = { "online_${it.uid}" }) { onlineUser ->
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .width(64.dp)
+                                .clickable { scope.launch { onStartDirectChat(onlineUser) } }
+                        ) {
+                            UserAvatar(
+                                name = onlineUser.name.ifBlank { onlineUser.username },
+                                photoUrl = onlineUser.photoUrl,
+                                size = 54.dp,
+                                isOnline = true
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = onlineUser.name.substringBefore(" ").ifBlank { onlineUser.username },
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (unseenCount > 0 && selectedChatIds.isEmpty()) {
+                item(key = "unread_briefing_bar") {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                            .testTag("unread_briefing_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "$unseenCount unread",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilledTonalButton(
+                                onClick = {
+                                    showBriefingDialog = true
+                                    isLoadingBriefing = true
+                                    briefingText = ""
+                                    scope.launch {
+                                        briefingText = onGenerateUnreadBriefing()
+                                        isLoadingBriefing = false
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.height(48.dp)
+                            ) {
+                                Text(strings.unreadBriefingTitle, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            }
+                            TextButton(
+                                onClick = {
+                                    scope.launch {
+                                        onMarkAllRead()
+                                        snackbarHostState.showSnackbar("All chats marked read")
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                modifier = Modifier.height(48.dp)
+                            ) {
+                                Text(strings.markAllReadLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
                 }
             }
 
-            // Chat Folder Filter Chips
+            // Clean Chat Folder Filter Chips
             item {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
@@ -516,10 +897,17 @@ fun ChatListScreen(
                         if (folder == ChatFolder.ARCHIVED && archivedCount == 0 && selectedFolder != ChatFolder.ARCHIVED) {
                             return@items
                         }
+                        val baseLabel = when (folder) {
+                            ChatFolder.ALL -> strings.folderAll
+                            ChatFolder.UNREAD -> strings.folderUnread
+                            ChatFolder.GROUPS -> strings.folderGroups
+                            ChatFolder.PINNED -> strings.folderPinned
+                            ChatFolder.ARCHIVED -> strings.folderArchived
+                        }
                         val label = when {
-                            folder == ChatFolder.ARCHIVED && archivedCount > 0 -> "Archived ($archivedCount)"
-                            folder == ChatFolder.UNREAD && unseenCount > 0 -> "Unseen ($unseenCount)"
-                            else -> folder.label
+                            folder == ChatFolder.ARCHIVED && archivedCount > 0 -> "$baseLabel ($archivedCount)"
+                            folder == ChatFolder.UNREAD && unseenCount > 0 -> "$baseLabel ($unseenCount)"
+                            else -> baseLabel
                         }
                         FilterChip(
                             selected = selectedCustomFolderId == null && selectedFolder == folder,
@@ -542,153 +930,7 @@ fun ChatListScreen(
                         AssistChip(
                             onClick = { showCreateFolderDialog = true },
                             leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            label = { Text("Folders") }
-                        )
-                    }
-                }
-            }
-
-            // Flagship Command Dock (Channels, Meetings, AI Studio, Saved Vault, WhatsApp, Instagram, Web Hub, SMS)
-            item {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    item {
-                        CommandDockTile(
-                            label = "Channels",
-                            icon = Icons.Default.Campaign,
-                            tint = Color(0xFF0EA5E9),
-                            tag = "quick_channels_button",
-                            onClick = onOpenChannels
-                        )
-                    }
-                    item {
-                        CommandDockTile(
-                            label = "Meeting",
-                            icon = Icons.Default.Groups,
-                            tint = Color(0xFF6366F1),
-                            tag = "quick_meetings_button",
-                            onClick = onOpenMeetings
-                        )
-                    }
-                    item {
-                        CommandDockTile(
-                            label = "AI Studio",
-                            icon = Icons.Default.Translate,
-                            tint = Color(0xFF8B5CF6),
-                            tag = "quick_ai_studio_button",
-                            onClick = onOpenAiStudio
-                        )
-                    }
-                    item {
-                        CommandDockTile(
-                            label = "Saved Vault",
-                            icon = Icons.Default.Bookmark,
-                            tint = Color(0xFF0EA5E9),
-                            tag = "quick_saved_vault_button",
-                            onClick = onOpenSavedVault
-                        )
-                    }
-                    item {
-                        CommandDockTile(
-                            label = "WhatsApp",
-                            icon = Icons.Default.Forum,
-                            tint = Color(0xFF128C7E),
-                            tag = "quick_whatsapp_button",
-                            onClick = { onOpenSocialBridge(ExternalChannel.WHATSAPP) }
-                        )
-                    }
-                    item {
-                        CommandDockTile(
-                            label = "Instagram",
-                            icon = Icons.Default.PhotoCamera,
-                            tint = Color(0xFFC13584),
-                            tag = "quick_instagram_button",
-                            onClick = { onOpenSocialBridge(ExternalChannel.INSTAGRAM) }
-                        )
-                    }
-                    item {
-                        CommandDockTile(
-                            label = "Web Hub",
-                            icon = Icons.Default.Language,
-                            tint = MaterialTheme.colorScheme.primary,
-                            tag = "quick_weblink_button",
-                            onClick = onOpenWebLinks
-                        )
-                    }
-                    item {
-                        CommandDockTile(
-                            label = "SMS",
-                            icon = Icons.Default.Sms,
-                            tint = Color(0xFF0284C7),
-                            tag = "quick_sms_button",
-                            onClick = { onOpenSocialBridge(ExternalChannel.SMS) }
-                        )
-                    }
-                }
-            }
-
-            // AI Copilot Gradient Banner
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(
-                                    chatColors.heroGradientStart.copy(alpha = 0.92f),
-                                    chatColors.heroGradientEnd.copy(alpha = 0.92f)
-                                )
-                            )
-                        )
-                        .clickable(onClick = onStartAiChat)
-                        .padding(16.dp)
-                        .testTag("ai_assistant_card")
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        UserAvatar(
-                            name = "ChatWave AI",
-                            isAi = true,
-                            size = 48.dp
-                        )
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "ChatWave AI Copilot",
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = Color.White.copy(alpha = 0.22f)
-                                ) {
-                                    Text(
-                                        text = "GEMINI",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "Ask anything, draft messages, or translate BN ↔ EN",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.9f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = null,
-                            tint = Color.White
+                            label = { Text("+") }
                         )
                     }
                 }
@@ -711,13 +953,13 @@ fun ChatListScreen(
                             )
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
-                                text = if (searchFilter.isBlank()) "No conversations in ${selectedFolder.label}" else "No matching chats",
+                                text = if (searchFilter.isBlank()) strings.noChatsTitle else "No matching chats",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Tap the chat icon below to start a conversation or create a group.",
+                                text = strings.noChatsSubtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -750,150 +992,250 @@ fun ChatListScreen(
                         chatTimeFmt.format(it)
                     } ?: ""
 
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (unread > 0) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
-                        } else {
-                            Color.Transparent
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .combinedClickable(
-                                onClick = { onChatClick(chat, displayName) },
-                                onLongClick = { actionTargetChat = Pair(chat, displayName) }
-                            )
+                    val isArchived = currentUserId in chat.archivedBy
+                    val latestIsPinned by rememberUpdatedState(isPinned)
+                    val latestIsArchived by rememberUpdatedState(isArchived)
+                    val isBatchSelected = chat.id in selectedChatIds
+                    val swipeState = rememberSwipeToDismissBoxState(
+                        confirmValueChange = { target ->
+                            when (target) {
+                                SwipeToDismissBoxValue.StartToEnd -> {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    val pinnedNow = latestIsPinned
+                                    scope.launch {
+                                        onTogglePinChat(chat.id, pinnedNow)
+                                        snackbarHostState.showSnackbar(if (pinnedNow) "Unpinned" else "Pinned to top")
+                                    }
+                                    false
+                                }
+                                SwipeToDismissBoxValue.EndToStart -> {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    val archivedNow = latestIsArchived
+                                    scope.launch {
+                                        onToggleArchiveChat(chat.id, archivedNow)
+                                        val res = snackbarHostState.showSnackbar(
+                                            message = if (archivedNow) "Unarchived $displayName" else "Archived $displayName",
+                                            actionLabel = "Undo",
+                                            duration = SnackbarDuration.Short
+                                        )
+                                        if (res == SnackbarResult.ActionPerformed) {
+                                            onToggleArchiveChat(chat.id, !archivedNow)
+                                        }
+                                    }
+                                    false
+                                }
+                                SwipeToDismissBoxValue.Settled -> false
+                            }
+                        }
+                    )
+
+                    SwipeToDismissBox(
+                        state = swipeState,
+                        gesturesEnabled = selectedChatIds.isEmpty(),
+                        backgroundContent = {
+                            val dir = swipeState.dismissDirection
+                            val bgColor = when (dir) {
+                                SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.primaryContainer
+                                SwipeToDismissBoxValue.EndToStart -> Color(0xFF0EA5E9).copy(alpha = 0.22f)
+                                SwipeToDismissBoxValue.Settled -> Color.Transparent
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(bgColor)
+                                    .padding(horizontal = 20.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = if (dir == SwipeToDismissBoxValue.StartToEnd) Arrangement.Start else Arrangement.End
+                            ) {
+                                if (dir == SwipeToDismissBoxValue.StartToEnd) {
+                                    Icon(Icons.Default.PushPin, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(if (isPinned) "Unpin" else "Pin", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                } else if (dir == SwipeToDismissBoxValue.EndToStart) {
+                                    Text(if (isArchived) "Unarchive" else "Archive", fontWeight = FontWeight.Bold, color = Color(0xFF0284C7))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(if (isArchived) Icons.Default.Unarchive else Icons.Default.Archive, contentDescription = null, tint = Color(0xFF0284C7))
+                                }
+                            }
+                        }
                     ) {
-                        Row(
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = when {
+                                isBatchSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                unread > 0 -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.26f)
+                                else -> MaterialTheme.colorScheme.surface
+                            },
+                            border = if (isBatchSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                        UserAvatar(
-                            name = displayName,
-                            photoUrl = photoUrl,
-                            size = 54.dp,
-                            isOnline = isOtherOnline,
-                            isGroup = chat.group,
-                            isAi = chat.aiChat,
-                            isVault = chat.savedVault
-                        )
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(
-                                        text = displayName,
-                                        fontWeight = FontWeight.Bold,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (isChatLocked) {
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Icon(
-                                            imageVector = Icons.Default.Lock,
-                                            contentDescription = "Locked Chat",
-                                            modifier = Modifier.size(14.dp),
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .combinedClickable(
+                                    onClick = {
+                                        if (selectedChatIds.isNotEmpty()) {
+                                            selectedChatIds = if (isBatchSelected) selectedChatIds - chat.id else selectedChatIds + chat.id
+                                        } else {
+                                            onChatClick(chat, displayName)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        if (selectedChatIds.isNotEmpty()) {
+                                            selectedChatIds = if (isBatchSelected) selectedChatIds - chat.id else selectedChatIds + chat.id
+                                        } else {
+                                            actionTargetChat = Pair(chat, displayName)
+                                        }
                                     }
-                                    if (isPinned) {
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Icon(
-                                            imageVector = Icons.Default.PushPin,
-                                            contentDescription = "Pinned",
-                                            modifier = Modifier.size(14.dp),
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                    if (isMuted) {
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Icon(
-                                            imageVector = Icons.Default.NotificationsOff,
-                                            contentDescription = "Muted",
-                                            modifier = Modifier.size(14.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = timeStr,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (unread > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
                                 )
-                            }
-                            Spacer(modifier = Modifier.height(4.dp))
+                        ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    if (!anyoneTyping && !isChatLocked && draftText.isBlank() && chat.lastSenderId == currentUserId && !chat.aiChat) {
-                                        val isSeenByPeer = chat.lastMessageReadBy.any { it != currentUserId && it != "chatwave_ai" }
-                                        Icon(
-                                            imageVector = if (isSeenByPeer) Icons.Default.DoneAll else Icons.Default.Done,
-                                            contentDescription = if (isSeenByPeer) "Seen" else "Sent / Unseen",
-                                            modifier = Modifier.size(15.dp),
-                                            tint = if (isSeenByPeer) chatColors.readTick else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                    }
-                                    Text(
-                                        text = when {
-                                            isChatLocked -> "🔒 Locked Chat • Tap to unlock"
-                                            anyoneTyping -> "typing..."
-                                            draftText.isNotBlank() -> "📝 Draft: $draftText"
-                                            chat.lastMessage.startsWith("e2ee:") -> "🔐 Encrypted Message"
-                                            else -> chat.lastMessage
-                                        },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = when {
-                                            anyoneTyping -> MaterialTheme.colorScheme.primary
-                                            !isChatLocked && draftText.isNotBlank() -> MaterialTheme.colorScheme.error
-                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        fontWeight = if (anyoneTyping || unread > 0 || (!isChatLocked && draftText.isNotBlank())) FontWeight.SemiBold else FontWeight.Normal,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                if (unread > 0) {
-                                    Spacer(modifier = Modifier.width(8.dp))
+                            Box(contentAlignment = Alignment.BottomEnd) {
+                                UserAvatar(
+                                    name = displayName,
+                                    photoUrl = photoUrl,
+                                    size = 54.dp,
+                                    isOnline = isOtherOnline,
+                                    isGroup = chat.group,
+                                    isAi = chat.aiChat,
+                                    isVault = chat.savedVault
+                                )
+                                if (isBatchSelected) {
                                     Box(
                                         modifier = Modifier
+                                            .size(22.dp)
                                             .clip(CircleShape)
-                                            .background(
-                                                if (isMuted) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary
-                                            )
-                                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                                            .background(MaterialTheme.colorScheme.primary)
+                                            .border(2.dp, MaterialTheme.colorScheme.surface, CircleShape),
                                         contentAlignment = Alignment.Center
                                     ) {
+                                        Icon(Icons.Default.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
                                         Text(
-                                            text = if (unread > 99) "99+" else unread.toString(),
-                                            color = Color.White,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold
+                                            text = displayName,
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
+                                        if (isChatLocked) {
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Icon(
+                                                imageVector = Icons.Default.Lock,
+                                                contentDescription = "Locked Chat",
+                                                modifier = Modifier.size(14.dp),
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        if (isPinned) {
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Icon(
+                                                imageVector = Icons.Default.PushPin,
+                                                contentDescription = "Pinned",
+                                                modifier = Modifier.size(14.dp),
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        if (isMuted) {
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Icon(
+                                                imageVector = Icons.Default.NotificationsOff,
+                                                contentDescription = "Muted",
+                                                modifier = Modifier.size(14.dp),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = timeStr,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (unread > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        val hideSnippet = incognitoPreviewEnabled && !chat.aiChat
+                                        if (!anyoneTyping && !isChatLocked && !hideSnippet && draftText.isBlank() && chat.lastSenderId == currentUserId && !chat.aiChat) {
+                                            val isSeenByPeer = chat.lastMessageReadBy.any { it != currentUserId && it != "chatwave_ai" }
+                                            Icon(
+                                                imageVector = if (isSeenByPeer) Icons.Default.DoneAll else Icons.Default.Done,
+                                                contentDescription = if (isSeenByPeer) "Seen" else "Sent / Unseen",
+                                                modifier = Modifier.size(15.dp),
+                                                tint = if (isSeenByPeer) chatColors.readTick else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                        }
+                                        Text(
+                                            text = when {
+                                                isChatLocked -> "🔒 Locked Chat • Tap to unlock"
+                                                anyoneTyping -> "typing..."
+                                                hideSnippet -> "🕶️ ${strings.hiddenPreviewLabel}"
+                                                draftText.isNotBlank() -> "📝 Draft: $draftText"
+                                                chat.lastMessage.startsWith("e2ee:") -> "🔐 Encrypted Message"
+                                                else -> chat.lastMessage
+                                            },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = when {
+                                                anyoneTyping -> MaterialTheme.colorScheme.primary
+                                                !isChatLocked && !hideSnippet && draftText.isNotBlank() -> MaterialTheme.colorScheme.error
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            fontWeight = if (anyoneTyping || unread > 0 || (!isChatLocked && !hideSnippet && draftText.isNotBlank())) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (unread > 0) {
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (isMuted) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary
+                                                )
+                                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = if (unread > 99) "99+" else unread.toString(),
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
+                        }
                     }
                     HorizontalDivider(
                         modifier = Modifier.padding(start = 84.dp, end = 16.dp),
@@ -905,7 +1247,7 @@ fun ChatListScreen(
         }
     }
 
-    // Long-Press Chat Management Options
+    // Sleek Long-Press Chat Action BottomSheet
     actionTargetChat?.let { (targetChat, title) ->
         val pinned = currentUserId in targetChat.pinnedBy
         val muted = currentUserId in targetChat.mutedBy
@@ -919,68 +1261,75 @@ fun ChatListScreen(
                 photoUrl = targetChat.participantPhotos[peerUid] ?: ""
             )
         } else null
+        val isLockedTarget = targetChat.id in lockedChatIds
 
-        AlertDialog(
-            onDismissRequest = { actionTargetChat = null },
-            title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            text = {
-                Column {
-                    if (peerUser != null) {
-                        ListItem(
-                            leadingContent = { Icon(Icons.Default.Call, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                            headlineContent = { Text("Voice Call") },
-                            modifier = Modifier.clickable {
+        ModalBottomSheet(onDismissRequest = { actionTargetChat = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    UserAvatar(
+                        name = title,
+                        photoUrl = peerUser?.photoUrl ?: "",
+                        size = 44.dp,
+                        isGroup = targetChat.group,
+                        isAi = targetChat.aiChat,
+                        isVault = targetChat.savedVault
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                if (peerUser != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = {
                                 actionTargetChat = null
                                 scope.launch { onStartCall(peerUser, "audio") }
-                            }
-                        )
-                        ListItem(
-                            leadingContent = { Icon(Icons.Default.Videocam, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                            headlineContent = { Text("Video Call") },
-                            modifier = Modifier.clickable {
+                            },
+                            modifier = Modifier.weight(1f).height(48.dp)
+                        ) {
+                            Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Voice Call")
+                        }
+                        FilledTonalButton(
+                            onClick = {
                                 actionTargetChat = null
                                 scope.launch { onStartCall(peerUser, "video") }
-                            }
-                        )
+                            },
+                            modifier = Modifier.weight(1f).height(48.dp)
+                        ) {
+                            Icon(Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Video Call")
+                        }
                     }
-                    ListItem(
-                        leadingContent = {
-                            Icon(
-                                if (readReceiptsEnabled) Icons.Default.VisibilityOff else Icons.Default.DoneAll,
-                                contentDescription = null
-                            )
-                        },
-                        headlineContent = {
-                            Text(if (readReceiptsEnabled) "Turn On Stealth Unseen Mode" else "Turn Off Stealth Mode (Send Seen)")
-                        },
-                        modifier = Modifier.clickable {
-                            actionTargetChat = null
-                            onToggleReadReceipts()
-                        }
-                    )
-                    ListItem(
-                        leadingContent = {
-                            Icon(
-                                if (isUnread) Icons.Default.MarkChatRead else Icons.Default.MarkChatUnread,
-                                contentDescription = null
-                            )
-                        },
-                        headlineContent = { Text(if (isUnread) "Mark as Seen / Read" else "Mark as Unseen") },
-                        modifier = Modifier.clickable {
-                            scope.launch {
-                                try {
-                                    if (isUnread) onMarkChatRead(targetChat.id) else onMarkChatUnread(targetChat.id)
-                                    actionTargetChat = null
-                                } catch (e: Exception) {
-                                    snackbarHostState.showSnackbar("Failed: ${e.localizedMessage}")
-                                }
-                            }
-                        }
-                    )
-                    ListItem(
-                        leadingContent = { Icon(Icons.Default.PushPin, contentDescription = null) },
-                        headlineContent = { Text(if (pinned) "Unpin Chat" else "Pin to Top") },
-                        modifier = Modifier.clickable {
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
                             scope.launch {
                                 try {
                                     onTogglePinChat(targetChat.id, pinned)
@@ -990,17 +1339,15 @@ fun ChatListScreen(
                                     snackbarHostState.showSnackbar("Failed: ${e.localizedMessage}")
                                 }
                             }
-                        }
-                    )
-                    ListItem(
-                        leadingContent = {
-                            Icon(
-                                if (muted) Icons.Default.Notifications else Icons.Default.NotificationsOff,
-                                contentDescription = null
-                            )
                         },
-                        headlineContent = { Text(if (muted) "Unmute Notifications" else "Mute Notifications") },
-                        modifier = Modifier.clickable {
+                        modifier = Modifier.weight(1f).height(48.dp)
+                    ) {
+                        Icon(Icons.Default.PushPin, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (pinned) "Unpin" else "Pin", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
                             scope.launch {
                                 try {
                                     onToggleMuteChat(targetChat.id, muted)
@@ -1010,40 +1357,66 @@ fun ChatListScreen(
                                     snackbarHostState.showSnackbar("Failed: ${e.localizedMessage}")
                                 }
                             }
-                        }
-                    )
-                    val isLockedTarget = targetChat.id in lockedChatIds
-                    ListItem(
-                        leadingContent = {
-                            Icon(
-                                if (isLockedTarget) Icons.Default.LockOpen else Icons.Default.Lock,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
                         },
-                        headlineContent = { Text(if (isLockedTarget) "Unlock Chat" else "Lock Chat") },
-                        modifier = Modifier.clickable {
+                        modifier = Modifier.weight(1f).height(48.dp)
+                    ) {
+                        Icon(if (muted) Icons.Default.Notifications else Icons.Default.NotificationsOff, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (muted) "Unmute" else "Mute", maxLines = 1)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                try {
+                                    if (isUnread) onMarkChatRead(targetChat.id) else onMarkChatUnread(targetChat.id)
+                                    actionTargetChat = null
+                                } catch (e: Exception) {
+                                    snackbarHostState.showSnackbar("Failed: ${e.localizedMessage}")
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f).height(48.dp)
+                    ) {
+                        Icon(if (isUnread) Icons.Default.MarkChatRead else Icons.Default.MarkChatUnread, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (isUnread) "Mark Read" else "Unread", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
                             actionTargetChat = null
                             onToggleChatLock(targetChat.id)
-                        }
-                    )
-                    ListItem(
-                        leadingContent = { Icon(Icons.Default.AddToHomeScreen, contentDescription = null) },
-                        headlineContent = { Text("Pin to Home Screen") },
-                        modifier = Modifier.clickable {
+                        },
+                        modifier = Modifier.weight(1f).height(48.dp)
+                    ) {
+                        Icon(if (isLockedTarget) Icons.Default.LockOpen else Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (isLockedTarget) "Unlock" else "Lock", maxLines = 1)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
                             actionTargetChat = null
                             onPinChatShortcut(targetChat, title)
-                        }
-                    )
-                    ListItem(
-                        leadingContent = {
-                            Icon(
-                                if (archived) Icons.Default.Unarchive else Icons.Default.Archive,
-                                contentDescription = null
-                            )
                         },
-                        headlineContent = { Text(if (archived) "Unarchive Chat" else "Archive Chat") },
-                        modifier = Modifier.clickable {
+                        modifier = Modifier.weight(1f).height(48.dp)
+                    ) {
+                        Icon(Icons.Default.AddToHomeScreen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Shortcut", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
                             scope.launch {
                                 try {
                                     onToggleArchiveChat(targetChat.id, archived)
@@ -1053,12 +1426,79 @@ fun ChatListScreen(
                                     snackbarHostState.showSnackbar("Failed: ${e.localizedMessage}")
                                 }
                             }
+                        },
+                        modifier = Modifier.weight(1f).height(48.dp)
+                    ) {
+                        Icon(if (archived) Icons.Default.Unarchive else Icons.Default.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (archived) "Unarchive" else "Archive", maxLines = 1)
+                    }
+                }
+
+                FilledTonalButton(
+                    onClick = {
+                        selectedChatIds = setOf(targetChat.id)
+                        actionTargetChat = null
+                    },
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
+                    Icon(Icons.Default.Checklist, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Select Multiple Chats", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+
+    if (showBriefingDialog) {
+        AlertDialog(
+            onDismissRequest = { showBriefingDialog = false },
+            icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text(strings.unreadBriefingTitle, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (isLoadingBriefing) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                            Text("Summarizing $unseenCount unread chats...", style = MaterialTheme.typography.bodyMedium)
                         }
-                    )
+                    } else {
+                        FormattedChatMessageContent(
+                            text = briefingText.ifBlank { "No unread messages found." },
+                            fontSizeSp = 14.5f,
+                            lineHeightSp = 21f
+                        )
+                    }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { actionTargetChat = null }) { Text("Close") }
+                Button(
+                    enabled = !isLoadingBriefing && unseenCount > 0,
+                    onClick = {
+                        showBriefingDialog = false
+                        scope.launch {
+                            onMarkAllRead()
+                            snackbarHostState.showSnackbar("All chats marked read")
+                        }
+                    }
+                ) {
+                    Text(strings.markAllReadLabel)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBriefingDialog = false }) {
+                    Text("Close")
+                }
             }
         )
     }
@@ -1347,7 +1787,7 @@ private fun BentoMetricPill(
         color = accent.copy(alpha = 0.12f),
         border = BorderStroke(1.dp, accent.copy(alpha = 0.25f)),
         modifier = modifier
-            .heightIn(min = 44.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
     ) {

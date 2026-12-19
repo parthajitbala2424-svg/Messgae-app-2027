@@ -16,11 +16,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -47,6 +50,8 @@ import com.example.ui.components.ChatWaveMainHeader
 import com.example.ui.components.HeaderFrostedIconButton
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.LocalChatWaveColors
+import com.example.util.LocalAppStrings
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
@@ -60,11 +65,13 @@ fun StatusScreen(
     onPostStatus: suspend (text: String, imageBase64: String, bgColorHex: Long) -> Unit,
     onMarkViewed: suspend (String) -> Unit,
     onDeleteStatus: suspend (String) -> Unit,
+    onReplyToStory: suspend (targetUserId: String, targetUserName: String, storySummary: String, replyText: String) -> Unit = { _, _, _, _ -> },
     compressImage: suspend (Uri) -> String?
 ) {
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val chatColors = LocalChatWaveColors.current
+    val strings = LocalAppStrings.current
 
     var showTextStatusDialog by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("") }
@@ -491,6 +498,28 @@ fun StatusScreen(
             allUsers.firstOrNull { it.uid == story.userId }?.photoUrl?.takeIf { it.isNotBlank() } ?: story.userPhoto
         }
         var viewerWidthPx by remember { mutableIntStateOf(1) }
+        var storyReplyText by remember(story.id) { mutableStateOf("") }
+        var storyProgress by remember(story.id) { mutableFloatStateOf(0f) }
+        var isStoryPaused by remember(story.id) { mutableStateOf(false) }
+        var isSendingStoryReply by remember(story.id) { mutableStateOf(false) }
+
+        LaunchedEffect(story.id, storyReplyText, isStoryPaused, isSendingStoryReply) {
+            while (!isStoryPaused && storyReplyText.isBlank() && !isSendingStoryReply && storyProgress < 1f) {
+                delay(50L)
+                storyProgress = (storyProgress + 0.01f).coerceAtMost(1f)
+            }
+            if (storyProgress >= 1f && !isStoryPaused && storyReplyText.isBlank() && !isSendingStoryReply) {
+                if (idx + 1 < stories.size) {
+                    val nextIdx = idx + 1
+                    activeStoryDeck = stories to nextIdx
+                    if (stories[nextIdx].userId != currentUser.uid) {
+                        onMarkViewed(stories[nextIdx].id)
+                    }
+                } else {
+                    activeStoryDeck = null
+                }
+            }
+        }
 
         Dialog(
             onDismissRequest = { activeStoryDeck = null },
@@ -542,7 +571,7 @@ fun StatusScreen(
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = if (story.imageData.isNotBlank()) Color.Black.copy(alpha = 0.58f) else Color.Transparent,
-                            modifier = if (story.imageData.isNotBlank()) Modifier.padding(bottom = 56.dp) else Modifier
+                            modifier = if (story.imageData.isNotBlank()) Modifier.padding(bottom = 124.dp) else Modifier
                         ) {
                             Text(
                                 text = story.text,
@@ -562,21 +591,31 @@ fun StatusScreen(
                         .statusBarsPadding()
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
-                    // Segmented Story Progress Bars
+                    // Animated Segmented Story Progress Bars
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         stories.forEachIndexed { barIdx, _ ->
+                            val fraction = when {
+                                barIdx < idx -> 1f
+                                barIdx == idx -> storyProgress.coerceIn(0f, 1f)
+                                else -> 0f
+                            }
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(3.dp)
+                                    .height(3.5.dp)
                                     .clip(RoundedCornerShape(2.dp))
-                                    .background(
-                                        if (barIdx <= idx) Color.White else Color.White.copy(alpha = 0.35f)
-                                    )
-                            )
+                                    .background(Color.White.copy(alpha = 0.32f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(fraction)
+                                        .background(Color.White)
+                                )
+                            }
                         }
                     }
                     Spacer(modifier = Modifier.height(10.dp))
@@ -598,6 +637,13 @@ fun StatusScreen(
                                 style = MaterialTheme.typography.labelSmall
                             )
                         }
+                        IconButton(onClick = { isStoryPaused = !isStoryPaused }) {
+                            Icon(
+                                imageVector = if (isStoryPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                contentDescription = if (isStoryPaused) "Resume story" else "Pause story",
+                                tint = Color.White
+                            )
+                        }
                         if (story.userId == currentUser.uid) {
                             IconButton(onClick = {
                                 scope.launch {
@@ -615,16 +661,106 @@ fun StatusScreen(
                     }
                 }
 
-                Row(
+                // Bottom Viewer Bar: Own views vs Interactive Reactions + Direct DM Reply
+                Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .imePadding()
+                        .pointerInput(Unit) { detectTapGestures { } }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Icon(Icons.Default.Visibility, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("${(story.viewedBy.size - 1).coerceAtLeast(0)} views • Tap sides to navigate", color = Color.White)
+                    if (story.userId != currentUser.uid) {
+                        val storySummary = story.text.ifBlank { "Photo Story" }.take(40)
+                        val sendReplyAction: (String) -> Unit = { payload ->
+                            if (payload.isNotBlank() && !isSendingStoryReply) {
+                                scope.launch {
+                                    isSendingStoryReply = true
+                                    try {
+                                        onReplyToStory(story.userId, story.userName, storySummary, payload.trim())
+                                        storyReplyText = ""
+                                        snackbarHostState.showSnackbar("Sent reply to ${story.userName}")
+                                    } catch (e: Exception) {
+                                        snackbarHostState.showSnackbar("Reply failed: ${e.localizedMessage}")
+                                    } finally {
+                                        isSendingStoryReply = false
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf("❤️", "🔥", "😂", "👏", "😍").forEach { emoji ->
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.45f),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .clickable { sendReplyAction(emoji) }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(emoji, style = MaterialTheme.typography.titleMedium)
+                                    }
+                                }
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(26.dp),
+                            color = Color.Black.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.30f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextField(
+                                    value = storyReplyText,
+                                    onValueChange = { storyReplyText = it },
+                                    placeholder = {
+                                        Text(strings.storyReplyHint, color = Color.White.copy(alpha = 0.72f))
+                                    },
+                                    singleLine = true,
+                                    colors = TextFieldDefaults.colors(
+                                        focusedContainerColor = Color.Transparent,
+                                        unfocusedContainerColor = Color.Transparent,
+                                        focusedTextColor = Color.White,
+                                        unfocusedTextColor = Color.White,
+                                        cursorColor = Color.White,
+                                        focusedIndicatorColor = Color.Transparent,
+                                        unfocusedIndicatorColor = Color.Transparent
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    enabled = storyReplyText.isNotBlank() && !isSendingStoryReply,
+                                    onClick = { sendReplyAction(storyReplyText) }
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = "Send story reply",
+                                        tint = if (storyReplyText.isNotBlank()) Color.White else Color.White.copy(alpha = 0.45f)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Visibility, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("${(story.viewedBy.size - 1).coerceAtLeast(0)} views • Tap sides to navigate", color = Color.White)
+                        }
+                    }
                 }
             }
         }

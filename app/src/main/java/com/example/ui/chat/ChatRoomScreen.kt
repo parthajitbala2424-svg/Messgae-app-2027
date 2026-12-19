@@ -50,9 +50,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -157,10 +159,12 @@ fun ChatRoomScreen(
     onDeleteMessage: suspend (messageId: String) -> Unit,
     onForwardMessage: suspend (targetChatId: String, msg: ChatMessage) -> Unit,
     onTranslateMessage: suspend (String) -> String,
+    onTranslateToLanguage: suspend (text: String, targetLang: String) -> String = { txt, _ -> onTranslateMessage(txt) },
     onRewriteTone: suspend (String, String) -> String,
     onSummarizeChat: suspend (List<ChatMessage>) -> String,
     onGenerateSmartReplies: suspend (String) -> List<String>,
     onGenerateAiImage: suspend (String) -> String? = { null },
+    onAskCopilot: suspend (String) -> String = { "" },
     readReceiptsEnabled: Boolean,
     onToggleReadReceipts: (Boolean) -> Unit = {},
     onOpenThemeStudio: () -> Unit,
@@ -190,10 +194,21 @@ fun ChatRoomScreen(
     readAttachment: suspend (Uri) -> FileAttachmentPayload?,
     saveToDownloads: suspend (base64: String, fileName: String, mimeType: String) -> Boolean
 ) {
-    BackHandler { onBack() }
+    var showEmojiStickerPanel by remember { mutableStateOf(false) }
+    var showSendOptionsBar by remember { mutableStateOf(false) }
+    var selectedMessageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    BackHandler {
+        when {
+            selectedMessageIds.isNotEmpty() -> selectedMessageIds = emptySet()
+            showEmojiStickerPanel -> showEmojiStickerPanel = false
+            else -> onBack()
+        }
+    }
 
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val chatColors = LocalChatWaveColors.current
@@ -292,6 +307,29 @@ fun ChatRoomScreen(
     var transcribingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var highlightedMessageId by remember { mutableStateOf<String?>(null) }
     var fullScreenVideoMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var autoTranslateTargetLang by remember(chatId) { mutableStateOf<String?>(null) }
+    val autoTranslatedMap = remember(chatId) { mutableStateMapOf<String, String>() }
+    var activeMessageFilter by remember(chatId) { mutableIntStateOf(0) } // 0=All, 1=Starred, 2=Media, 3=Links, 4=Files
+    var showMessageFilterBar by remember(chatId) { mutableStateOf(false) }
+    var isRunningSlashAi by remember { mutableStateOf(false) }
+
+    LaunchedEffect(autoTranslateTargetLang, messages) {
+        val targetLang = autoTranslateTargetLang ?: return@LaunchedEffect
+        val recentIncoming = messages
+            .filter { !it.deleted && it.senderId != currentUserId && it.text.isNotBlank() && !E2eeCryptoHelper.isEncryptedPayload(it.text) }
+            .takeLast(10)
+        for (m in recentIncoming) {
+            val cacheKey = "${m.id}:$targetLang"
+            if (!autoTranslatedMap.containsKey(cacheKey)) {
+                try {
+                    val translated = onTranslateToLanguage(m.text, targetLang)
+                    if (translated.isNotBlank() && translated != m.text) {
+                        autoTranslatedMap[cacheKey] = translated
+                    }
+                } catch (_: Exception) { }
+            }
+        }
+    }
 
     LaunchedEffect(pendingUndoMessage) {
         if (pendingUndoMessage != null) {
@@ -478,7 +516,7 @@ fun ChatRoomScreen(
         }
     }
 
-    val displayedMessages = remember(messages, chatThread?.disappearSeconds, selectedTopic) {
+    val displayedMessages = remember(messages, chatThread?.disappearSeconds, selectedTopic, activeMessageFilter, currentUserId) {
         val ttlMs = (chatThread?.disappearSeconds ?: 0L) * 1000L
         val now = System.currentTimeMillis()
         val timeFiltered = if (ttlMs <= 0L) messages else {
@@ -487,8 +525,16 @@ fun ChatRoomScreen(
                 (now - msgTime) <= ttlMs
             }
         }
-        if (selectedTopic.isBlank()) timeFiltered
+        val topicFiltered = if (selectedTopic.isBlank()) timeFiltered
         else timeFiltered.filter { it.topicTag.equals(selectedTopic, ignoreCase = true) }
+
+        when (activeMessageFilter) {
+            1 -> topicFiltered.filter { !it.deleted && currentUserId in it.starredBy }
+            2 -> topicFiltered.filter { !it.deleted && (it.fileType == "image" || it.fileType == "video") }
+            3 -> topicFiltered.filter { !it.deleted && it.text.isNotBlank() && LinkPreviewHelper.extractFirstUrl(it.text) != null }
+            4 -> topicFiltered.filter { !it.deleted && (it.fileType == "document" || it.fileType == "audio" || it.fileType == "p2p_file") }
+            else -> topicFiltered
+        }
     }
 
     val searchMatchIndices = remember(displayedMessages, inChatQuery) {
@@ -612,7 +658,71 @@ fun ChatRoomScreen(
                             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                             .padding(horizontal = 6.dp, vertical = 8.dp)
                     ) {
-                        if (inChatSearchOpen) {
+                        if (selectedMessageIds.isNotEmpty()) {
+                            val selectedMsgs = displayedMessages.filter { it.id in selectedMessageIds && !it.deleted }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(onClick = { selectedMessageIds = emptySet() }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear Selection", tint = Color.White)
+                                }
+                                Text(
+                                    text = "${selectedMessageIds.size} selected",
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                HeaderFrostedIconButton(
+                                    onClick = {
+                                        val combined = selectedMsgs.mapNotNull { m ->
+                                            val dec = E2eeCryptoHelper.decryptMessage(context, currentUserId, peerE2eeKey, m.text)
+                                            dec.takeIf { it.isNotBlank() }?.let { "${m.senderName}: $it" }
+                                        }.joinToString("\n")
+                                        if (combined.isNotBlank()) {
+                                            clipboard.setText(AnnotatedString(combined))
+                                            scope.launch { snackbarHostState.showSnackbar("Copied ${selectedMsgs.size} message(s)") }
+                                        }
+                                        selectedMessageIds = emptySet()
+                                    },
+                                    contentDescription = "Copy Selected"
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy Selected")
+                                }
+                                HeaderFrostedIconButton(
+                                    onClick = {
+                                        scope.launch {
+                                            selectedMsgs.forEach { m ->
+                                                if (currentUserId !in m.starredBy) {
+                                                    onToggleStarMessage(m.id, false)
+                                                }
+                                            }
+                                            snackbarHostState.showSnackbar("Starred ${selectedMsgs.size} message(s)")
+                                            selectedMessageIds = emptySet()
+                                        }
+                                    },
+                                    contentDescription = "Star Selected"
+                                ) {
+                                    Icon(Icons.Default.Star, contentDescription = "Star Selected")
+                                }
+                                val mySelected = selectedMsgs.filter { it.senderId == currentUserId }
+                                if (mySelected.isNotEmpty()) {
+                                    HeaderFrostedIconButton(
+                                        onClick = {
+                                            scope.launch {
+                                                mySelected.forEach { m -> onDeleteMessage(m.id) }
+                                                selectedMessageIds = emptySet()
+                                                snackbarHostState.showSnackbar("Deleted ${mySelected.size} message(s)")
+                                            }
+                                        },
+                                        contentDescription = "Delete Selected"
+                                    ) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Delete Selected", tint = Color(0xFFFCA5A5))
+                                    }
+                                }
+                            }
+                        } else if (inChatSearchOpen) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
@@ -785,11 +895,42 @@ fun ChatRoomScreen(
                                             }
                                         )
                                         DropdownMenuItem(
+                                            text = {
+                                                val modeLabel = autoTranslateTargetLang?.let { "Live Translate: $it" } ?: strings.liveAutoTranslateTitle
+                                                Text(modeLabel)
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Default.Translate,
+                                                    contentDescription = null,
+                                                    tint = if (autoTranslateTargetLang != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                )
+                                            },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                autoTranslateTargetLang = when (autoTranslateTargetLang) {
+                                                    null -> "Bengali"
+                                                    "Bengali" -> "English"
+                                                    else -> null
+                                                }
+                                            }
+                                        )
+                                        DropdownMenuItem(
                                             text = { Text("Search Messages") },
                                             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                                             onClick = {
                                                 showMoreMenu = false
                                                 inChatSearchOpen = true
+                                                showMessageFilterBar = true
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(if (showMessageFilterBar) "Hide Quick Filters" else "Filter (Starred / Media / Links)") },
+                                            leadingIcon = { Icon(Icons.Default.FilterList, contentDescription = null) },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                showMessageFilterBar = !showMessageFilterBar
+                                                if (!showMessageFilterBar) activeMessageFilter = 0
                                             }
                                         )
                                         DropdownMenuItem(
@@ -906,6 +1047,75 @@ fun ChatRoomScreen(
                                             }
                                         )
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = showMessageFilterBar || activeMessageFilter != 0) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        tonalElevation = 2.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val filterLabels = listOf("All", "⭐ Starred", "🖼️ Media", "🔗 Links", "📎 Files")
+                        LazyRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(filterLabels.size) { fIdx ->
+                                FilterChip(
+                                    selected = activeMessageFilter == fIdx,
+                                    onClick = { activeMessageFilter = fIdx },
+                                    label = { Text(filterLabels[fIdx], style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.height(34.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (autoTranslateTargetLang != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Translate, contentDescription = null, modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "${strings.liveAutoTranslateTitle}: $autoTranslateTargetLang",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TextButton(
+                                    onClick = {
+                                        autoTranslateTargetLang = if (autoTranslateTargetLang == "Bengali") "English" else "Bengali"
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.heightIn(min = 32.dp)
+                                ) {
+                                    Text(if (autoTranslateTargetLang == "Bengali") "EN" else "বাংলা", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                }
+                                TextButton(
+                                    onClick = { autoTranslateTargetLang = null },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.heightIn(min = 32.dp)
+                                ) {
+                                    Text("Off", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -1369,8 +1579,9 @@ fun ChatRoomScreen(
                         }
                     }
                 } else {
-                    // Quick Send Modes Strip (E2EE Encryption, Secret Spoiler, Silent Send, AI Polish)
-                    if ((textInput.isNotBlank() || canUseE2ee) && editingMessage == null && chatThread?.aiChat != true) {
+                    // Clean Collapsible Send Options Bar (only shown when toggled or active)
+                    val hasActiveMode = isE2eeEnabled || isSpoilerMode || isSilentMode
+                    AnimatedVisibility(visible = (showSendOptionsBar || hasActiveMode) && editingMessage == null && chatThread?.aiChat != true) {
                         LazyRow(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1382,41 +1593,168 @@ fun ChatRoomScreen(
                                     FilterChip(
                                         selected = isE2eeEnabled,
                                         onClick = { isE2eeEnabled = !isE2eeEnabled },
-                                        label = { Text(if (isE2eeEnabled) "🔐 E2EE Locked" else "🔐 Encrypt", style = MaterialTheme.typography.labelSmall) },
-                                        modifier = Modifier.height(32.dp)
+                                        label = { Text(if (isE2eeEnabled) "🔐 Private ON" else "🔐 Private", style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.height(34.dp)
                                     )
                                 }
                             }
+                            item {
+                                FilterChip(
+                                    selected = isSpoilerMode,
+                                    onClick = { isSpoilerMode = !isSpoilerMode },
+                                    label = { Text(if (isSpoilerMode) "🔒 Hidden ON" else "🔒 Hidden Text", style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.height(34.dp)
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = isSilentMode,
+                                    onClick = { isSilentMode = !isSilentMode },
+                                    label = { Text(if (isSilentMode) "🔕 Silent ON" else "🔕 Silent", style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.height(34.dp)
+                                )
+                            }
+                            item {
+                                AssistChip(
+                                    onClick = { showScheduleDialog = true },
+                                    label = { Text("⏰ Schedule", style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.height(34.dp)
+                                )
+                            }
                             if (textInput.isNotBlank()) {
-                                item {
-                                    FilterChip(
-                                        selected = isSpoilerMode,
-                                        onClick = { isSpoilerMode = !isSpoilerMode },
-                                        label = { Text(if (isSpoilerMode) "🔒 Secret Spoiler ON" else "Spoiler", style = MaterialTheme.typography.labelSmall) },
-                                        modifier = Modifier.height(32.dp)
-                                    )
-                                }
-                                item {
-                                    FilterChip(
-                                        selected = isSilentMode,
-                                        onClick = { isSilentMode = !isSilentMode },
-                                        label = { Text(if (isSilentMode) "🔕 Silent Send ON" else "Silent", style = MaterialTheme.typography.labelSmall) },
-                                        modifier = Modifier.height(32.dp)
-                                    )
-                                }
                                 item {
                                     AssistChip(
                                         onClick = { showToneRewriteDialog = true },
                                         label = { Text("✨ AI Polish", style = MaterialTheme.typography.labelSmall) },
-                                        modifier = Modifier.height(32.dp)
+                                        modifier = Modifier.height(34.dp)
                                     )
                                 }
-                                item {
-                                    AssistChip(
-                                        onClick = { showScheduleDialog = true },
-                                        label = { Text("⏰ Schedule", style = MaterialTheme.typography.labelSmall) },
-                                        modifier = Modifier.height(32.dp)
+                            }
+                            item {
+                                AssistChip(
+                                    onClick = { textInput = if (textInput.isBlank()) "**text**" else "**${textInput.trim()}**" },
+                                    label = { Text("B", fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.height(34.dp)
+                                )
+                            }
+                            item {
+                                AssistChip(
+                                    onClick = { textInput = if (textInput.isBlank()) "*text*" else "*${textInput.trim()}*" },
+                                    label = { Text("I", fontStyle = FontStyle.Italic, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.height(34.dp)
+                                )
+                            }
+                            item {
+                                AssistChip(
+                                    onClick = { textInput = if (textInput.isBlank()) "`code`" else "`${textInput.trim()}`" },
+                                    label = { Text("</>", style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.height(34.dp)
+                                )
+                            }
+                            item {
+                                AssistChip(
+                                    onClick = { textInput = "${textInput}\n```kotlin\n// code\n```".trimStart() },
+                                    label = { Text("Code Block", style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.height(34.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Live Slash Command Palette (triggers when typing "/")
+                    val trimmedSlash = textInput.trimStart()
+                    AnimatedVisibility(visible = trimmedSlash.startsWith("/") && editingMessage == null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            tonalElevation = 4.dp,
+                            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = if (isRunningSlashAi) "Running AI Slash Command..." else "⚡ ${strings.slashCommandsTitle}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
                                     )
+                                    if (isRunningSlashAi) {
+                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                val qArg = trimmedSlash.substringAfter(" ", "").trim()
+                                val slashItems = listOf(
+                                    Triple("/ai", "Ask AI Copilot", Icons.Default.AutoAwesome),
+                                    Triple("/art", "Generate AI Art", Icons.Default.Palette),
+                                    Triple("/poll", "Create Live Poll", Icons.Default.Poll),
+                                    Triple("/task", "Team Checklist", Icons.Default.Checklist),
+                                    Triple("/schedule", "Schedule Message", Icons.Default.Schedule),
+                                    Triple("/location", "Share Live GPS", Icons.Default.LocationOn),
+                                    Triple("/code", "Code Snippet", Icons.Default.Code),
+                                    Triple("/shrug", "¯\\_(ツ)_/¯", Icons.Default.EmojiEmotions)
+                                ).filter { (cmd, _, _) ->
+                                    val prefix = trimmedSlash.substringBefore(" ").lowercase()
+                                    cmd.startsWith(prefix) || prefix == "/"
+                                }
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(slashItems, key = { it.first }) { (cmd, desc, icon) ->
+                                        AssistChip(
+                                            enabled = !isRunningSlashAi,
+                                            onClick = {
+                                                when (cmd) {
+                                                    "/ai" -> {
+                                                        if (qArg.isBlank()) {
+                                                            textInput = "/ai "
+                                                        } else {
+                                                            scope.launch {
+                                                                isRunningSlashAi = true
+                                                                val answer = onAskCopilot(qArg)
+                                                                isRunningSlashAi = false
+                                                                if (answer.isNotBlank()) textInput = answer
+                                                            }
+                                                        }
+                                                    }
+                                                    "/art" -> {
+                                                        textInput = ""
+                                                        generatedAiImageB64 = null
+                                                        aiImagePrompt = qArg
+                                                        showAiImageGenDialog = true
+                                                    }
+                                                    "/poll" -> {
+                                                        textInput = ""
+                                                        showCreatePollDialog = true
+                                                    }
+                                                    "/task" -> {
+                                                        textInput = ""
+                                                        showTaskDialog = true
+                                                    }
+                                                    "/schedule" -> {
+                                                        textInput = qArg
+                                                        showScheduleDialog = true
+                                                    }
+                                                    "/location" -> {
+                                                        textInput = ""
+                                                        showLocationSheet = true
+                                                    }
+                                                    "/code" -> {
+                                                        textInput = "```kotlin\n${qArg.ifBlank { "println(\"Hello ChatWave!\")" }}\n```"
+                                                    }
+                                                    "/shrug" -> {
+                                                        textInput = "¯\\_(ツ)_/¯"
+                                                    }
+                                                }
+                                            },
+                                            leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary) },
+                                            label = { Text("$cmd • $desc", style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1428,10 +1766,13 @@ fun ChatRoomScreen(
                         verticalAlignment = Alignment.Bottom
                     ) {
                         IconButton(
-                            onClick = { showAttachSheet = true },
+                            onClick = {
+                                showEmojiStickerPanel = false
+                                showAttachSheet = true
+                            },
                             modifier = Modifier.testTag("attach_menu_button")
                         ) {
-                            Icon(Icons.Default.AddCircleOutline, contentDescription = "Attachments & Polls", tint = MaterialTheme.colorScheme.primary)
+                            Icon(Icons.Default.AddCircleOutline, contentDescription = "Attachments & Tools", tint = MaterialTheme.colorScheme.primary)
                         }
                         OutlinedTextField(
                             value = textInput,
@@ -1439,28 +1780,52 @@ fun ChatRoomScreen(
                             placeholder = {
                                 Text(
                                     when {
-                                        isE2eeEnabled && canUseE2ee -> "🔐 E2EE encrypted message..."
+                                        isE2eeEnabled && canUseE2ee -> "🔐 Private encrypted message..."
                                         isSpoilerMode -> strings.secretSpoilerHint
                                         isSilentMode -> strings.silentHint
                                         selectedTopic.isNotBlank() -> "Message in #$selectedTopic..."
                                         else -> strings.messageHint
-                                    }
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             },
+                            leadingIcon = {
+                                IconButton(
+                                    onClick = { showEmojiStickerPanel = !showEmojiStickerPanel },
+                                    modifier = Modifier.testTag("emoji_sticker_toggle_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (showEmojiStickerPanel) Icons.Default.Keyboard else Icons.Default.EmojiEmotions,
+                                        contentDescription = "Emojis & Quick Stickers",
+                                        tint = if (showEmojiStickerPanel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            },
                             trailingIcon = {
-                                if (textInput.isNotBlank()) {
-                                    IconButton(onClick = { showToneRewriteDialog = true }) {
-                                        Icon(
-                                            Icons.Default.AutoFixHigh,
-                                            contentDescription = "AI Polish Draft",
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (textInput.isNotBlank()) {
+                                        IconButton(onClick = { showToneRewriteDialog = true }) {
+                                            Icon(
+                                                Icons.Default.AutoFixHigh,
+                                                contentDescription = "AI Polish Draft",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    } else if (chatThread?.aiChat != true) {
+                                        IconButton(onClick = { showSendOptionsBar = !showSendOptionsBar }) {
+                                            Icon(
+                                                Icons.Default.Tune,
+                                                contentDescription = strings.sendModesLabel,
+                                                tint = if (showSendOptionsBar || hasActiveMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                     }
                                 }
                             },
                             modifier = Modifier
                                 .weight(1f)
-                                .padding(horizontal = 4.dp)
+                                .padding(horizontal = 2.dp)
                                 .testTag("message_input"),
                             shape = RoundedCornerShape(24.dp),
                             maxLines = 4
@@ -1507,6 +1872,7 @@ fun ChatRoomScreen(
                         } else {
                             IconButton(
                                 onClick = {
+                                    showEmojiStickerPanel = false
                                     val hasPerm = ContextCompat.checkSelfPermission(
                                         context,
                                         Manifest.permission.RECORD_AUDIO
@@ -1525,6 +1891,38 @@ fun ChatRoomScreen(
                                 Icon(Icons.Default.Mic, contentDescription = "Record Voice Note", tint = MaterialTheme.colorScheme.onPrimary)
                             }
                         }
+                    }
+
+                    AnimatedVisibility(visible = showEmojiStickerPanel && !isRecordingAudio && !isPeerBlocked) {
+                        EmojiStickerDrawer(
+                            onPickEmoji = { emoji -> textInput += emoji },
+                            onSendStickerText = { stickerPayload ->
+                                showEmojiStickerPanel = false
+                                val replyTarget = replyToMessage
+                                replyToMessage = null
+                                scope.launch {
+                                    try {
+                                        val finalPayload = if (isE2eeEnabled && canUseE2ee) {
+                                            E2eeCryptoHelper.encryptMessage(context, currentUserId, peerE2eeKey, stickerPayload)
+                                        } else stickerPayload
+                                        val sentId = onSendMessage(finalPayload, "", "", "text", 0L, 0, replyTarget, false, false, isSilentMode, false, selectedTopic)
+                                        if (sentId.isNotBlank() && chatThread?.aiChat != true) {
+                                            pendingUndoMessage = sentId to stickerPayload
+                                        }
+                                    } catch (e: Exception) {
+                                        snackbarHostState.showSnackbar("Failed: ${e.localizedMessage}")
+                                    }
+                                }
+                            },
+                            onBackspace = {
+                                if (textInput.isNotEmpty()) {
+                                    val lastCp = textInput.codePointBefore(textInput.length)
+                                    val charCount = Character.charCount(lastCp)
+                                    textInput = textInput.dropLast(charCount)
+                                }
+                            },
+                            onClose = { showEmojiStickerPanel = false }
+                        )
                     }
                 }
             }
@@ -1640,15 +2038,16 @@ fun ChatRoomScreen(
                             horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
                         ) {
                             val isHighlighted = highlightedMessageId == msg.id
+                            val isSelected = msg.id in selectedMessageIds
                             Box(
                                 modifier = Modifier
                                     .widthIn(min = 104.dp, max = 304.dp)
                                     .clip(bubbleShape)
                                     .then(
-                                        if (isHighlighted) {
-                                            Modifier.border(2.dp, Color(0xFFFACC15), bubbleShape)
-                                        } else {
-                                            Modifier
+                                        when {
+                                            isSelected -> Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, bubbleShape)
+                                            isHighlighted -> Modifier.border(2.dp, Color(0xFFFACC15), bubbleShape)
+                                            else -> Modifier
                                         }
                                     )
                                     .then(
@@ -1664,7 +2063,9 @@ fun ChatRoomScreen(
                                     )
                                     .combinedClickable(
                                         onClick = {
-                                            if (msg.spoiler && msg.id !in revealedSpoilers) {
+                                            if (selectedMessageIds.isNotEmpty() && !msg.deleted) {
+                                                selectedMessageIds = if (isSelected) selectedMessageIds - msg.id else selectedMessageIds + msg.id
+                                            } else if (msg.spoiler && msg.id !in revealedSpoilers) {
                                                 revealedSpoilers = revealedSpoilers + msg.id
                                             } else if (!msg.deleted && msg.fileType == "image" && msg.fileData.isNotBlank() && !(msg.viewOnce && msg.viewOnceOpened)) {
                                                 fullScreenImageMessage = msg
@@ -1673,7 +2074,7 @@ fun ChatRoomScreen(
                                             }
                                         },
                                         onDoubleClick = {
-                                            if (!msg.deleted) {
+                                            if (!msg.deleted && selectedMessageIds.isEmpty()) {
                                                 scope.launch {
                                                     onToggleReaction(msg.id, "❤️", msg.reactions[currentUserId])
                                                 }
@@ -2256,43 +2657,6 @@ fun ChatRoomScreen(
                                         val linkSafety = remember(firstUrl) {
                                             firstUrl?.let { LinkPreviewHelper.assessLinkSafety(it) }
                                         }
-                                        val displayText = remember(resolvedText, firstUrl) {
-                                            if (firstUrl == null) {
-                                                AnnotatedString(resolvedText)
-                                            } else {
-                                                val urls = LinkPreviewHelper.extractUrls(resolvedText)
-                                                buildAnnotatedString {
-                                                    var cursor = 0
-                                                    val lower = resolvedText.lowercase()
-                                                    val ranges = urls.mapNotNull { u ->
-                                                        val raw = u.removePrefix("https://").removePrefix("http://")
-                                                        val idxFull = lower.indexOf(u.lowercase(), cursor)
-                                                        val idx = if (idxFull >= 0) idxFull else lower.indexOf(raw.lowercase(), cursor)
-                                                        if (idx >= 0) {
-                                                            val end = if (idxFull >= 0) idx + u.length else idx + raw.length
-                                                            idx to end
-                                                        } else null
-                                                    }.sortedBy { it.first }
-
-                                                    for ((start, end) in ranges) {
-                                                        if (start > cursor) append(resolvedText.substring(cursor, start))
-                                                        withStyle(
-                                                            SpanStyle(
-                                                                color = Color(0xFF0284C7),
-                                                                textDecoration = TextDecoration.Underline,
-                                                                fontWeight = FontWeight.Medium
-                                                            )
-                                                        ) {
-                                                            append(resolvedText.substring(start, end))
-                                                        }
-                                                        cursor = end
-                                                    }
-                                                    if (cursor < resolvedText.length) {
-                                                        append(resolvedText.substring(cursor))
-                                                    }
-                                                }
-                                            }
-                                        }
                                         if (isE2eeMsg || msg.topicTag.isNotBlank()) {
                                             Row(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2342,12 +2706,29 @@ fun ChatRoomScreen(
                                             }
                                         }
                                     } else {
-                                        Text(
-                                            text = displayText,
-                                            fontSize = (15f * chatColors.messageFontScale).sp,
-                                            lineHeight = (21f * chatColors.messageFontScale).sp,
-                                            color = MaterialTheme.colorScheme.onSurface
+                                        FormattedChatMessageContent(
+                                            text = resolvedText,
+                                            fontSizeSp = 15f * chatColors.messageFontScale,
+                                            lineHeightSp = 21f * chatColors.messageFontScale,
+                                            onUrlClick = { clickedUrl -> safeOpenUrl(clickedUrl) }
                                         )
+                                        val autoTr = autoTranslateTargetLang?.let { lang -> autoTranslatedMap["${msg.id}:$lang"] }
+                                        if (!autoTr.isNullOrBlank() && !isMe) {
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text(
+                                                    text = "🌐 $autoTr",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.Medium,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                     if (firstUrl != null && (!msg.spoiler || msg.id in revealedSpoilers)) {
                                         if (linkSafety != null && linkSafety.level != LinkSafetyLevel.SAFE_HTTPS) {
@@ -2488,6 +2869,14 @@ fun ChatRoomScreen(
                         }
                     }
                 }
+                if (someoneTyping) {
+                    item(key = "typing_indicator_bubble") {
+                        AnimatedTypingIndicatorBubble(
+                            typingLabel = typingLabel ?: "typing...",
+                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                        )
+                    }
+                }
             }
             val showScrollToBottom by remember(displayedMessages.size) {
                 derivedStateOf {
@@ -2503,6 +2892,7 @@ fun ChatRoomScreen(
             ) {
                 SmallFloatingActionButton(
                     onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         scope.launch {
                             listState.animateScrollToItem((displayedMessages.size - 1).coerceAtLeast(0))
                         }
@@ -2517,7 +2907,7 @@ fun ChatRoomScreen(
         }
     }
 
-    // Attachment Action BottomSheet
+    // Clean & Simplified Attachment Action BottomSheet
     if (showAttachSheet) {
         ModalBottomSheet(onDismissRequest = { showAttachSheet = false }) {
             Column(
@@ -2527,7 +2917,7 @@ fun ChatRoomScreen(
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text("Share & Quick Tools", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(strings.shareToolsTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly
@@ -2536,34 +2926,36 @@ fun ChatRoomScreen(
                         showAttachSheet = false
                         photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
-                    AttachGridItem(Icons.Default.VideoLibrary, "Video Clip", Color(0xFFEC4899)) {
+                    AttachGridItem(Icons.Default.VideoLibrary, "Video", Color(0xFFEC4899)) {
                         showAttachSheet = false
                         videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                     }
-                    AttachGridItem(Icons.Default.Description, "Document", MaterialTheme.colorScheme.secondary) {
+                    AttachGridItem(Icons.Default.Description, "File / PDF", MaterialTheme.colorScheme.secondary) {
                         showAttachSheet = false
                         docPicker.launch("*/*")
                     }
-                    AttachGridItem(Icons.Default.Poll, "Live Poll", MaterialTheme.colorScheme.tertiary) {
+                    AttachGridItem(Icons.Default.LocationOn, "Location", Color(0xFF10B981)) {
                         showAttachSheet = false
-                        showCreatePollDialog = true
+                        showLocationSheet = true
                     }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    AttachGridItem(Icons.Default.Bolt, "Snippets", Color(0xFFF59E0B)) {
+                    AttachGridItem(Icons.Default.Poll, "Poll", MaterialTheme.colorScheme.tertiary) {
                         showAttachSheet = false
-                        showTemplatesDialog = true
+                        showCreatePollDialog = true
                     }
-                    AttachGridItem(Icons.Default.Checklist, "Checklist", Color(0xFF6366F1)) {
+                    AttachGridItem(Icons.Default.Checklist, "To-Do", Color(0xFF6366F1)) {
                         showAttachSheet = false
                         showTaskDialog = true
                     }
-                    AttachGridItem(Icons.Default.LocationOn, "Location", Color(0xFF10B981)) {
+                    AttachGridItem(Icons.Default.AutoAwesome, "AI Art", Color(0xFFEC4899)) {
                         showAttachSheet = false
-                        showLocationSheet = true
+                        generatedAiImageB64 = null
+                        aiImagePrompt = ""
+                        showAiImageGenDialog = true
                     }
                     AttachGridItem(Icons.Default.Schedule, "Schedule", Color(0xFF0EA5E9)) {
                         showAttachSheet = false
@@ -2571,61 +2963,58 @@ fun ChatRoomScreen(
                     }
                 }
                 HorizontalDivider()
-                Text("Web & External Apps", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    AttachGridItem(Icons.Default.Language, "Web Link", MaterialTheme.colorScheme.primary) {
-                        showAttachSheet = false
-                        onOpenWebLinks()
+                Text("More Options", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        AssistChip(
+                            onClick = {
+                                showAttachSheet = false
+                                sendNextPhotoViewOnce = true
+                                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                            leadingIcon = { Icon(Icons.Default.LooksOne, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFFF43F5E)) },
+                            label = { Text("1x View Photo") }
+                        )
                     }
-                    AttachGridItem(Icons.Default.Forum, "WhatsApp", Color(0xFF128C7E)) {
-                        showAttachSheet = false
-                        onOpenSocialBridge(ExternalChannel.WHATSAPP, textInput, otherUser?.phoneNumber ?: "", otherUser?.instagramHandle ?: "")
+                    item {
+                        AssistChip(
+                            onClick = {
+                                showAttachSheet = false
+                                p2pFilePicker.launch(arrayOf("*/*"))
+                            },
+                            leadingIcon = { Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF10B981)) },
+                            label = { Text("Send Big File") }
+                        )
                     }
-                    AttachGridItem(Icons.Default.PhotoCamera, "Instagram", Color(0xFFC13584)) {
-                        showAttachSheet = false
-                        onOpenSocialBridge(ExternalChannel.INSTAGRAM, textInput, otherUser?.phoneNumber ?: "", otherUser?.instagramHandle ?: "")
+                    item {
+                        AssistChip(
+                            onClick = {
+                                showAttachSheet = false
+                                showTemplatesDialog = true
+                            },
+                            leadingIcon = { Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFFF59E0B)) },
+                            label = { Text("Quick Replies") }
+                        )
                     }
-                    AttachGridItem(Icons.Default.Sms, "SMS", Color(0xFF0284C7)) {
-                        showAttachSheet = false
-                        onOpenSocialBridge(ExternalChannel.SMS, textInput, otherUser?.phoneNumber ?: "", otherUser?.instagramHandle ?: "")
+                    item {
+                        AssistChip(
+                            onClick = {
+                                showAttachSheet = false
+                                showMediaGallerySheet = true
+                            },
+                            leadingIcon = { Icon(Icons.Default.Collections, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFFA855F7)) },
+                            label = { Text("Shared Media") }
+                        )
                     }
-                }
-                HorizontalDivider()
-                Text("Media Vault, AI Art & Shortcuts", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    AttachGridItem(Icons.Default.AutoAwesome, "AI Image", Color(0xFFEC4899)) {
-                        showAttachSheet = false
-                        generatedAiImageB64 = null
-                        aiImagePrompt = ""
-                        showAiImageGenDialog = true
-                    }
-                    AttachGridItem(Icons.Default.Collections, "Gallery", Color(0xFFA855F7)) {
-                        showAttachSheet = false
-                        showMediaGallerySheet = true
-                    }
-                    AttachGridItem(Icons.Default.LooksOne, "View-Once", Color(0xFFF43F5E)) {
-                        showAttachSheet = false
-                        sendNextPhotoViewOnce = true
-                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    }
-                    AttachGridItem(Icons.Default.Wallpaper, "Wallpaper", Color(0xFF3B82F6)) {
-                        showAttachSheet = false
-                        onOpenThemeStudio()
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Start
-                ) {
-                    AttachGridItem(Icons.Default.Bolt, "P2P Big File", Color(0xFF10B981)) {
-                        showAttachSheet = false
-                        p2pFilePicker.launch(arrayOf("*/*"))
+                    item {
+                        AssistChip(
+                            onClick = {
+                                showAttachSheet = false
+                                onOpenThemeStudio()
+                            },
+                            leadingIcon = { Icon(Icons.Default.Wallpaper, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF3B82F6)) },
+                            label = { Text("Wallpaper") }
+                        )
                     }
                 }
             }
@@ -2825,192 +3214,104 @@ fun ChatRoomScreen(
         )
     }
 
-    // Long-press Context Menu Dialog
+    // Sleek Long-Press Message Action BottomSheet
     contextMenuMessage?.let { target ->
-        val isStarred = currentUserId in target.starredBy
         val isPinnedMsg = chatThread?.pinnedMessageId == target.id
         val resolvedText = remember(target.text, currentUserId, peerE2eeKey) {
             E2eeCryptoHelper.decryptMessage(context, currentUserId, peerE2eeKey, target.text)
         }
+        val targetUrl = remember(resolvedText) {
+            if (resolvedText.isNotBlank()) LinkPreviewHelper.extractFirstUrl(resolvedText) else null
+        }
+        val seenPeersCount = target.readBy.count { it != target.senderId && it != "chatwave_ai" }
+        val isStarred = currentUserId in target.starredBy
 
-        AlertDialog(
-            onDismissRequest = { contextMenuMessage = null },
-            title = {
-                if (!target.deleted) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly
-                    ) {
-                        listOf("❤️", "👍", "😂", "😮", "😢", "🙏").forEach { emoji ->
-                            Text(
-                                text = emoji,
-                                style = MaterialTheme.typography.headlineSmall,
-                                modifier = Modifier
-                                    .clickable {
-                                        scope.launch {
-                                            onToggleReaction(target.id, emoji, target.reactions[currentUserId])
-                                            contextMenuMessage = null
-                                        }
-                                    }
-                                    .padding(4.dp)
-                            )
-                        }
-                    }
-                } else {
-                    Text("Message Options")
+        MessageActionBottomSheet(
+            target = target,
+            currentUserId = currentUserId,
+            isPinnedMsg = isPinnedMsg,
+            hasText = resolvedText.isNotBlank(),
+            canEdit = target.senderId == currentUserId && resolvedText.isNotBlank() && !E2eeCryptoHelper.isEncryptedPayload(target.text),
+            canForward = target.fileType != "poll",
+            hasLink = targetUrl != null,
+            seenPeersCount = seenPeersCount,
+            onDismiss = { contextMenuMessage = null },
+            onReact = { emoji ->
+                scope.launch {
+                    onToggleReaction(target.id, emoji, target.reactions[currentUserId])
+                    contextMenuMessage = null
                 }
             },
-            text = {
-                Column {
-                    if (!target.deleted) {
-                        ListItem(
-                            leadingContent = { Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null) },
-                            headlineContent = { Text("Reply") },
-                            modifier = Modifier.clickable {
-                                replyToMessage = target
-                                contextMenuMessage = null
-                            }
-                        )
-                        ListItem(
-                            leadingContent = {
-                                Icon(
-                                    if (isStarred) Icons.Default.StarOutline else Icons.Default.Star,
-                                    contentDescription = null
-                                )
-                            },
-                            headlineContent = { Text(if (isStarred) "Unstar Message" else "Star Message") },
-                            modifier = Modifier.clickable {
-                                scope.launch {
-                                    onToggleStarMessage(target.id, isStarred)
-                                    contextMenuMessage = null
-                                }
-                            }
-                        )
-                        ListItem(
-                            leadingContent = { Icon(Icons.Default.PushPin, contentDescription = null) },
-                            headlineContent = { Text(if (isPinnedMsg) "Unpin from Chat" else "Pin in Chat") },
-                            modifier = Modifier.clickable {
-                                val preview = resolvedText.ifBlank {
-                                    target.pollQuestion.ifBlank { target.fileName.ifBlank { "Pinned message" } }
-                                }
-                                scope.launch {
-                                    if (isPinnedMsg) onUnpinMessage() else onPinMessage(target.id, preview)
-                                    contextMenuMessage = null
-                                }
-                            }
-                        )
-                        if (resolvedText.isNotBlank()) {
-                            val targetUrl = LinkPreviewHelper.extractFirstUrl(resolvedText)
-                            if (targetUrl != null) {
-                                ListItem(
-                                    leadingContent = { Icon(Icons.Default.OpenInBrowser, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                                    headlineContent = { Text("Open Link in Browser") },
-                                    modifier = Modifier.clickable {
-                                        contextMenuMessage = null
-                                        safeOpenUrl(targetUrl)
-                                    }
-                                )
-                                ListItem(
-                                    leadingContent = { Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-                                    headlineContent = { Text("AI Explain Web Link") },
-                                    modifier = Modifier.clickable {
-                                        contextMenuMessage = null
-                                        scope.launch {
-                                            isAnalyzingLink = true
-                                            val preview = LinkPreviewHelper.fetchMetadata(targetUrl)
-                                            val explanation = onAnalyzeWebLink(preview.url, preview.title, preview.description)
-                                            isAnalyzingLink = false
-                                            linkAiInsightResult = preview.url to explanation
-                                        }
-                                    }
-                                )
-                            }
-                            ListItem(
-                                leadingContent = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
-                                headlineContent = { Text("Copy Text") },
-                                modifier = Modifier.clickable {
-                                    clipboard.setText(AnnotatedString(resolvedText))
-                                    contextMenuMessage = null
-                                    scope.launch { snackbarHostState.showSnackbar("Copied to clipboard") }
-                                }
-                            )
-                            ListItem(
-                                leadingContent = { Icon(Icons.Default.Translate, contentDescription = null) },
-                                headlineContent = { Text("Translate with AI (BN ↔ EN)") },
-                                modifier = Modifier.clickable {
-                                    val src = resolvedText
-                                    contextMenuMessage = null
-                                    scope.launch {
-                                        val translated = onTranslateMessage(src)
-                                        translatedResult = Pair(src, translated)
-                                    }
-                                }
-                            )
-                            ListItem(
-                                leadingContent = { Icon(Icons.Default.Share, contentDescription = null) },
-                                headlineContent = { Text("Send to WhatsApp / IG / SMS") },
-                                modifier = Modifier.clickable {
-                                    val src = resolvedText
-                                    contextMenuMessage = null
-                                    onOpenSocialBridge(ExternalChannel.WHATSAPP, src, otherUser?.phoneNumber ?: "", otherUser?.instagramHandle ?: "")
-                                }
-                            )
-                        }
-                        val seenPeersCount = target.readBy.count { it != target.senderId && it != "chatwave_ai" }
-                        ListItem(
-                            leadingContent = {
-                                Icon(
-                                    if (seenPeersCount > 0) Icons.Default.DoneAll else Icons.Default.Done,
-                                    contentDescription = null,
-                                    tint = if (seenPeersCount > 0) chatColors.readTick else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            },
-                            headlineContent = {
-                                Text(if (seenPeersCount > 0) "Seen by $seenPeersCount" else "Unseen • Not read yet")
-                            },
-                            modifier = Modifier.clickable {
-                                seenByMessage = target
-                                contextMenuMessage = null
-                            }
-                        )
-                        if (target.fileType != "poll") {
-                            ListItem(
-                                leadingContent = { Icon(Icons.AutoMirrored.Filled.Forward, contentDescription = null) },
-                                headlineContent = { Text("Forward") },
-                                modifier = Modifier.clickable {
-                                    forwardSourceMessage = target
-                                    contextMenuMessage = null
-                                }
-                            )
-                        }
-                        if (target.senderId == currentUserId && resolvedText.isNotBlank() && !E2eeCryptoHelper.isEncryptedPayload(target.text)) {
-                            ListItem(
-                                leadingContent = { Icon(Icons.Default.Edit, contentDescription = null) },
-                                headlineContent = { Text("Edit") },
-                                modifier = Modifier.clickable {
-                                    editingMessage = target
-                                    textInput = resolvedText
-                                    contextMenuMessage = null
-                                }
-                            )
-                        }
-                        if (target.senderId == currentUserId) {
-                            ListItem(
-                                leadingContent = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                                headlineContent = { Text("Delete for everyone", color = MaterialTheme.colorScheme.error) },
-                                modifier = Modifier.clickable {
-                                    scope.launch {
-                                        onDeleteMessage(target.id)
-                                        contextMenuMessage = null
-                                    }
-                                }
-                            )
-                        }
-                    }
+            onReply = {
+                replyToMessage = target
+                contextMenuMessage = null
+            },
+            onCopy = {
+                clipboard.setText(AnnotatedString(resolvedText))
+                contextMenuMessage = null
+                scope.launch { snackbarHostState.showSnackbar("Copied to clipboard") }
+            },
+            onForward = {
+                forwardSourceMessage = target
+                contextMenuMessage = null
+            },
+            onSelectMode = {
+                selectedMessageIds = setOf(target.id)
+                contextMenuMessage = null
+            },
+            onTranslate = {
+                val src = resolvedText
+                contextMenuMessage = null
+                scope.launch {
+                    val translated = onTranslateMessage(src)
+                    translatedResult = Pair(src, translated)
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { contextMenuMessage = null }) { Text("Close") }
+            onToggleStar = {
+                scope.launch {
+                    onToggleStarMessage(target.id, isStarred)
+                    contextMenuMessage = null
+                }
+            },
+            onTogglePin = {
+                val preview = resolvedText.ifBlank {
+                    target.pollQuestion.ifBlank { target.fileName.ifBlank { "Pinned message" } }
+                }
+                scope.launch {
+                    if (isPinnedMsg) onUnpinMessage() else onPinMessage(target.id, preview)
+                    contextMenuMessage = null
+                }
+            },
+            onShowSeenBy = {
+                seenByMessage = target
+                contextMenuMessage = null
+            },
+            onEdit = {
+                editingMessage = target
+                textInput = resolvedText
+                contextMenuMessage = null
+            },
+            onDelete = {
+                scope.launch {
+                    onDeleteMessage(target.id)
+                    contextMenuMessage = null
+                }
+            },
+            onOpenLink = {
+                contextMenuMessage = null
+                targetUrl?.let { safeOpenUrl(it) }
+            },
+            onExplainLink = {
+                contextMenuMessage = null
+                targetUrl?.let { url ->
+                    scope.launch {
+                        isAnalyzingLink = true
+                        val preview = LinkPreviewHelper.fetchMetadata(url)
+                        val explanation = onAnalyzeWebLink(preview.url, preview.title, preview.description)
+                        isAnalyzingLink = false
+                        linkAiInsightResult = preview.url to explanation
+                    }
+                }
             }
         )
     }

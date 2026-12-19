@@ -81,6 +81,24 @@ class AppLockPreferences(context: Context) {
         prefs.edit().putString(KEY_LANGUAGE, lang).apply()
     }
 
+    fun isScreenSecurityEnabled(): Boolean = prefs.getBoolean(KEY_SCREEN_SECURITY, false)
+
+    fun setScreenSecurityEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SCREEN_SECURITY, enabled).apply()
+    }
+
+    fun isIncognitoPreviewEnabled(): Boolean = prefs.getBoolean(KEY_INCOGNITO_PREVIEW, false)
+
+    fun setIncognitoPreviewEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_INCOGNITO_PREVIEW, enabled).apply()
+    }
+
+    fun isFocusModeEnabled(): Boolean = prefs.getBoolean(KEY_FOCUS_MODE, false)
+
+    fun setFocusModeEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_FOCUS_MODE, enabled).apply()
+    }
+
     companion object {
         private const val KEY_ENABLED = "lock_enabled"
         private const val KEY_PIN = "lock_pin"
@@ -89,6 +107,9 @@ class AppLockPreferences(context: Context) {
         private const val KEY_AUTO_LOCK_SEC = "auto_lock_sec"
         private const val KEY_LOCKED_CHATS = "locked_chat_ids"
         private const val KEY_LANGUAGE = "app_language"
+        private const val KEY_SCREEN_SECURITY = "screen_security_flag_secure"
+        private const val KEY_INCOGNITO_PREVIEW = "incognito_hidden_previews"
+        private const val KEY_FOCUS_MODE = "focus_quiet_hours_mode"
 
         fun isBiometricAvailable(context: Context): Boolean {
             return try {

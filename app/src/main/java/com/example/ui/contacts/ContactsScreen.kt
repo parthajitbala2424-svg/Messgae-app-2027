@@ -31,14 +31,15 @@ import com.example.ui.components.ChatWaveMainHeader
 import com.example.ui.components.ExternalChannel
 import com.example.ui.components.HeaderFrostedIconButton
 import com.example.ui.components.UserAvatar
+import com.example.util.LocalAppStrings
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Locale
 
-private enum class PeopleHubTab(val label: String) {
-    CONTACTS("Contacts"),
-    CALLS("Call Logs"),
-    MEETINGS("Meetings")
+private enum class PeopleHubTab {
+    CONTACTS,
+    CALLS,
+    MEETINGS
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -60,6 +61,8 @@ fun ContactsScreen(
     var query by remember { mutableStateOf("") }
     var remoteResults by remember { mutableStateOf<List<UserProfile>?>(null) }
     val scope = rememberCoroutineScope()
+    val strings = LocalAppStrings.current
+    val isBn = strings.langCode == "bn"
 
     val displayedUsers = remember(query, allUsers, remoteResults) {
         if (query.isBlank()) allUsers
@@ -80,28 +83,26 @@ fun ContactsScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             ChatWaveMainHeader(
-                title = "People & Calls Hub",
-                subtitle = "${allUsers.size} contacts • ${recentCalls.size} calls • ${activeMeetings.size} live rooms",
+                title = if (isBn) "মানুষ ও কল" else "People & Calls",
+                subtitle = if (isBn) {
+                    "${allUsers.size} পরিচিতি • ${recentCalls.size} কল • ${activeMeetings.size} মিটিং"
+                } else {
+                    "${allUsers.size} contacts • ${recentCalls.size} calls • ${activeMeetings.size} meetings"
+                },
                 actions = {
                     HeaderFrostedIconButton(
                         onClick = onOpenQrScanner,
-                        contentDescription = "Scan QR Code",
+                        contentDescription = strings.quickQrScanLabel,
                         modifier = Modifier.testTag("contacts_qr_scanner_btn")
                     ) {
-                        Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan QR Code")
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = strings.quickQrScanLabel)
                     }
                     HeaderFrostedIconButton(
                         onClick = onOpenMeetings,
-                        contentDescription = "New Meeting",
+                        contentDescription = strings.quickMeetingLabel,
                         modifier = Modifier.testTag("contacts_new_meeting_btn")
                     ) {
-                        Icon(Icons.Default.Groups, contentDescription = "New Meeting")
-                    }
-                    HeaderFrostedIconButton(
-                        onClick = { onOpenSocialBridge(ExternalChannel.WHATSAPP, "", "") },
-                        contentDescription = "Omni-Send Hub"
-                    ) {
-                        Icon(Icons.Default.SendToMobile, contentDescription = "Omni-Send Hub")
+                        Icon(Icons.Default.Groups, contentDescription = strings.quickMeetingLabel)
                     }
                 }
             )
@@ -126,6 +127,11 @@ fun ContactsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     PeopleHubTab.entries.forEach { tab ->
+                        val tabLabel = when (tab) {
+                            PeopleHubTab.CONTACTS -> if (isBn) "পরিচিতি" else "Contacts"
+                            PeopleHubTab.CALLS -> if (isBn) "কল" else "Calls"
+                            PeopleHubTab.MEETINGS -> if (isBn) "মিটিং" else "Meetings"
+                        }
                         val badgeCount = when (tab) {
                             PeopleHubTab.CONTACTS -> allUsers.size
                             PeopleHubTab.CALLS -> recentCalls.size
@@ -136,9 +142,10 @@ fun ContactsScreen(
                             onClick = { selectedHubTab = tab },
                             label = {
                                 Text(
-                                    text = if (badgeCount > 0) "${tab.label} ($badgeCount)" else tab.label,
+                                    text = if (badgeCount > 0) "$tabLabel ($badgeCount)" else tabLabel,
                                     fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             },
                             modifier = Modifier
@@ -337,6 +344,9 @@ private fun ContactHubCard(
     onStartCall: (String) -> Unit,
     onOpenSocialBridge: (ExternalChannel) -> Unit
 ) {
+    val isBn = LocalAppStrings.current.langCode == "bn"
+    var showExternalMenu by remember { mutableStateOf(false) }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -364,15 +374,16 @@ private fun ContactHubCard(
                     val handles = buildList {
                         if (user.username.isNotBlank()) add("@${user.username}")
                         if (user.phoneNumber.isNotBlank()) add(user.phoneNumber)
-                        if (user.instagramHandle.isNotBlank()) add("IG:@${user.instagramHandle}")
                     }.joinToString(" • ")
-                    Text(
-                        text = handles,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (handles.isNotBlank()) {
+                        Text(
+                            text = handles,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     if (user.status.isNotBlank()) {
                         Text(
                             text = user.status,
@@ -392,75 +403,71 @@ private fun ContactHubCard(
             }
 
             Spacer(modifier = Modifier.height(10.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = onStartChat,
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
                 ) {
-                    FilledTonalButton(
-                        onClick = onStartChat,
-                        contentPadding = PaddingValues(horizontal = 10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .minimumInteractiveComponentSize()
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Message", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
-                    FilledTonalButton(
-                        onClick = { onOpenSocialBridge(ExternalChannel.WHATSAPP) },
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = Color(0xFF25D366).copy(alpha = 0.16f),
-                            contentColor = Color(0xFF128C7E)
-                        ),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .minimumInteractiveComponentSize()
-                    ) {
-                        Icon(Icons.Default.Forum, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("WhatsApp", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                    }
+                    Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isBn) "মেসেজ" else "Message",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = { onOpenSocialBridge(ExternalChannel.INSTAGRAM) },
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = Color(0xFFC13584).copy(alpha = 0.16f),
-                            contentColor = Color(0xFFC13584)
-                        ),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
+                Box(modifier = Modifier.weight(1f)) {
+                    OutlinedButton(
+                        onClick = { showExternalMenu = true },
+                        contentPadding = PaddingValues(horizontal = 12.dp),
                         modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .minimumInteractiveComponentSize()
+                            .fillMaxWidth()
+                            .height(48.dp)
                     ) {
-                        Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Instagram", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text(
+                            text = if (isBn) "অন্য অ্যাপ" else "Other Apps",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
                     }
-                    FilledTonalButton(
-                        onClick = { onOpenSocialBridge(ExternalChannel.SMS) },
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = Color(0xFF0284C7).copy(alpha = 0.16f),
-                            contentColor = Color(0xFF0284C7)
-                        ),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .minimumInteractiveComponentSize()
+                    DropdownMenu(
+                        expanded = showExternalMenu,
+                        onDismissRequest = { showExternalMenu = false }
                     ) {
-                        Icon(Icons.Default.Sms, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("SMS", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        DropdownMenuItem(
+                            text = { Text("WhatsApp") },
+                            leadingIcon = { Icon(Icons.Default.Forum, contentDescription = null, tint = Color(0xFF128C7E)) },
+                            onClick = {
+                                showExternalMenu = false
+                                onOpenSocialBridge(ExternalChannel.WHATSAPP)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Instagram") },
+                            leadingIcon = { Icon(Icons.Default.PhotoCamera, contentDescription = null, tint = Color(0xFFC13584)) },
+                            onClick = {
+                                showExternalMenu = false
+                                onOpenSocialBridge(ExternalChannel.INSTAGRAM)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("SMS") },
+                            leadingIcon = { Icon(Icons.Default.Sms, contentDescription = null, tint = Color(0xFF0284C7)) },
+                            onClick = {
+                                showExternalMenu = false
+                                onOpenSocialBridge(ExternalChannel.SMS)
+                            }
+                        )
                     }
                 }
             }

@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.util.Rational
+import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +18,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
+import com.example.data.AppLockPreferences
 import com.example.data.ChatRepository
 import com.example.data.ThemePreferences
 import com.example.ui.auth.AuthScreen
@@ -125,6 +127,10 @@ class MainActivity : FragmentActivity() {
 
         val chatRepository = ChatRepository(this)
         val themePreferences = ThemePreferences(this)
+        val appLockPrefs = AppLockPreferences(this)
+        try {
+            applyScreenSecurity(appLockPrefs.isScreenSecurityEnabled())
+        } catch (_: Throwable) {}
         val initialAppearance = try {
             themePreferences.load()
         } catch (_: Throwable) {
@@ -190,6 +196,7 @@ class MainActivity : FragmentActivity() {
                                         onConsumeDeepLinkChat = { pendingChatTarget = null },
                                         deepLinkCallId = pendingCallId,
                                         onConsumeDeepLinkCall = { pendingCallId = null },
+                                        onScreenSecurityChanged = { enabled -> applyScreenSecurity(enabled) },
                                         onSignOut = {
                                             try { Firebase.auth.signOut() } catch (_: Throwable) {}
                                             currentUser = null
@@ -266,5 +273,15 @@ class MainActivity : FragmentActivity() {
         if (!chatId.isNullOrBlank()) {
             pendingChatTarget = chatId to (chatTitle ?: "Chat")
         }
+    }
+
+    private fun applyScreenSecurity(enabled: Boolean) {
+        try {
+            if (enabled) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        } catch (_: Throwable) {}
     }
 }

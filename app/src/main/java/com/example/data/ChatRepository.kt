@@ -2235,6 +2235,54 @@ class ChatRepository(context: Context) {
         }
     }
 
+    suspend fun askCopilotWithAi(question: String): String {
+        if (question.isBlank()) return ""
+        return try {
+            val prompt = "You are ChatWave Copilot, a super-helpful assistant. Answer clearly, concisely, and use Markdown (**bold**, bullet points, or ```code``` blocks when helpful). Match the user's language (Bengali or English):\n\n$question"
+            runAiText(prompt).ifBlank { "No response generated." }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            "AI unavailable: ${e.localizedMessage ?: "Network error"}"
+        }
+    }
+
+    suspend fun enhanceArtPromptWithAi(idea: String): String {
+        if (idea.isBlank()) return idea
+        return try {
+            val prompt = "Expand this short image idea into a vivid, studio-quality 1-sentence visual prompt (lighting, composition, details). Return ONLY the enhanced prompt:\n\n$idea"
+            runAiText(prompt).ifBlank { idea }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            idea
+        }
+    }
+
+    suspend fun summarizeUnreadBriefingWithAi(
+        unreadSummaryLines: List<String>,
+        preferBengali: Boolean
+    ): String {
+        if (unreadSummaryLines.isEmpty()) {
+            return if (preferBengali) "সব চ্যাট পড়া হয়ে গেছে—কোনো আনরিড মেসেজ নেই!" else "All caught up — no unread chats right now!"
+        }
+        return try {
+            val langHint = if (preferBengali) "Bengali" else "English"
+            val payload = unreadSummaryLines.take(15).joinToString("\n")
+            val prompt = """
+                Create a crisp, executive Daily Briefing in $langHint summarizing these unread chats.
+                Highlight urgent items first using **bold** chat titles and short bullet points:
+                
+                $payload
+            """.trimIndent()
+            runAiText(prompt).ifBlank { unreadSummaryLines.joinToString("\n• ", prefix = "• ") }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            "Briefing unavailable: ${e.localizedMessage ?: "Network error"}"
+        }
+    }
+
     fun observeStatuses(): Flow<List<StatusStory>> = callbackFlow {
         val cutoffMillis = System.currentTimeMillis() - 24L * 60L * 60L * 1000L
         val listener = firestore.collection("statuses")
