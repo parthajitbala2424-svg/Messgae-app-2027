@@ -83,6 +83,7 @@ fun ProfileScreen(
     deviceSessions: List<DeviceSession> = emptyList(),
     currentDeviceId: String = "",
     onRevokeSession: (String) -> Unit = {},
+    onLinkWebByCode: suspend (String) -> Result<String> = { Result.failure(IllegalStateException("Unavailable")) },
     onOpenQrScanner: () -> Unit = {},
     onOpenSavedVault: () -> Unit = {},
     onOpenWifiDirect: () -> Unit = {},
@@ -141,6 +142,9 @@ fun ProfileScreen(
     var showBusinessStudioSheet by remember { mutableStateOf(false) }
     var showAutoDownloadSheet by remember { mutableStateOf(false) }
     var showEncryptedBackupDialog by remember { mutableStateOf(false) }
+    var showPowerToolsSheet by remember { mutableStateOf(false) }
+    var showDeveloperSheet by remember { mutableStateOf(false) }
+    val streakState = remember(context) { com.example.data.PersonalProductivityPrefs.getStreak(context) }
     val backupManager = remember(context) { ChatBackupManager(context) }
     val backupGmail = remember(user.email) { backupManager.getBackupGmail(user.email ?: "") }
     var backupSummary by remember { mutableStateOf(backupManager.getLastBackupSummary()) }
@@ -819,6 +823,79 @@ fun ProfileScreen(
                         subtitle = if (crashReport.isNullOrBlank()) "Healthy • No issues" else "Crash log captured • Tap to view",
                         onClick = { showCrashDialog = true }
                     )
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                    SettingsNavigationRow(
+                        icon = Icons.Default.AutoAwesomeMosaic,
+                        iconTint = Color(0xFF6366F1),
+                        title = "Power Tools Hub (23 Pro Tools)",
+                        subtitle = "🔥 ${streakState.currentStreak}-day streak • Expense, Habits, BMI, GST, Focus, EMI, QR",
+                        badgeText = "PRO",
+                        testTagName = "open_power_tools_card",
+                        onClick = { showPowerToolsSheet = true }
+                    )
+                }
+
+                // Stylish Gradient Developer Card
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF008069), Color(0xFF0F766E), Color(0xFF1E3A8A))
+                            )
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(22.dp))
+                        .clickable { showDeveloperSheet = true }
+                        .padding(16.dp)
+                        .testTag("open_developer_card")
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.22f),
+                                border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.55f)),
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text("PB", color = Color.White, fontWeight = FontWeight.ExtraBold)
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Developed by ${com.example.util.DeveloperInfo.NAME}", color = Color.White, fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleMedium)
+                                Text(com.example.util.DeveloperInfo.EMAIL, color = Color.White.copy(alpha = 0.88f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(com.example.util.DeveloperInfo.PHONE_DISPLAY, color = Color.White.copy(alpha = 0.88f), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(
+                                onClick = { com.example.util.DeveloperInfo.dialDeveloper(context) },
+                                colors = ButtonDefaults.filledTonalButtonColors(containerColor = Color.White.copy(alpha = 0.22f), contentColor = Color.White),
+                                modifier = Modifier.weight(1f).height(48.dp)
+                            ) {
+                                Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp)); Text("Call", maxLines = 1)
+                            }
+                            FilledTonalButton(
+                                onClick = { com.example.util.DeveloperInfo.emailDeveloper(context) },
+                                colors = ButtonDefaults.filledTonalButtonColors(containerColor = Color.White.copy(alpha = 0.22f), contentColor = Color.White),
+                                modifier = Modifier.weight(1f).height(48.dp)
+                            ) {
+                                Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp)); Text("Email", maxLines = 1)
+                            }
+                            FilledTonalButton(
+                                onClick = { com.example.util.DeveloperInfo.shareDeveloperCard(context) },
+                                colors = ButtonDefaults.filledTonalButtonColors(containerColor = Color.White.copy(alpha = 0.22f), contentColor = Color.White),
+                                modifier = Modifier.weight(1f).height(48.dp)
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp)); Text("Share", maxLines = 1)
+                            }
+                        }
+                    }
                 }
 
                 // Quick Share & Web Tools
@@ -970,6 +1047,7 @@ fun ProfileScreen(
             deviceSessions = deviceSessions,
             currentDeviceId = currentDeviceId,
             onRevokeSession = onRevokeSession,
+            onLinkByCode = onLinkWebByCode,
             onOpenQrScanner = onOpenQrScanner,
             onDismiss = { showSessionsSheet = false }
         )
@@ -1078,6 +1156,19 @@ fun ProfileScreen(
                 pendingEncryptedRestorePass = pass
                 encryptedRestorePicker.launch(arrayOf("*/*"))
             }
+        )
+    }
+
+    if (showPowerToolsSheet) {
+        com.example.ui.components.PowerToolsSuiteSheet(
+            onDismiss = { showPowerToolsSheet = false },
+            onFeedback = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+        )
+    }
+
+    if (showDeveloperSheet) {
+        com.example.ui.components.AboutDeveloperSheet(
+            onDismiss = { showDeveloperSheet = false }
         )
     }
 

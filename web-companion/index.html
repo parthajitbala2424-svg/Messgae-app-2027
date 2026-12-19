@@ -3,57 +3,115 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ChatWave Web Companion</title>
+  <title>ChatWave Web & Desktop Companion</title>
   <link rel="stylesheet" href="styles.css" />
+  <!-- Real ISO-compliant QR Code generator so Android ML Kit camera scans reliably -->
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
 </head>
 <body>
   <div id="app" class="app-shell">
-    <!-- Pairing Screen -->
+    <!-- Pairing & Direct Login Screen -->
     <section id="pairScreen" class="pair-card">
       <div class="brand-row">
         <div class="brand-badge">CW</div>
-        <div>
-          <h1>ChatWave Web</h1>
-          <p class="subtitle">Link your phone securely via QR code</p>
+        <div class="brand-meta">
+          <h1>ChatWave Web &amp; Desktop</h1>
+          <p class="subtitle">Link with QR code, 8-char pairing code, Google, or Phone OTP</p>
+        </div>
+        <button id="pairThemeBtn" class="icon-btn" title="Toggle Dark Mode" type="button">◐</button>
+      </div>
+
+      <div class="tab-bar" role="tablist">
+        <button class="tab-btn active" data-tab="qr" type="button">QR / Link Code</button>
+        <button class="tab-btn" data-tab="phone" type="button">Phone OTP</button>
+        <button class="tab-btn" data-tab="google" type="button">Google Sign-In</button>
+      </div>
+
+      <!-- TAB 1: Real QR + 8-Char Pairing Code -->
+      <div id="tab-qr" class="tab-pane active">
+        <div class="pair-grid">
+          <div class="qr-panel">
+            <div id="qrBox" class="qr-box" aria-label="ChatWave Web Pairing QR"></div>
+            <div class="code-chip-wrap">
+              <span class="code-label">Pairing Code</span>
+              <strong id="pairCodeDisplay" class="pair-code-big">---- ----</strong>
+            </div>
+            <div class="btn-row-tight">
+              <button id="copyPairCodeBtn" class="btn-secondary" type="button">Copy Code</button>
+              <button id="refreshQrBtn" class="btn-secondary" type="button">New QR</button>
+            </div>
+          </div>
+          <div class="steps-panel">
+            <h2>Link from your Android phone</h2>
+            <ol>
+              <li>Open <strong>ChatWave</strong> on your phone.</li>
+              <li>Go to <strong>Profile &gt; Linked Devices</strong>.</li>
+              <li>Tap <strong>Scan QR Code</strong> OR enter the <strong>8-char Pairing Code</strong>.</li>
+              <li>Approve the prompt to sync your live Firestore chats &amp; messages.</li>
+            </ol>
+            <div class="status-pill" id="sessionStatus">Initializing secure pairing session...</div>
+            <p id="pairError" class="error-box hidden"></p>
+            <p class="hint">
+              Developer: <strong>Parthajit Bala</strong> • <code>parthajitbala1998@gmail.com</code> • <code>+91 9474112549</code>
+            </p>
+          </div>
         </div>
       </div>
 
-      <div class="pair-grid">
-        <div class="qr-panel">
-          <canvas id="qrCanvas" width="220" height="220" aria-label="ChatWave Web Pairing QR"></canvas>
-          <p id="pairCodeText" class="pair-code">Session: Initializing...</p>
-          <button id="refreshQrBtn" class="btn-secondary" type="button">Regenerate Session</button>
+      <!-- TAB 2: Direct Phone Number OTP Login on Desktop -->
+      <div id="tab-phone" class="tab-pane">
+        <div class="auth-box">
+          <h2>Sign in with Phone Number (OTP)</h2>
+          <p class="subtitle">Use the same mobile number registered in your ChatWave Android app.</p>
+          <div class="phone-row">
+            <select id="countryCodeSelect" aria-label="Country Code">
+              <option value="+91">🇮🇳 +91</option>
+              <option value="+880">🇧🇩 +880</option>
+              <option value="+1">🇺🇸 +1</option>
+              <option value="+44">🇬🇧 +44</option>
+              <option value="+971">🇦🇪 +971</option>
+              <option value="+966">🇸🇦 +966</option>
+            </select>
+            <input id="webPhoneInput" type="tel" placeholder="9474112549" autocomplete="tel" />
+          </div>
+          <div id="recaptcha-container"></div>
+          <button id="webSendOtpBtn" class="btn-primary full" type="button">Send OTP Code</button>
+
+          <div id="webOtpVerifyWrap" class="hidden otp-verify-wrap">
+            <input id="webOtpInput" type="text" inputmode="numeric" maxlength="6" placeholder="Enter 6-digit OTP" />
+            <button id="webVerifyOtpBtn" class="btn-primary full" type="button">Verify &amp; Open Chats</button>
+          </div>
+          <p id="webPhoneStatus" class="status-inline"></p>
+          <p id="webPhoneError" class="error-box hidden"></p>
         </div>
-        <div class="steps-panel">
-          <h2>How to link</h2>
-          <ol>
-            <li>Open <strong>ChatWave</strong> on your Android phone.</li>
-            <li>Go to <strong>Profile &gt; Linked Devices</strong>.</li>
-            <li>Tap <strong>Link Web / Desktop (QR)</strong>.</li>
-            <li>Scan this QR code to sync encrypted chats &amp; files.</li>
-          </ol>
-          <div class="status-pill" id="sessionStatus">Awaiting phone approval</div>
-          <p class="hint">
-            Uses end-to-end session pairing payload (<code>chatwave://web?s=...&amp;k=...</code>).
-            Host via <code>firebase deploy --only hosting</code>.
-          </p>
-          <button id="demoPreviewBtn" class="btn-primary" type="button">Preview Desktop Workspace</button>
+      </div>
+
+      <!-- TAB 3: Direct Google Sign-In on Desktop -->
+      <div id="tab-google" class="tab-pane">
+        <div class="auth-box">
+          <h2>Sign in with Google Account</h2>
+          <p class="subtitle">Sign in directly with the Google account linked to your ChatWave mobile app for instant chat sync.</p>
+          <button id="webGoogleSignInBtn" class="btn-primary full" type="button">Continue with Google</button>
+          <p id="webGoogleError" class="error-box hidden"></p>
         </div>
       </div>
     </section>
 
-    <!-- Linked Workspace Screen -->
+    <!-- Linked Live Firestore Workspace Screen -->
     <section id="workspaceScreen" class="workspace hidden">
       <aside class="sidebar">
         <header class="sidebar-header">
-          <div class="brand-mini">ChatWave Web</div>
+          <div>
+            <div class="brand-mini">ChatWave Web</div>
+            <div id="signedInUserLabel" class="chat-sub">Connected</div>
+          </div>
           <div class="header-actions">
             <button id="themeToggleBtn" class="icon-btn" title="Toggle Dark Mode" type="button">◐</button>
-            <button id="unlinkBtn" class="icon-btn" title="Unlink Device" type="button">⏻</button>
+            <button id="unlinkBtn" class="icon-btn" title="Log out / Unlink Device" type="button">⏻</button>
           </div>
         </header>
         <div class="search-wrap">
-          <input id="chatSearchInput" type="search" placeholder="Search chats or messages..." />
+          <input id="chatSearchInput" type="search" placeholder="Search chats..." />
         </div>
         <ul id="chatList" class="chat-list"></ul>
       </aside>
@@ -62,11 +120,13 @@
         <header class="chat-header">
           <div>
             <div id="activeChatTitle" class="chat-title">Select a chat</div>
-            <div id="activeChatSub" class="chat-sub">End-to-end encrypted desktop companion</div>
+            <div id="activeChatSub" class="chat-sub">Real-time Firestore sync</div>
           </div>
-          <span class="e2ee-badge">E2EE Verified</span>
+          <span class="e2ee-badge">Linked &amp; Live</span>
         </header>
-        <div id="messagesArea" class="messages-area"></div>
+        <div id="messagesArea" class="messages-area">
+          <div class="empty-chat">Pick any conversation from the left to read &amp; reply in real time.</div>
+        </div>
         <form id="composerForm" class="composer">
           <input id="composerInput" type="text" placeholder="Type a message..." autocomplete="off" />
           <button type="submit" class="btn-send">Send</button>
@@ -74,6 +134,8 @@
       </main>
     </section>
   </div>
-  <script src="app.js"></script>
+
+  <!-- Firebase Web SDK (Modular v10 via gstatic CDN) -->
+  <script type="module" src="app.js"></script>
 </body>
 </html>

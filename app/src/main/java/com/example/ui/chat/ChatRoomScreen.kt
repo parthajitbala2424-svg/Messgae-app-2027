@@ -1136,6 +1136,32 @@ fun ChatRoomScreen(
                                             }
                                         )
                                         DropdownMenuItem(
+                                            text = { Text("Export Chat (.html)") },
+                                            leadingIcon = { Icon(Icons.Default.Description, contentDescription = null) },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                com.example.util.ChatTranscriptExporter.exportAndShare(
+                                                    context = context,
+                                                    chatTitle = effectiveTitle,
+                                                    messages = messages,
+                                                    asHtml = true
+                                                )
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Chat Analytics & Insights") },
+                                            leadingIcon = { Icon(Icons.Default.Analytics, contentDescription = null) },
+                                            onClick = {
+                                                showMoreMenu = false
+                                                val stats = com.example.util.ChatAnalyticsEngine.analyze(messages, currentUserId)
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar(
+                                                        "📊 ${stats.totalMessages} msgs (You: ${stats.sentByMe}, Media: ${stats.mediaCount}, Voice: ${stats.voiceCount}, Words: ${stats.totalWords}) • Top: ${stats.topSenderName}"
+                                                    )
+                                                }
+                                            }
+                                        )
+                                        DropdownMenuItem(
                                             text = { Text("Pin to Home Screen") },
                                             leadingIcon = { Icon(Icons.Default.AddToHomeScreen, contentDescription = null) },
                                             onClick = {

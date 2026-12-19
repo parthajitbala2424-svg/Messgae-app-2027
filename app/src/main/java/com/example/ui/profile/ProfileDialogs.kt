@@ -587,54 +587,188 @@ internal fun DeviceSessionsSheet(
     deviceSessions: List<DeviceSession>,
     currentDeviceId: String,
     onRevokeSession: (String) -> Unit,
+    onLinkByCode: suspend (String) -> Result<String> = { Result.failure(IllegalStateException("Unavailable")) },
     onOpenQrScanner: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val fmt = remember { SimpleDateFormat("MMM dd, hh:mm a", Locale.getDefault()) }
+    var codeInput by remember { mutableStateOf("") }
+    var isLinking by remember { mutableStateOf(false) }
+    var linkFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(bottom = 28.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("Linked Devices & Web Companion", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text("Linked Devices & Desktop Login", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text(
-                text = "Pair ChatWave Web / Desktop via QR code or manage signed-in Android sessions.",
+                text = "Open ChatWave Web on your laptop/PC, then scan the QR code or enter the 8-character pairing code.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            // Desktop URL banner with 1-tap Copy & Open
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Computer, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Desktop Web URL", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Text(
+                            text = com.example.util.WebPairingHelper.WEB_COMPANION_URL,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                    IconButton(onClick = {
+                        com.example.util.DeveloperInfo.copyToClipboard(
+                            context,
+                            "Desktop URL",
+                            com.example.util.WebPairingHelper.WEB_COMPANION_URL
+                        )
+                    }) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy Desktop URL", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = {
+                        try {
+                            context.startActivity(
+                                android.content.Intent(
+                                    android.content.Intent.ACTION_VIEW,
+                                    android.net.Uri.parse(com.example.util.WebPairingHelper.WEB_COMPANION_URL)
+                                )
+                            )
+                        } catch (_: Throwable) {}
+                    }) {
+                        Icon(Icons.Default.OpenInBrowser, contentDescription = "Open Desktop URL", modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+
             Button(
                 onClick = {
                     onDismiss()
                     onOpenQrScanner()
                 },
-                modifier = Modifier.fillMaxWidth().height(48.dp)
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("link_desktop_qr_button")
             ) {
                 Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Link Web / Desktop Browser (Scan QR)", fontWeight = FontWeight.Bold)
+                Text("Scan Desktop QR Code", fontWeight = FontWeight.Bold)
             }
+
+            // Alternative: 8-Char Pairing Code (works even without camera!)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Or Link with 8-Char Pairing Code", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = codeInput,
+                            onValueChange = { codeInput = it.uppercase().take(9) },
+                            placeholder = { Text("ABCD-1234") },
+                            singleLine = true,
+                            enabled = !isLinking,
+                            modifier = Modifier.weight(1f).testTag("desktop_pair_code_input")
+                        )
+                        Button(
+                            enabled = !isLinking && com.example.util.WebPairingHelper.isValidPairCode(codeInput),
+                            onClick = {
+                                scope.launch {
+                                    isLinking = true
+                                    linkFeedback = null
+                                    val res = onLinkByCode(codeInput)
+                                    isLinking = false
+                                    res.fold(
+                                        onSuccess = { browser ->
+                                            codeInput = ""
+                                            linkFeedback = true to "Linked $browser successfully! Check your desktop."
+                                        },
+                                        onFailure = { err ->
+                                            linkFeedback = false to (err.localizedMessage ?: "Failed to link device")
+                                        }
+                                    )
+                                }
+                            },
+                            modifier = Modifier.height(48.dp).testTag("link_desktop_code_button")
+                        ) {
+                            if (isLinking) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                            } else {
+                                Text("Link")
+                            }
+                        }
+                    }
+                    linkFeedback?.let { (ok, msg) ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (ok) Color(0xFF10B981) else MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider()
+            val otherDevices = deviceSessions.filterNot { it.id == currentDeviceId || it.deviceId == currentDeviceId }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Active Sessions (${deviceSessions.size.coerceAtLeast(1)})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                if (otherDevices.size > 1) {
+                    TextButton(onClick = { otherDevices.forEach { onRevokeSession(it.id) } }) {
+                        Text("Log out all", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+
             if (deviceSessions.isEmpty()) {
-                Text("Current Android device active.", style = MaterialTheme.typography.bodyMedium)
+                Text("This Android device is currently active.", style = MaterialTheme.typography.bodyMedium)
             } else {
                 deviceSessions.forEach { sess ->
                     val isCurrent = sess.id == currentDeviceId || sess.deviceId == currentDeviceId
+                    val isWeb = com.example.util.WebPairingHelper.isWebSessionDocId(sess.id) ||
+                        sess.platform.contains("Web", ignoreCase = true)
                     val lastStr = sess.lastActive?.toDate()?.let { fmt.format(it) } ?: "Active now"
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                        color = if (isWeb) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.PhoneAndroid, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Icon(
+                                imageVector = if (isWeb) Icons.Default.Computer else Icons.Default.PhoneAndroid,
+                                contentDescription = null,
+                                tint = if (isWeb) Color(0xFF10B981) else MaterialTheme.colorScheme.primary
+                            )
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (isCurrent) "${sess.deviceName} (This device)" else sess.deviceName.ifBlank { "Android Device" },
+                                    text = if (isCurrent) "${sess.deviceName} (This device)" else sess.deviceName.ifBlank { if (isWeb) "Desktop Browser" else "Android Device" },
                                     fontWeight = FontWeight.Bold,
                                     style = MaterialTheme.typography.bodyMedium
                                 )
@@ -646,7 +780,7 @@ internal fun DeviceSessionsSheet(
                             }
                             if (!isCurrent) {
                                 TextButton(onClick = { onRevokeSession(sess.id) }) {
-                                    Text("Revoke", color = MaterialTheme.colorScheme.error)
+                                    Text(if (isWeb) "Log out" else "Revoke", color = MaterialTheme.colorScheme.error)
                                 }
                             }
                         }

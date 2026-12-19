@@ -1,146 +1,444 @@
-(() => {
-  const pairScreen = document.getElementById("pairScreen");
-  const workspaceScreen = document.getElementById("workspaceScreen");
-  const qrCanvas = document.getElementById("qrCanvas");
-  const pairCodeText = document.getElementById("pairCodeText");
-  const refreshQrBtn = document.getElementById("refreshQrBtn");
-  const demoPreviewBtn = document.getElementById("demoPreviewBtn");
-  const unlinkBtn = document.getElementById("unlinkBtn");
-  const themeToggleBtn = document.getElementById("themeToggleBtn");
-  const chatListEl = document.getElementById("chatList");
-  const chatSearchInput = document.getElementById("chatSearchInput");
-  const activeChatTitle = document.getElementById("activeChatTitle");
-  const messagesArea = document.getElementById("messagesArea");
-  const composerForm = document.getElementById("composerForm");
-  const composerInput = document.getElementById("composerInput");
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import {
+  getAuth,
+  onAuthStateChanged,
+  signOut,
+  GoogleAuthProvider,
+  signInWithPopup,
+  RecaptchaVerifier,
+  signInWithPhoneNumber,
+  signInWithCustomToken,
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+import {
+  getFirestore,
+  collection,
+  doc,
+  setDoc,
+  addDoc,
+  onSnapshot,
+  query,
+  where,
+  orderBy,
+  limit,
+  serverTimestamp,
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import {
+  getFunctions,
+  httpsCallable,
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-functions.js";
 
-  let activeSessionId = "";
-  let activeChatId = "general";
+// Project config matching google-services.json (public Web client config)
+const firebaseConfig = {
+  apiKey: "AIzaSyAXN_B5fpSmWZkJkJi9Wv-QwdQ9-3NDZ1c",
+  authDomain: "gen-lang-client-0334424259.firebaseapp.com",
+  projectId: "gen-lang-client-0334424259",
+  storageBucket: "gen-lang-client-0334424259.firebasestorage.app",
+  messagingSenderId: "373857144980",
+};
 
-  const previewThreads = [
-    {
-      id: "general",
-      name: "ChatWave Linked Workspace",
-      last: "Session ready for Firestore Web sync",
-      messages: [
-        { dir: "in", text: "Welcome to ChatWave Web Companion. Scan the QR from Android > Profile > Linked Devices to attach your live Firestore account." },
-        { dir: "out", text: "Ready! End-to-end session pairing payload format: chatwave://web?s=<session>&k=<key>" }
-      ]
-    }
-  ];
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const functions = getFunctions(app);
+const claimWebSessionFn = httpsCallable(functions, "claimWebSession");
 
-  function randomHex(len) {
-    const bytes = new Uint8Array(len / 2);
-    crypto.getRandomValues(bytes);
-    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+// DOM Elements
+const pairScreen = document.getElementById("pairScreen");
+const workspaceScreen = document.getElementById("workspaceScreen");
+const qrBox = document.getElementById("qrBox");
+const pairCodeDisplay = document.getElementById("pairCodeDisplay");
+const sessionStatus = document.getElementById("sessionStatus");
+const pairError = document.getElementById("pairError");
+const refreshQrBtn = document.getElementById("refreshQrBtn");
+const copyPairCodeBtn = document.getElementById("copyPairCodeBtn");
+const pairThemeBtn = document.getElementById("pairThemeBtn");
+const themeToggleBtn = document.getElementById("themeToggleBtn");
+const unlinkBtn = document.getElementById("unlinkBtn");
+const signedInUserLabel = document.getElementById("signedInUserLabel");
+
+const countryCodeSelect = document.getElementById("countryCodeSelect");
+const webPhoneInput = document.getElementById("webPhoneInput");
+const webSendOtpBtn = document.getElementById("webSendOtpBtn");
+const webOtpVerifyWrap = document.getElementById("webOtpVerifyWrap");
+const webOtpInput = document.getElementById("webOtpInput");
+const webVerifyOtpBtn = document.getElementById("webVerifyOtpBtn");
+const webPhoneStatus = document.getElementById("webPhoneStatus");
+const webPhoneError = document.getElementById("webPhoneError");
+
+const webGoogleSignInBtn = document.getElementById("webGoogleSignInBtn");
+const webGoogleError = document.getElementById("webGoogleError");
+
+const chatListEl = document.getElementById("chatList");
+const chatSearchInput = document.getElementById("chatSearchInput");
+const activeChatTitle = document.getElementById("activeChatTitle");
+const activeChatSub = document.getElementById("activeChatSub");
+const messagesArea = document.getElementById("messagesArea");
+const composerForm = document.getElementById("composerForm");
+const composerInput = document.getElementById("composerInput");
+
+let activeSessionId = "";
+let activePairKey = "";
+let activePairCode = "";
+let activeChatId = null;
+let chatsCache = [];
+let unsubPairListener = null;
+let unsubRevokeListener = null;
+let unsubChats = null;
+let unsubMessages = null;
+let confirmationResult = null;
+let recaptchaVerifier = null;
+let currentLinkedSessionId = localStorage.getItem("chatwave_web_session_id") || "";
+
+function randomHex(bytesLen) {
+  const bytes = new Uint8Array(bytesLen);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function randomPairCode() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("");
+}
+
+async function sha256Hex(text) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function getBrowserName() {
+  const ua = navigator.userAgent;
+  if (ua.includes("Edg/")) return "Microsoft Edge (Desktop)";
+  if (ua.includes("Chrome/")) return "Google Chrome (Desktop)";
+  if (ua.includes("Firefox/")) return "Firefox (Desktop)";
+  if (ua.includes("Safari/")) return "Safari (Desktop)";
+  return "Web Browser";
+}
+
+function renderRealQr(payload) {
+  qrBox.innerHTML = "";
+  if (typeof window.qrcode === "function") {
+    const qr = window.qrcode(0, "M");
+    qr.addData(payload);
+    qr.make();
+    qrBox.innerHTML = qr.createSvgTag(4, 2);
+  } else {
+    const pre = document.createElement("div");
+    pre.style.fontSize = "11px";
+    pre.style.wordBreak = "break-all";
+    pre.textContent = payload;
+    qrBox.appendChild(pre);
   }
+}
 
-  // Deterministic visual matrix representation for the pairing payload
-  function drawPairingMatrix(payload) {
-    const ctx = qrCanvas.getContext("2d");
-    const size = qrCanvas.width;
-    const cells = 25;
-    const cell = Math.floor(size / cells);
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, size, size);
+function showError(el, msg) {
+  el.textContent = msg;
+  el.classList.remove("hidden");
+}
 
-    ctx.fillStyle = "#008069";
-    let seed = 2166136261;
-    for (let i = 0; i < payload.length; i++) {
-      seed ^= payload.charCodeAt(i);
-      seed = Math.imul(seed, 16777619) >>> 0;
-    }
+function clearError(el) {
+  el.textContent = "";
+  el.classList.add("hidden");
+}
 
-    const drawFinder = (ox, oy) => {
-      for (let y = 0; y < 7; y++) {
-        for (let x = 0; x < 7; x++) {
-          const border = x === 0 || x === 6 || y === 0 || y === 6;
-          const core = x >= 2 && x <= 4 && y >= 2 && y <= 4;
-          if (border || core) ctx.fillRect((ox + x) * cell, (oy + y) * cell, cell, cell);
+// ─── Real QR + Pairing Code Session Registration ────────────────────────────
+async function startPairingSession() {
+  clearError(pairError);
+  if (unsubPairListener) { unsubPairListener(); unsubPairListener = null; }
+
+  activeSessionId = randomHex(12); // 24 chars >= 16 rule requirement
+  activePairKey = randomHex(16);   // 32 chars
+  activePairCode = randomPairCode(); // 8 chars
+  const browserName = getBrowserName();
+
+  const payload = `chatwave://web?s=${encodeURIComponent(activeSessionId)}&k=${encodeURIComponent(activePairKey)}&name=${encodeURIComponent(browserName)}`;
+  renderRealQr(payload);
+  pairCodeDisplay.textContent = `${activePairCode.slice(0, 4)}-${activePairCode.slice(4, 8)}`;
+  sessionStatus.textContent = "Awaiting approval from your Android phone...";
+
+  try {
+    const pairKeyHash = await sha256Hex(activePairKey);
+    await setDoc(doc(db, "webSessions", activeSessionId), {
+      sessionId: activeSessionId,
+      pairKeyHash,
+      pairCode: activePairCode,
+      browserName,
+      status: "pending",
+      createdAt: serverTimestamp(),
+    });
+    await setDoc(doc(db, "pairingCodes", activePairCode), {
+      sessionId: activeSessionId,
+      status: "pending",
+      createdAt: serverTimestamp(),
+    });
+
+    unsubPairListener = onSnapshot(
+      doc(db, "webSessions", activeSessionId),
+      async (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data();
+        if (data.status === "approved") {
+          sessionStatus.textContent = "Approved! Signing into your linked chats...";
+          try {
+            const res = await claimWebSessionFn({
+              sessionId: activeSessionId,
+              pairKey: activePairKey,
+            });
+            currentLinkedSessionId = activeSessionId;
+            localStorage.setItem("chatwave_web_session_id", activeSessionId);
+            await signInWithCustomToken(auth, res.data.customToken);
+          } catch (err) {
+            showError(
+              pairError,
+              `Token exchange failed (${err.message}). Make sure Cloud Function 'claimWebSession' is deployed, or sign in via Google / Phone OTP tabs.`
+            );
+          }
+        } else if (data.status === "revoked") {
+          sessionStatus.textContent = "Session was revoked on phone. Regenerating...";
+          setTimeout(startPairingSession, 1200);
         }
+      },
+      (err) => {
+        showError(pairError, `Pairing sync note: ${err.message}. You can still sign in using Google or Phone OTP tabs.`);
       }
-    };
-    drawFinder(0, 0);
-    drawFinder(cells - 7, 0);
-    drawFinder(0, cells - 7);
+    );
+  } catch (err) {
+    showError(pairError, `Could not create cloud pairing session: ${err.message}`);
+    sessionStatus.textContent = "Offline / Deploy firestore.rules first";
+  }
+}
 
-    ctx.fillStyle = "#102027";
-    for (let y = 0; y < cells; y++) {
-      for (let x = 0; x < cells; x++) {
-        const inFinder = (x < 8 && y < 8) || (x >= cells - 8 && y < 8) || (x < 8 && y >= cells - 8);
-        if (inFinder) continue;
-        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-        if ((seed & 1) === 1) ctx.fillRect(x * cell, y * cell, cell, cell);
-      }
+// ─── Tabs ───────────────────────────────────────────────────────────────────
+document.querySelectorAll(".tab-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById(`tab-${btn.dataset.tab}`).classList.add("active");
+  });
+});
+
+// ─── Direct Google Sign-In on Desktop ───────────────────────────────────────
+webGoogleSignInBtn.addEventListener("click", async () => {
+  clearError(webGoogleError);
+  try {
+    const provider = new GoogleAuthProvider();
+    await signInWithPopup(auth, provider);
+  } catch (err) {
+    showError(webGoogleError, err.message || "Google sign-in failed.");
+  }
+});
+
+// ─── Direct Phone Number OTP Login on Desktop ───────────────────────────────
+webSendOtpBtn.addEventListener("click", async () => {
+  clearError(webPhoneError);
+  const raw = webPhoneInput.value.replace(/[\s\-().]/g, "").replace(/^0+/, "");
+  if (!raw || raw.length < 7) {
+    showError(webPhoneError, "Enter a valid mobile number.");
+    return;
+  }
+  const e164 = raw.startsWith("+") ? raw : `${countryCodeSelect.value}${raw}`;
+  webPhoneStatus.textContent = `Sending OTP to ${e164}...`;
+  try {
+    if (!recaptchaVerifier) {
+      recaptchaVerifier = new RecaptchaVerifier(auth, "recaptcha-container", { size: "normal" });
     }
+    confirmationResult = await signInWithPhoneNumber(auth, e164, recaptchaVerifier);
+    webOtpVerifyWrap.classList.remove("hidden");
+    webPhoneStatus.textContent = `OTP sent to ${e164}. Enter the 6-digit code below.`;
+  } catch (err) {
+    webPhoneStatus.textContent = "";
+    showError(webPhoneError, err.message || "OTP send failed. Ensure Phone Auth is enabled in Firebase Console.");
   }
+});
 
-  function generateSession() {
-    activeSessionId = randomHex(12);
-    const key = randomHex(16);
-    const payload = `chatwave://web?s=${activeSessionId}&k=${key}`;
-    drawPairingMatrix(payload);
-    pairCodeText.textContent = `Session: ${activeSessionId}`;
+webVerifyOtpBtn.addEventListener("click", async () => {
+  clearError(webPhoneError);
+  const code = webOtpInput.value.replace(/\D/g, "").trim();
+  if (!confirmationResult || code.length < 6) {
+    showError(webPhoneError, "Enter the full 6-digit OTP code.");
+    return;
   }
-
-  function renderChats(filter = "") {
-    chatListEl.innerHTML = "";
-    previewThreads
-      .filter((t) => t.name.toLowerCase().includes(filter.toLowerCase()))
-      .forEach((thread) => {
-        const li = document.createElement("li");
-        li.className = "chat-item" + (thread.id === activeChatId ? " active" : "");
-        li.innerHTML = `<div class="chat-item-name"></div><div class="chat-item-last"></div>`;
-        li.querySelector(".chat-item-name").textContent = thread.name;
-        li.querySelector(".chat-item-last").textContent = thread.last;
-        li.addEventListener("click", () => {
-          activeChatId = thread.id;
-          renderChats(chatSearchInput.value);
-          renderMessages();
-        });
-        chatListEl.appendChild(li);
-      });
+  try {
+    await confirmationResult.confirm(code);
+  } catch (err) {
+    showError(webPhoneError, err.message || "Invalid OTP code.");
   }
+});
 
-  function renderMessages() {
-    const thread = previewThreads.find((t) => t.id === activeChatId) || previewThreads[0];
-    activeChatTitle.textContent = thread.name;
+// ─── Live Firestore Chats & Messages Sync ───────────────────────────────────
+function subscribeChats(user) {
+  if (unsubChats) unsubChats();
+  const q = query(
+    collection(db, "chats"),
+    where("participants", "array-contains", user.uid),
+    limit(60)
+  );
+  unsubChats = onSnapshot(q, (snap) => {
+    chatsCache = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => (b.updatedAt?.toMillis?.() || 0) - (a.updatedAt?.toMillis?.() || 0));
+    renderChats(chatSearchInput.value, user.uid);
+  });
+}
+
+function getChatTitle(chat, myUid) {
+  if (chat.savedVault) return "Saved Messages";
+  if (chat.group) return chat.groupName || "Group Chat";
+  if (chat.aiChat) return "ChatWave AI";
+  const otherUid = (chat.participants || []).find((p) => p !== myUid);
+  return (chat.participantNames && chat.participantNames[otherUid]) || chat.lastSenderName || "Chat";
+}
+
+function renderChats(filter = "", myUid = auth.currentUser?.uid) {
+  chatListEl.innerHTML = "";
+  const term = filter.toLowerCase().trim();
+  const items = chatsCache.filter((c) => getChatTitle(c, myUid).toLowerCase().includes(term));
+  if (items.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "chat-item";
+    empty.textContent = "No chats found yet.";
+    chatListEl.appendChild(empty);
+    return;
+  }
+  items.forEach((chat) => {
+    const li = document.createElement("li");
+    li.className = "chat-item" + (chat.id === activeChatId ? " active" : "");
+    const titleEl = document.createElement("div");
+    titleEl.className = "chat-item-name";
+    titleEl.textContent = getChatTitle(chat, myUid);
+    const lastEl = document.createElement("div");
+    lastEl.className = "chat-item-last";
+    lastEl.textContent = chat.lastMessage?.startsWith("e2ee:") ? "🔒 Encrypted message" : (chat.lastMessage || "Open to view messages");
+    li.append(titleEl, lastEl);
+    li.addEventListener("click", () => selectChat(chat, myUid));
+    chatListEl.appendChild(li);
+  });
+}
+
+function selectChat(chat, myUid) {
+  activeChatId = chat.id;
+  activeChatTitle.textContent = getChatTitle(chat, myUid);
+  activeChatSub.textContent = chat.group ? `${(chat.participants || []).length} members` : "Direct synced chat";
+  renderChats(chatSearchInput.value, myUid);
+
+  if (unsubMessages) unsubMessages();
+  const q = query(
+    collection(db, "chats", chat.id, "messages"),
+    orderBy("timestamp", "asc"),
+    limit(150)
+  );
+  unsubMessages = onSnapshot(q, (snap) => {
     messagesArea.innerHTML = "";
-    thread.messages.forEach((m) => {
-      const div = document.createElement("div");
-      div.className = `msg ${m.dir}`;
-      div.textContent = m.text;
-      messagesArea.appendChild(div);
+    if (snap.empty) {
+      const empty = document.createElement("div");
+      empty.className = "empty-chat";
+      empty.textContent = "No messages yet. Say hello!";
+      messagesArea.appendChild(empty);
+      return;
+    }
+    snap.docs.forEach((docSnap) => {
+      const m = docSnap.data();
+      if (m.deleted) return;
+      const bubble = document.createElement("div");
+      bubble.className = `msg ${m.senderId === myUid ? "out" : "in"}`;
+      if (chat.group && m.senderId !== myUid && m.senderName) {
+        const s = document.createElement("div");
+        s.className = "msg-sender";
+        s.textContent = m.senderName;
+        bubble.appendChild(s);
+      }
+      const body = document.createElement("div");
+      body.textContent = m.text?.startsWith("e2ee:")
+        ? "🔒 Encrypted message (view on Android for local key decryption)"
+        : (m.text || `[${m.fileType || "media"}] ${m.fileName || ""}`);
+      bubble.appendChild(body);
+      messagesArea.appendChild(bubble);
     });
     messagesArea.scrollTop = messagesArea.scrollHeight;
-  }
+  });
+}
 
-  refreshQrBtn.addEventListener("click", generateSession);
-  demoPreviewBtn.addEventListener("click", () => {
+composerForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const user = auth.currentUser;
+  const text = composerInput.value.trim();
+  if (!user || !activeChatId || !text) return;
+  composerInput.value = "";
+  try {
+    await addDoc(collection(db, "chats", activeChatId, "messages"), {
+      senderId: user.uid,
+      senderName: user.displayName || user.phoneNumber || "Web User",
+      text,
+      fileType: "text",
+      readBy: [user.uid],
+      timestamp: serverTimestamp(),
+    });
+    await setDoc(
+      doc(db, "chats", activeChatId),
+      {
+        lastMessage: text,
+        lastSenderId: user.uid,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    alert(`Could not send message: ${err.message}`);
+  }
+});
+
+// ─── Remote Logout Listener (when Android revokes this browser!) ───────────
+function watchRevocation(sessionId) {
+  if (!sessionId) return;
+  if (unsubRevokeListener) unsubRevokeListener();
+  unsubRevokeListener = onSnapshot(doc(db, "webSessions", sessionId), async (snap) => {
+    if (!snap.exists() || snap.data()?.status === "revoked") {
+      localStorage.removeItem("chatwave_web_session_id");
+      currentLinkedSessionId = "";
+      await signOut(auth);
+    }
+  });
+}
+
+// ─── Global Auth State Gate ─────────────────────────────────────────────────
+onAuthStateChanged(auth, (user) => {
+  if (user) {
+    if (unsubPairListener) { unsubPairListener(); unsubPairListener = null; }
     pairScreen.classList.add("hidden");
     workspaceScreen.classList.remove("hidden");
-    renderChats();
-    renderMessages();
-  });
-  unlinkBtn.addEventListener("click", () => {
+    signedInUserLabel.textContent = user.displayName || user.phoneNumber || user.email || "Linked";
+    subscribeChats(user);
+    if (currentLinkedSessionId) watchRevocation(currentLinkedSessionId);
+  } else {
+    if (unsubChats) { unsubChats(); unsubChats = null; }
+    if (unsubMessages) { unsubMessages(); unsubMessages = null; }
+    if (unsubRevokeListener) { unsubRevokeListener(); unsubRevokeListener = null; }
     workspaceScreen.classList.add("hidden");
     pairScreen.classList.remove("hidden");
-    generateSession();
-  });
-  themeToggleBtn.addEventListener("click", () => document.body.classList.toggle("dark"));
-  chatSearchInput.addEventListener("input", (e) => renderChats(e.target.value));
-  composerForm.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const text = composerInput.value.trim();
-    if (!text) return;
-    const thread = previewThreads.find((t) => t.id === activeChatId);
-    if (!thread) return;
-    thread.messages.push({ dir: "out", text });
-    thread.last = text;
-    composerInput.value = "";
-    renderChats(chatSearchInput.value);
-    renderMessages();
-  });
+    startPairingSession();
+  }
+});
 
-  generateSession();
-})();
+// Controls
+refreshQrBtn.addEventListener("click", startPairingSession);
+copyPairCodeBtn.addEventListener("click", () => {
+  if (!activePairCode) return;
+  navigator.clipboard?.writeText(activePairCode).catch(() => {});
+  copyPairCodeBtn.textContent = "Copied!";
+  setTimeout(() => (copyPairCodeBtn.textContent = "Copy Code"), 1200);
+});
+pairThemeBtn.addEventListener("click", () => document.body.classList.toggle("dark"));
+themeToggleBtn.addEventListener("click", () => document.body.classList.toggle("dark"));
+chatSearchInput.addEventListener("input", (e) => renderChats(e.target.value));
+unlinkBtn.addEventListener("click", async () => {
+  if (currentLinkedSessionId) {
+    try {
+      await setDoc(doc(db, "webSessions", currentLinkedSessionId), { status: "revoked" }, { merge: true });
+    } catch (_) {}
+    localStorage.removeItem("chatwave_web_session_id");
+    currentLinkedSessionId = "";
+  }
+  await signOut(auth);
+});

@@ -121,6 +121,8 @@ fun ChatListScreen(
     var showNewChatDialog by remember { mutableStateOf(false) }
     var showGroupDialog by remember { mutableStateOf(false) }
     var showHeaderHubMenu by remember { mutableStateOf(false) }
+    var showPowerToolsFromHome by remember { mutableStateOf(false) }
+    var showDeveloperFromHome by remember { mutableStateOf(false) }
     var isFabMenuOpen by remember { mutableStateOf(false) }
     var actionTargetChat by remember { mutableStateOf<Pair<ChatThread, String>?>(null) }
 
@@ -381,6 +383,16 @@ fun ChatListScreen(
                                     text = { Text("Web Links Hub") },
                                     leadingIcon = { Icon(Icons.Default.Language, contentDescription = null) },
                                     onClick = { showHeaderHubMenu = false; onOpenWebLinks() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Power Tools Hub (23 Pro Tools)") },
+                                    leadingIcon = { Icon(Icons.Default.AutoAwesomeMosaic, contentDescription = null) },
+                                    onClick = { showHeaderHubMenu = false; showPowerToolsFromHome = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("About Developer (${com.example.util.DeveloperInfo.NAME})") },
+                                    leadingIcon = { Icon(Icons.Default.Badge, contentDescription = null) },
+                                    onClick = { showHeaderHubMenu = false; showDeveloperFromHome = true }
                                 )
                                 DropdownMenuItem(
                                     text = { Text(if (incognitoPreviewEnabled) "Show Chat Previews" else strings.incognitoPreviewTitle) },
@@ -1448,6 +1460,19 @@ fun ChatListScreen(
                 }
             }
         }
+    }
+
+    if (showPowerToolsFromHome) {
+        com.example.ui.components.PowerToolsSuiteSheet(
+            onDismiss = { showPowerToolsFromHome = false },
+            onFeedback = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+        )
+    }
+
+    if (showDeveloperFromHome) {
+        com.example.ui.components.AboutDeveloperSheet(
+            onDismiss = { showDeveloperFromHome = false }
+        )
     }
 
     if (showBriefingDialog) {

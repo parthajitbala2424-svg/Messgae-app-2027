@@ -360,9 +360,115 @@ class ChatRepository(context: Context) {
 
     suspend fun revokeDeviceSession(uid: String, sessionId: String) {
         if (uid.isBlank() || sessionId.isBlank()) return
+        if (com.example.util.WebPairingHelper.isWebSessionDocId(sessionId)) {
+            val rawId = com.example.util.WebPairingHelper.extractRawWebSessionId(sessionId)
+            try {
+                firestore.collection("webSessions").document(rawId)
+                    .set(mapOf("status" to "revoked", "revokedAt" to FieldValue.serverTimestamp()), SetOptions.merge())
+                    .await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("ChatRepo", "Web session revoke note: ${e.message}")
+            }
+        }
         firestore.collection("users").document(uid)
             .collection("sessions").document(sessionId)
             .delete().await()
+    }
+
+    suspend fun approveWebSession(
+        sessionId: String,
+        pairKey: String,
+        ownerUid: String,
+        ownerName: String,
+        browserName: String
+    ): Result<String> {
+        val cleanId = sessionId.trim()
+        if (cleanId.length < 16 || ownerUid.isBlank()) {
+            return Result.failure(IllegalArgumentException("Invalid QR pairing session"))
+        }
+        return try {
+            val ref = firestore.collection("webSessions").document(cleanId)
+            val snap = ref.get().await()
+            if (!snap.exists()) {
+                return Result.failure(IllegalStateException("Pairing session expired or not found. Refresh the QR code on desktop."))
+            }
+            val data = snap.data ?: emptyMap()
+            val status = data["status"] as? String ?: ""
+            if (status != "pending") {
+                return Result.failure(IllegalStateException("This QR session is already $status. Click 'New QR' on desktop."))
+            }
+            if (pairKey.isNotBlank()) {
+                val expectedHash = data["pairKeyHash"] as? String ?: ""
+                val providedHash = com.example.util.WebPairingHelper.sha256Hex(pairKey)
+                if (expectedHash.isNotBlank() && !expectedHash.equals(providedHash, ignoreCase = true)) {
+                    return Result.failure(SecurityException("QR pairing key verification failed."))
+                }
+            }
+            val resolvedBrowser = (data["browserName"] as? String)?.takeIf { it.isNotBlank() } ?: browserName.ifBlank { "Web / Desktop Browser" }
+            val pairCode = data["pairCode"] as? String ?: ""
+            ref.update(
+                mapOf(
+                    "status" to "approved",
+                    "ownerUid" to ownerUid,
+                    "ownerName" to ownerName.ifBlank { "ChatWave User" },
+                    "approvedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            if (pairCode.isNotBlank()) {
+                try { firestore.collection("pairingCodes").document(pairCode).delete().await() } catch (_: Exception) {}
+            }
+            firestore.collection("users").document(ownerUid)
+                .collection("sessions").document("web_$cleanId")
+                .set(
+                    mapOf(
+                        "deviceId" to "web_$cleanId",
+                        "deviceName" to resolvedBrowser,
+                        "platform" to "Web / Desktop",
+                        "appVersion" to "Web v2.0",
+                        "lastActive" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                ).await()
+            Result.success(resolvedBrowser)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun approveWebSessionByCode(
+        rawCode: String,
+        ownerUid: String,
+        ownerName: String
+    ): Result<String> {
+        val code = com.example.util.WebPairingHelper.normalizePairCode(rawCode)
+        if (code.length != 8) {
+            return Result.failure(IllegalArgumentException("Enter the full 8-character pairing code shown on desktop."))
+        }
+        return try {
+            val lookup = firestore.collection("pairingCodes").document(code).get().await()
+            if (!lookup.exists()) {
+                return Result.failure(IllegalStateException("Pairing code '$code' not found or expired. Generate a new code on desktop."))
+            }
+            val sessionId = lookup.getString("sessionId").orEmpty()
+            if (sessionId.length < 16) {
+                return Result.failure(IllegalStateException("Invalid session linked to this pairing code."))
+            }
+            approveWebSession(
+                sessionId = sessionId,
+                pairKey = "",
+                ownerUid = ownerUid,
+                ownerName = ownerName,
+                browserName = "Web / Desktop Browser"
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     fun observeAllUsers(currentUserId: String): Flow<List<UserProfile>> = callbackFlow {

@@ -31,6 +31,7 @@ import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
 
 private const val TAG = "AppCheckInit"
 private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
@@ -171,21 +172,38 @@ class MainActivity : FragmentActivity() {
                             modifier = Modifier.fillMaxSize(),
                             color = MaterialTheme.colorScheme.background
                         ) {
+                            val authScope = rememberCoroutineScope()
                             var currentUser by remember {
                                 mutableStateOf(
                                     try { Firebase.auth.currentUser } catch (_: Throwable) { null }
                                 )
                             }
 
-                            if (currentUser == null) {
+                            DisposableEffect(Unit) {
+                                val authInstance = try { Firebase.auth } catch (_: Throwable) { null }
+                                val listener = com.google.firebase.auth.FirebaseAuth.AuthStateListener { auth ->
+                                    currentUser = auth.currentUser
+                                }
+                                authInstance?.addAuthStateListener(listener)
+                                onDispose {
+                                    authInstance?.removeAuthStateListener(listener)
+                                }
+                            }
+
+                            val activeUser = currentUser
+                            if (activeUser == null) {
                                 AuthScreen(onSignInSuccess = {
                                     currentUser = try { Firebase.auth.currentUser } catch (_: Throwable) { null }
                                 })
                             } else {
-                                val user = currentUser!!
-                                key(user.uid) {
+                                LaunchedEffect(activeUser.uid) {
+                                    try {
+                                        com.example.data.PersonalProductivityPrefs.recordActivity(this@MainActivity)
+                                    } catch (_: Throwable) {}
+                                }
+                                key(activeUser.uid) {
                                     MainAppScreen(
-                                        user = user,
+                                        user = activeUser,
                                         chatRepository = chatRepository,
                                         appearanceConfig = appearanceConfig,
                                         onUpdateAppearance = { updated ->
@@ -198,6 +216,12 @@ class MainActivity : FragmentActivity() {
                                         onConsumeDeepLinkCall = { pendingCallId = null },
                                         onScreenSecurityChanged = { enabled -> applyScreenSecurity(enabled) },
                                         onSignOut = {
+                                            authScope.launch {
+                                                try {
+                                                    val cm = androidx.credentials.CredentialManager.create(this@MainActivity)
+                                                    cm.clearCredentialState(androidx.credentials.ClearCredentialStateRequest())
+                                                } catch (_: Throwable) {}
+                                            }
                                             try { Firebase.auth.signOut() } catch (_: Throwable) {}
                                             currentUser = null
                                         }

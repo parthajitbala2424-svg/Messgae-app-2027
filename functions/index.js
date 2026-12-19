@@ -1,5 +1,7 @@
 const { onDocumentCreated } = require("firebase-functions/v2/firestore");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
+const { onCall, HttpsError } = require("firebase-functions/v2/https");
+const crypto = require("crypto");
 const admin = require("firebase-admin");
 
 admin.initializeApp();
@@ -138,6 +140,63 @@ exports.cleanupExpiredStatuses = onSchedule("every 6 hours", async () => {
   const batch = db.batch();
   expiredSnap.docs.forEach((doc) => batch.delete(doc.ref));
   await batch.commit();
+});
+
+/**
+ * HTTPS Callable Function used by ChatWave Web Companion after the user approves
+ * pairing via QR scan or 8-char pairing code on Android.
+ * Verifies SHA-256(pairKey) in constant time and mints a one-time Firebase Custom Token.
+ */
+exports.claimWebSession = onCall({ cors: true }, async (request) => {
+  const sessionId = typeof request.data?.sessionId === "string" ? request.data.sessionId.trim() : "";
+  const pairKey = typeof request.data?.pairKey === "string" ? request.data.pairKey.trim() : "";
+  if (sessionId.length < 16 || pairKey.length < 12) {
+    throw new HttpsError("invalid-argument", "Invalid pairing session credentials.");
+  }
+
+  const ref = db.collection("webSessions").doc(sessionId);
+  const snap = await ref.get();
+  if (!snap.exists) {
+    throw new HttpsError("not-found", "Pairing session not found or expired.");
+  }
+
+  const session = snap.data();
+  if (session.status !== "approved" || !session.ownerUid) {
+    throw new HttpsError("failed-precondition", "Session has not been approved on your phone yet.");
+  }
+
+  const createdMs = session.createdAt?.toMillis ? session.createdAt.toMillis() : Date.now();
+  if (Date.now() - createdMs > 10 * 60 * 1000) {
+    await ref.delete().catch(() => {});
+    throw new HttpsError("deadline-exceeded", "Pairing session expired. Please refresh the QR code.");
+  }
+
+  const expectedHash = String(session.pairKeyHash || "");
+  const providedHash = crypto.createHash("sha256").update(pairKey).digest("hex");
+  const expectedBuf = Buffer.from(expectedHash, "utf8");
+  const providedBuf = Buffer.from(providedHash, "utf8");
+  if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+    throw new HttpsError("permission-denied", "Pairing key mismatch.");
+  }
+
+  const ownerUid = session.ownerUid;
+  const customToken = await admin.auth().createCustomToken(ownerUid, {
+    linkedWebSession: sessionId,
+  });
+
+  await ref.update({
+    status: "claimed",
+    claimedAt: admin.firestore.FieldValue.serverTimestamp(),
+  });
+  if (session.pairCode) {
+    await db.collection("pairingCodes").doc(String(session.pairCode)).delete().catch(() => {});
+  }
+
+  return {
+    customToken,
+    ownerUid,
+    ownerName: session.ownerName || "ChatWave User",
+  };
 });
 
 function buildMessagePreview(message) {

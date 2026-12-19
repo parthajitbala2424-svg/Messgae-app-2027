@@ -261,4 +261,198 @@ class ExampleRobolectricTest {
       pdf.delete()
     }
   }
+
+  @Test
+  fun `developer info constants match requested identity`() {
+    assertEquals("Parthajit Bala", com.example.util.DeveloperInfo.NAME)
+    assertEquals("parthajitbala1998@gmail.com", com.example.util.DeveloperInfo.EMAIL)
+    assertEquals("+91 9474112549", com.example.util.DeveloperInfo.PHONE_DISPLAY)
+  }
+
+  @Test
+  fun `safe calculator evaluates precedence and rejects div by zero`() {
+    assertEquals("14", com.example.util.SafeCalculator.formatResult(com.example.util.SafeCalculator.evaluate("2+3*4")!!))
+    assertEquals("20", com.example.util.SafeCalculator.formatResult(com.example.util.SafeCalculator.evaluate("(2+3)*4")!!))
+    org.junit.Assert.assertNull(com.example.util.SafeCalculator.evaluate("10/0"))
+  }
+
+  @Test
+  fun `unit converter and wcag contrast ratio calculate accurately`() {
+    val miles = com.example.util.UnitConverter.convert(com.example.util.UnitConverter.Category.LENGTH, 10.0, false)
+    org.junit.Assert.assertTrue(miles in 6.2..6.3)
+    val f = com.example.util.UnitConverter.convert(com.example.util.UnitConverter.Category.TEMP, 100.0, false)
+    assertEquals("212", com.example.util.SafeCalculator.formatResult(f))
+    val white = android.graphics.Color.WHITE
+    val black = android.graphics.Color.BLACK
+    org.junit.Assert.assertTrue(com.example.util.WcagContrastChecker.contrastRatio(white, black) > 20.0)
+  }
+
+  @Test
+  fun `password generator and fancy formatter work reliably`() {
+    val pw = com.example.util.PasswordGenerator.generate(16, includeSymbols = true, digitsOnly = false)
+    assertEquals(16, pw.length)
+    val pin = com.example.util.PasswordGenerator.generate(6, includeSymbols = false, digitsOnly = true)
+    org.junit.Assert.assertTrue(pin.all { it.isDigit() } && pin.length == 6)
+    org.junit.Assert.assertTrue(com.example.util.FancyTextFormatter.boldMarkdown("Hi") == "**Hi**")
+    org.junit.Assert.assertTrue(com.example.util.FancyTextFormatter.bannerBox("CW").contains("CW"))
+  }
+
+  @Test
+  fun `chat analytics computes counts and top sender`() {
+    val msgs = listOf(
+      com.example.model.ChatMessage(id = "1", senderId = "u1", senderName = "Alice", text = "Hello world"),
+      com.example.model.ChatMessage(id = "2", senderId = "u2", senderName = "Bob", text = "Hey Alice", fileType = "text"),
+      com.example.model.ChatMessage(id = "3", senderId = "u1", senderName = "Alice", fileType = "audio", audioDurationSec = 4)
+    )
+    val stats = com.example.util.ChatAnalyticsEngine.analyze(msgs, "u1")
+    assertEquals(3, stats.totalMessages)
+    assertEquals(2, stats.sentByMe)
+    assertEquals(1, stats.voiceCount)
+    assertEquals("Alice", stats.topSenderName)
+    assertEquals(4, stats.totalWords)
+  }
+
+  @Test
+  fun `personal productivity notes and streak persist`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val note = com.example.data.PersonalNoteItem("n1", "Test task", done = false)
+    com.example.data.PersonalProductivityPrefs.saveNotes(context, listOf(note))
+    val loaded = com.example.data.PersonalProductivityPrefs.loadNotes(context)
+    org.junit.Assert.assertTrue(loaded.any { it.id == "n1" && it.text == "Test task" })
+    val s1 = com.example.data.PersonalProductivityPrefs.recordActivity(context)
+    org.junit.Assert.assertTrue(s1.currentStreak >= 1 && s1.todayCount >= 1)
+  }
+
+  @Test
+  fun `phone auth helper normalizes india and bangladesh numbers to e164`() {
+    assertEquals("+919474112549", com.example.util.PhoneAuthHelper.normalizeE164("+91", "94741 12549"))
+    assertEquals("+919474112549", com.example.util.PhoneAuthHelper.normalizeE164("+91", "094741-12549"))
+    assertEquals("+8801711234567", com.example.util.PhoneAuthHelper.normalizeE164("+880", "01711-234567"))
+    assertEquals("+8801711234567", com.example.util.PhoneAuthHelper.normalizeE164("+91", "+880 1711 234567"))
+    org.junit.Assert.assertTrue(com.example.util.PhoneAuthHelper.isValidE164("+919474112549"))
+    org.junit.Assert.assertFalse(com.example.util.PhoneAuthHelper.isValidE164("94741"))
+  }
+
+  @Test
+  fun `phone auth error mapper provides actionable bengali guidance`() {
+    val msg1 = com.example.util.PhoneAuthHelper.mapPhoneAuthError("ERROR_OPERATION_NOT_ALLOWED", null)
+    org.junit.Assert.assertTrue(msg1.contains("Firebase Console"))
+    val msg2 = com.example.util.PhoneAuthHelper.mapPhoneAuthError("ERROR_INVALID_VERIFICATION_CODE", null)
+    org.junit.Assert.assertTrue(msg2.contains("OTP"))
+  }
+
+  @Test
+  fun `lifestyle emi and discount calculators are accurate`() {
+    val emi = com.example.util.LifestyleCalculators.calculateEmi(12000.0, 0.0, 12)!!
+    assertEquals(1000.0, emi.monthlyEmi, 0.01)
+    assertEquals(0.0, emi.totalInterest, 0.01)
+    val (finalPrice, saved) = com.example.util.LifestyleCalculators.calculateDiscount(2000.0, 25.0)
+    assertEquals(1500.0, finalPrice, 0.01)
+    assertEquals(500.0, saved, 0.01)
+  }
+
+  @Test
+  fun `age calculator and stopwatch formatter work properly`() {
+    val now = java.util.Calendar.getInstance().apply { set(2026, 11, 19, 0, 0, 0) }
+    val age = com.example.util.LifestyleCalculators.calculateAge(2000, 12, 19, now)!!
+    assertEquals(26, age.years)
+    assertEquals(0, age.months)
+    assertEquals("01:05.3", com.example.util.LifestyleCalculators.formatStopwatch(65_300L))
+  }
+
+  @Test
+  fun `birthday today returns zero days remaining even in afternoon`() {
+    val afternoon = java.util.Calendar.getInstance().apply { set(2026, 11, 19, 15, 30, 0) }
+    val age = com.example.util.LifestyleCalculators.calculateAge(2000, 12, 19, afternoon)!!
+    assertEquals(26, age.years)
+    assertEquals(0, age.daysUntilBirthday)
+  }
+
+  @Test
+  fun `bmi gst and split tip calculators compute accurately`() {
+    val bmi = com.example.util.LifestyleCalculators.calculateBmi(70.0, 175.0)!!
+    assertEquals(22.86, bmi.bmi, 0.02)
+    assertEquals("Healthy Weight", bmi.category)
+    assertEquals(2.45, bmi.dailyWaterLiters, 0.05)
+
+    val gstExcl = com.example.util.LifestyleCalculators.calculateGst(1000.0, 18.0, inclusive = false)!!
+    assertEquals(180.0, gstExcl.gstAmount, 0.01)
+    assertEquals(1180.0, gstExcl.totalAmount, 0.01)
+
+    val gstIncl = com.example.util.LifestyleCalculators.calculateGst(1180.0, 18.0, inclusive = true)!!
+    assertEquals(1000.0, gstIncl.baseAmount, 0.01)
+    assertEquals(180.0, gstIncl.gstAmount, 0.01)
+
+    val split = com.example.util.LifestyleCalculators.calculateSplitTip(1000.0, 10.0, 4)!!
+    assertEquals(100.0, split.tipAmount, 0.01)
+    assertEquals(1100.0, split.grandTotal, 0.01)
+    assertEquals(275.0, split.perPerson, 0.01)
+  }
+
+  @Test
+  fun `countdown formatter handles zero and minutes safely`() {
+    assertEquals("00:00", com.example.util.LifestyleCalculators.formatCountdown(-5))
+    assertEquals("25:00", com.example.util.LifestyleCalculators.formatCountdown(1500))
+    assertEquals("01:09", com.example.util.LifestyleCalculators.formatCountdown(69))
+  }
+
+  @Test
+  fun `habit tracker toggles today streak and persists`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.data.PersonalProductivityPrefs.saveHabits(
+      context,
+      listOf(com.example.data.HabitItem("h_test", "Read 15 min"))
+    )
+    val now = 1_766_100_000_000L
+    val afterCheck = com.example.data.PersonalProductivityPrefs.toggleHabitToday(context, "h_test", now)
+    assertEquals(1, afterCheck.first().streak)
+    val afterUncheck = com.example.data.PersonalProductivityPrefs.toggleHabitToday(context, "h_test", now)
+    assertEquals(0, afterUncheck.first().streak)
+  }
+
+  @Test
+  fun `expense ledger persists and exports csv summary`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val list = listOf(
+      com.example.data.ExpenseEntry("e1", "Salary", 10000.0, isIncome = true, category = "Salary"),
+      com.example.data.ExpenseEntry("e2", "Lunch", 250.0, isIncome = false, category = "Food")
+    )
+    com.example.data.PersonalProductivityPrefs.saveExpenses(context, list)
+    val loaded = com.example.data.PersonalProductivityPrefs.loadExpenses(context)
+    assertEquals(2, loaded.size)
+    val csv = com.example.data.PersonalProductivityPrefs.buildExpensesSummaryCsv(loaded)
+    org.junit.Assert.assertTrue(csv.contains("9750.00"))
+    org.junit.Assert.assertTrue(csv.contains("INCOME"))
+    org.junit.Assert.assertTrue(csv.contains("EXPENSE"))
+  }
+
+  @Test
+  fun `web pairing helper parses qr uri and hosted link properly`() {
+    val qr = com.example.util.WebPairingHelper.parsePairingUri(
+      "chatwave://web?s=abcdef1234567890&k=secretkey123456&name=Google%20Chrome%20(Desktop)"
+    )!!
+    assertEquals("abcdef1234567890", qr.sessionId)
+    assertEquals("secretkey123456", qr.pairKey)
+    assertEquals("Google Chrome (Desktop)", qr.browserName)
+
+    val hosted = com.example.util.WebPairingHelper.parsePairingUri(
+      "https://gen-lang-client-0334424259.web.app/?pair=1234567890abcdef&k=mykey"
+    )!!
+    assertEquals("1234567890abcdef", hosted.sessionId)
+    assertEquals("mykey", hosted.pairKey)
+
+    org.junit.Assert.assertNull(com.example.util.WebPairingHelper.parsePairingUri("https://google.com"))
+    org.junit.Assert.assertNull(com.example.util.WebPairingHelper.parsePairingUri("chatwave://web?s=short"))
+  }
+
+  @Test
+  fun `web pairing code normalization and sha256 work properly`() {
+    assertEquals("AB12CD34", com.example.util.WebPairingHelper.normalizePairCode("ab12-cd34"))
+    org.junit.Assert.assertTrue(com.example.util.WebPairingHelper.isValidPairCode("ab12 cd34"))
+    org.junit.Assert.assertFalse(com.example.util.WebPairingHelper.isValidPairCode("1234"))
+    assertEquals("AB12-CD34", com.example.util.WebPairingHelper.formatPairCodeDisplay("ab12cd34"))
+    assertEquals(64, com.example.util.WebPairingHelper.sha256Hex("test-key").length)
+    org.junit.Assert.assertTrue(com.example.util.WebPairingHelper.isWebSessionDocId("web_abcdef"))
+    assertEquals("abcdef", com.example.util.WebPairingHelper.extractRawWebSessionId("web_abcdef"))
+  }
 }

@@ -170,13 +170,35 @@ service cloud.firestore {
     }
 
     match /webSessions/{sessionId} {
-      allow read: if isSignedIn();
-      allow create: if isSignedIn() && request.resource.data.status == "pending";
+      allow list: if false;
+      allow get: if isSignedIn() || (
+        sessionId.size() >= 16 &&
+        resource.data.status in ['pending', 'approved', 'revoked', 'claimed']
+      );
+      allow create: if sessionId.size() >= 16 &&
+        request.resource.data.status == "pending" &&
+        request.resource.data.pairKeyHash is string &&
+        request.resource.data.pairKeyHash.size() == 64 &&
+        request.resource.data.pairCode is string &&
+        request.resource.data.pairCode.size() == 8 &&
+        request.resource.data.browserName is string &&
+        request.resource.data.browserName.size() <= 80;
       allow update: if isSignedIn() && (
-        request.resource.data.ownerUid == request.auth.uid ||
-        resource.data.ownerUid == request.auth.uid
+        (resource.data.status == "pending" && request.resource.data.ownerUid == request.auth.uid && request.resource.data.status == "approved") ||
+        (resource.data.ownerUid == request.auth.uid)
       );
       allow delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+    }
+
+    match /pairingCodes/{pairCode} {
+      allow list: if false;
+      allow get: if isSignedIn();
+      allow create: if pairCode.size() == 8 &&
+        request.resource.data.sessionId is string &&
+        request.resource.data.sessionId.size() >= 16 &&
+        request.resource.data.status == "pending";
+      allow update: if false;
+      allow delete: if isSignedIn();
     }
 
     match /reports/{reportId} {

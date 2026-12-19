@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AutoAwesomeMotion
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.*
@@ -353,12 +354,23 @@ fun MainAppScreen(
             val myPubKey = E2eeCryptoHelper.getOrCreatePublicKeyBase64(context, user.uid)
             var profile = chatRepository.getUser(user.uid)
             if (profile == null) {
+                val phoneStr = user.phoneNumber.orEmpty()
+                val defaultName = when {
+                    !user.displayName.isNullOrBlank() -> user.displayName!!
+                    phoneStr.isNotBlank() -> "User ${phoneStr.takeLast(4)}"
+                    else -> "User"
+                }
+                val defaultHandle = when {
+                    !user.email.isNullOrBlank() -> user.email!!.substringBefore("@").lowercase()
+                    phoneStr.isNotBlank() -> "u_${phoneStr.filter(Char::isDigit).takeLast(6)}"
+                    else -> "user_${user.uid.take(5)}"
+                }
                 profile = UserProfile(
                     uid = user.uid,
-                    name = user.displayName ?: "User",
+                    name = defaultName,
                     email = user.email ?: "",
-                    username = user.email?.substringBefore("@")?.lowercase() ?: "user_${user.uid.take(5)}",
-                    phoneNumber = "",
+                    username = defaultHandle,
+                    phoneNumber = phoneStr,
                     instagramHandle = "",
                     photoUrl = user.photoUrl?.toString() ?: "",
                     online = true,
@@ -372,6 +384,13 @@ fun MainAppScreen(
                     Log.w("MainAppScreen", "Initial user save skipped: ${e.message}")
                 }
             } else {
+                val verifiedPhone = user.phoneNumber.orEmpty()
+                if (profile.phoneNumber.isBlank() && verifiedPhone.isNotBlank()) {
+                    profile = profile.copy(phoneNumber = verifiedPhone)
+                    try {
+                        chatRepository.saveOrUpdateUser(profile)
+                    } catch (_: Exception) {}
+                }
                 if (profile.e2eePublicKey != myPubKey) {
                     profile = profile.copy(e2eePublicKey = myPubKey)
                     try {
@@ -403,8 +422,11 @@ fun MainAppScreen(
             if (userProfile == null) {
                 userProfile = UserProfile(
                     uid = user.uid,
-                    name = user.displayName ?: "User",
+                    name = user.displayName?.takeIf { it.isNotBlank() }
+                        ?: user.phoneNumber?.takeIf { it.isNotBlank() }?.let { "User ${it.takeLast(4)}" }
+                        ?: "User",
                     email = user.email ?: "",
+                    phoneNumber = user.phoneNumber ?: "",
                     photoUrl = user.photoUrl?.toString() ?: ""
                 )
             }
@@ -1459,6 +1481,17 @@ fun MainAppScreen(
                                             }
                                         }
                                     },
+                                    onLinkWebByCode = { rawCode ->
+                                        val res = chatRepository.approveWebSessionByCode(
+                                            rawCode = rawCode,
+                                            ownerUid = currentUserId,
+                                            ownerName = currentUserName
+                                        )
+                                        res.onSuccess { browser ->
+                                            snackbarHostState.showSnackbar("Linked $browser! Opening chats on desktop...")
+                                        }
+                                        res
+                                    },
                                     onOpenQrScanner = { showQrScanner = true },
                                     onOpenSavedVault = handleOpenSavedVault,
                                     onOpenWifiDirect = { showWifiDirectDialog = true },
@@ -1931,11 +1964,69 @@ fun MainAppScreen(
         )
     }
 
+    var pendingWebPairing by remember { mutableStateOf<com.example.util.WebPairingHelper.WebPairingPayload?>(null) }
+    var isApprovingWebPairing by remember { mutableStateOf(false) }
+
+    pendingWebPairing?.let { pairing ->
+        AlertDialog(
+            onDismissRequest = { if (!isApprovingWebPairing) pendingWebPairing = null },
+            icon = { Icon(Icons.Default.Computer, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Link Desktop Browser?") },
+            text = {
+                Text(
+                    "Allow ${pairing.browserName} to access your ChatWave chats and send messages?\n\nSession: ${pairing.sessionId.take(12)}..."
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isApprovingWebPairing,
+                    onClick = {
+                        scope.launch {
+                            isApprovingWebPairing = true
+                            val res = chatRepository.approveWebSession(
+                                sessionId = pairing.sessionId,
+                                pairKey = pairing.pairKey,
+                                ownerUid = currentUserId,
+                                ownerName = currentUserName,
+                                browserName = pairing.browserName
+                            )
+                            isApprovingWebPairing = false
+                            pendingWebPairing = null
+                            res.fold(
+                                onSuccess = { browser ->
+                                    snackbarHostState.showSnackbar("Desktop linked! ($browser)")
+                                },
+                                onFailure = { err ->
+                                    snackbarHostState.showSnackbar(err.localizedMessage ?: "Desktop pairing failed")
+                                }
+                            )
+                        }
+                    }
+                ) {
+                    if (isApprovingWebPairing) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                    } else {
+                        Text("Approve & Link")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !isApprovingWebPairing, onClick = { pendingWebPairing = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     if (showQrScanner) {
         QrScannerDialog(
             onQrDetected = { raw ->
                 showQrScanner = false
+                val webPayload = com.example.util.WebPairingHelper.parsePairingUri(raw)
                 when {
+                    webPayload != null -> {
+                        pendingWebPairing = webPayload
+                    }
                     raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true) -> {
                         activeBrowserUrl = raw
                     }
@@ -1944,9 +2035,13 @@ fun MainAppScreen(
                             snackbarHostState.showSnackbar("Safety QR scanned! Open the contact's E2EE shield to confirm.")
                         }
                     }
-                    raw.startsWith("chatwave://web", ignoreCase = true) -> {
+                    com.example.util.WebPairingHelper.isValidPairCode(raw) -> {
                         scope.launch {
-                            snackbarHostState.showSnackbar("Web Companion pairing code scanned! Session sync ready.")
+                            val res = chatRepository.approveWebSessionByCode(raw, currentUserId, currentUserName)
+                            res.fold(
+                                onSuccess = { b -> snackbarHostState.showSnackbar("Linked $b via code!") },
+                                onFailure = { e -> snackbarHostState.showSnackbar(e.localizedMessage ?: "Invalid pairing code") }
+                            )
                         }
                     }
                     else -> {
