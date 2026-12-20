@@ -22,39 +22,21 @@
       </div>
 
       <div class="tab-bar" role="tablist">
-        <button class="tab-btn active" data-tab="qr" type="button">QR / Link Code</button>
+        <button class="tab-btn active" data-tab="google" type="button">Google Sign-In</button>
         <button class="tab-btn" data-tab="phone" type="button">Phone OTP</button>
-        <button class="tab-btn" data-tab="google" type="button">Google Sign-In</button>
+        <button class="tab-btn" data-tab="qr" type="button">QR / Link Code</button>
       </div>
 
-      <!-- TAB 1: Real QR + 8-Char Pairing Code -->
-      <div id="tab-qr" class="tab-pane active">
-        <div class="pair-grid">
-          <div class="qr-panel">
-            <div id="qrBox" class="qr-box" aria-label="ChatWave Web Pairing QR"></div>
-            <div class="code-chip-wrap">
-              <span class="code-label">Pairing Code</span>
-              <strong id="pairCodeDisplay" class="pair-code-big">---- ----</strong>
-            </div>
-            <div class="btn-row-tight">
-              <button id="copyPairCodeBtn" class="btn-secondary" type="button">Copy Code</button>
-              <button id="refreshQrBtn" class="btn-secondary" type="button">New QR</button>
-            </div>
-          </div>
-          <div class="steps-panel">
-            <h2>Link from your Android phone</h2>
-            <ol>
-              <li>Open <strong>ChatWave</strong> on your phone.</li>
-              <li>Go to <strong>Profile &gt; Linked Devices</strong>.</li>
-              <li>Tap <strong>Scan QR Code</strong> OR enter the <strong>8-char Pairing Code</strong>.</li>
-              <li>Approve the prompt to sync your live Firestore chats &amp; messages.</li>
-            </ol>
-            <div class="status-pill" id="sessionStatus">Initializing secure pairing session...</div>
-            <p id="pairError" class="error-box hidden"></p>
-            <p class="hint">
-              Developer: <strong>Parthajit Bala</strong> • <code>parthajitbala1998@gmail.com</code> • <code>+91 9474112549</code>
-            </p>
-          </div>
+      <!-- TAB 1: Direct Google Sign-In on Desktop (Default Free Login) -->
+      <div id="tab-google" class="tab-pane active">
+        <div class="auth-box">
+          <h2>Sign in with Google Account</h2>
+          <p class="subtitle">Free instant sync — sign in directly with the Google account linked to your ChatWave mobile app.</p>
+          <button id="webGoogleSignInBtn" class="btn-primary full" type="button">Continue with Google</button>
+          <p id="webGoogleError" class="error-box hidden"></p>
+          <p class="hint">
+            Developer: <strong>Parthajit Bala</strong> • <code>parthajitbala1998@gmail.com</code> • <code>+91 9474112549</code>
+          </p>
         </div>
       </div>
 
@@ -86,13 +68,34 @@
         </div>
       </div>
 
-      <!-- TAB 3: Direct Google Sign-In on Desktop -->
-      <div id="tab-google" class="tab-pane">
-        <div class="auth-box">
-          <h2>Sign in with Google Account</h2>
-          <p class="subtitle">Sign in directly with the Google account linked to your ChatWave mobile app for instant chat sync.</p>
-          <button id="webGoogleSignInBtn" class="btn-primary full" type="button">Continue with Google</button>
-          <p id="webGoogleError" class="error-box hidden"></p>
+      <!-- TAB 3: Real QR + 8-Char Pairing Code (Requires Cloud Function / Blaze) -->
+      <div id="tab-qr" class="tab-pane">
+        <div class="pair-grid">
+          <div class="qr-panel">
+            <div id="qrBox" class="qr-box" aria-label="ChatWave Web Pairing QR"></div>
+            <div class="code-chip-wrap">
+              <span class="code-label">Pairing Code</span>
+              <strong id="pairCodeDisplay" class="pair-code-big">---- ----</strong>
+            </div>
+            <div class="btn-row-tight">
+              <button id="copyPairCodeBtn" class="btn-secondary" type="button">Copy Code</button>
+              <button id="refreshQrBtn" class="btn-secondary" type="button">New QR</button>
+            </div>
+          </div>
+          <div class="steps-panel">
+            <h2>Link from your Android phone</h2>
+            <ol>
+              <li>Open <strong>ChatWave</strong> on your phone.</li>
+              <li>Go to <strong>Profile &gt; Linked Devices</strong>.</li>
+              <li>Tap <strong>Scan QR Code</strong> OR enter the <strong>8-char Pairing Code</strong>.</li>
+              <li>Approve the prompt to sync your live Firestore chats &amp; messages.</li>
+            </ol>
+            <div class="status-pill" id="sessionStatus">Initializing secure pairing session...</div>
+            <p id="pairError" class="error-box hidden"></p>
+            <p class="hint">
+              QR auto-login requires Cloud Function <code>claimWebSession</code> (Blaze plan). For free login, use the <strong>Google Sign-In</strong> tab.
+            </p>
+          </div>
         </div>
       </div>
     </section>

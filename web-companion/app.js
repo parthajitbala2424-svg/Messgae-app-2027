@@ -36,9 +36,12 @@ const firebaseConfig = {
   messagingSenderId: "373857144980",
 };
 
+const FIRESTORE_DATABASE_ID =
+  "ai-studio-android-chatwave-2ba5973a-9386-4d41-b039-91604524de86";
+
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
-const db = getFirestore(app);
+const db = getFirestore(app, FIRESTORE_DATABASE_ID);
 const functions = getFunctions(app);
 const claimWebSessionFn = httpsCallable(functions, "claimWebSession");
 
@@ -189,10 +192,36 @@ async function startPairingSession() {
             localStorage.setItem("chatwave_web_session_id", activeSessionId);
             await signInWithCustomToken(auth, res.data.customToken);
           } catch (err) {
-            showError(
-              pairError,
-              `Token exchange failed (${err.message}). Make sure Cloud Function 'claimWebSession' is deployed, or sign in via Google / Phone OTP tabs.`
-            );
+            sessionStatus.textContent =
+              "Phone approved! Choose Google or Phone OTP below to finish opening chats.";
+            pairError.textContent = "";
+            const msg = document.createElement("span");
+            msg.textContent =
+              "Phone approved pairing, but Cloud Function 'claimWebSession' could not complete automatic sign-in (" +
+              (err?.code || err?.message || "internal") +
+              "). Please deploy Cloud Functions (Blaze plan) OR sign in right now with one click: ";
+            const googleBtn = document.createElement("button");
+            googleBtn.type = "button";
+            googleBtn.className = "btn-secondary";
+            googleBtn.style.margin = "8px 6px 0 0";
+            googleBtn.textContent = "Sign in with Google";
+            googleBtn.addEventListener("click", () => {
+              document.querySelector('.tab-btn[data-tab="google"]')?.click();
+              webGoogleSignInBtn?.click();
+            });
+            const phoneBtn = document.createElement("button");
+            phoneBtn.type = "button";
+            phoneBtn.className = "btn-secondary";
+            phoneBtn.style.margin = "8px 0 0 0";
+            phoneBtn.textContent = "Sign in with Phone OTP";
+            phoneBtn.addEventListener("click", () => {
+              document.querySelector('.tab-btn[data-tab="phone"]')?.click();
+            });
+            pairError.appendChild(msg);
+            pairError.appendChild(document.createElement("br"));
+            pairError.appendChild(googleBtn);
+            pairError.appendChild(phoneBtn);
+            pairError.classList.remove("hidden");
           }
         } else if (data.status === "revoked") {
           sessionStatus.textContent = "Session was revoked on phone. Regenerating...";
@@ -210,12 +239,17 @@ async function startPairingSession() {
 }
 
 // ─── Tabs ───────────────────────────────────────────────────────────────────
+let qrSessionStarted = false;
 document.querySelectorAll(".tab-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
     document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
     document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
     btn.classList.add("active");
     document.getElementById(`tab-${btn.dataset.tab}`).classList.add("active");
+    if (btn.dataset.tab === "qr" && !qrSessionStarted && !auth.currentUser) {
+      qrSessionStarted = true;
+      startPairingSession();
+    }
   });
 });
 
@@ -417,7 +451,12 @@ onAuthStateChanged(auth, (user) => {
     if (unsubRevokeListener) { unsubRevokeListener(); unsubRevokeListener = null; }
     workspaceScreen.classList.add("hidden");
     pairScreen.classList.remove("hidden");
-    startPairingSession();
+    qrSessionStarted = false;
+    const activeTab = document.querySelector(".tab-btn.active")?.dataset?.tab;
+    if (activeTab === "qr") {
+      qrSessionStarted = true;
+      startPairingSession();
+    }
   }
 });
 

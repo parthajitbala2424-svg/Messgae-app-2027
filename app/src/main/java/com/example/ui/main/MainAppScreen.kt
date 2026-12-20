@@ -243,6 +243,11 @@ fun MainAppScreen(
 
     val cacheRepo = remember { ChatCacheRepository(context) }
     var deviceSessions by remember { mutableStateOf<List<DeviceSession>>(emptyList()) }
+    val desktopWebServer = remember(context, chatRepository) { com.example.util.DesktopWebServer(context, chatRepository) }
+    val desktopWebState by desktopWebServer.state.collectAsState()
+    DisposableEffect(desktopWebServer) {
+        onDispose { desktopWebServer.stop() }
+    }
     @SuppressLint("HardwareIds")
     val currentDeviceId = remember {
         val sp = context.getSharedPreferences("chatwave_device_meta", Context.MODE_PRIVATE)
@@ -1491,6 +1496,25 @@ fun MainAppScreen(
                                             snackbarHostState.showSnackbar("Linked $browser! Opening chats on desktop...")
                                         }
                                         res
+                                    },
+                                    desktopWebState = desktopWebState,
+                                    onStartDesktopWeb = {
+                                        val st = desktopWebServer.start(
+                                            uid = currentUserId,
+                                            displayName = currentUserName,
+                                            getCurrentChats = { chats }
+                                        )
+                                        scope.launch {
+                                            if (st.isRunning) {
+                                                snackbarHostState.showSnackbar("Live Web Bridge ON: ${st.url} (PIN ${st.pinCode})")
+                                            } else if (st.error != null) {
+                                                snackbarHostState.showSnackbar(st.error)
+                                            }
+                                        }
+                                    },
+                                    onStopDesktopWeb = {
+                                        desktopWebServer.stop()
+                                        scope.launch { snackbarHostState.showSnackbar("Live Web Bridge stopped") }
                                     },
                                     onOpenQrScanner = { showQrScanner = true },
                                     onOpenSavedVault = handleOpenSavedVault,

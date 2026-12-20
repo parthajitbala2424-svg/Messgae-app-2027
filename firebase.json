@@ -1,5 +1,6 @@
 {
   "firestore": {
+    "database": "ai-studio-android-chatwave-2ba5973a-9386-4d41-b039-91604524de86",
     "rules": "firestore.rules"
   },
   "storage": {

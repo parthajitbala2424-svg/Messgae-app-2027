@@ -455,4 +455,14 @@ class ExampleRobolectricTest {
     org.junit.Assert.assertTrue(com.example.util.WebPairingHelper.isWebSessionDocId("web_abcdef"))
     assertEquals("abcdef", com.example.util.WebPairingHelper.extractRawWebSessionId("web_abcdef"))
   }
+
+  @Test
+  fun `desktop web server constant time auth and query parsing work properly`() {
+    org.junit.Assert.assertTrue(com.example.util.DesktopWebServer.verifyConstantTime("482910", "482910"))
+    org.junit.Assert.assertFalse(com.example.util.DesktopWebServer.verifyConstantTime("482910", "482911"))
+    org.junit.Assert.assertFalse(com.example.util.DesktopWebServer.verifyConstantTime("", ""))
+    val parsed = com.example.util.DesktopWebServer.parseQuery("chatId=abc_123&t=deadbeef")
+    assertEquals("abc_123", parsed["chatId"])
+    assertEquals("deadbeef", parsed["t"])
+  }
 }

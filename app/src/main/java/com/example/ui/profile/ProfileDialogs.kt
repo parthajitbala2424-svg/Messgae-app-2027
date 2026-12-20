@@ -586,6 +586,9 @@ internal fun QrDigitalPassDialog(
 internal fun DeviceSessionsSheet(
     deviceSessions: List<DeviceSession>,
     currentDeviceId: String,
+    desktopWebState: com.example.util.DesktopWebServerState = com.example.util.DesktopWebServerState(),
+    onStartDesktopWeb: () -> Unit = {},
+    onStopDesktopWeb: () -> Unit = {},
     onRevokeSession: (String) -> Unit,
     onLinkByCode: suspend (String) -> Result<String> = { Result.failure(IllegalStateException("Unavailable")) },
     onOpenQrScanner: () -> Unit = {},
@@ -609,10 +612,136 @@ internal fun DeviceSessionsSheet(
         ) {
             Text("Linked Devices & Desktop Login", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Text(
-                text = "Open ChatWave Web on your laptop/PC, then scan the QR code or enter the 8-character pairing code.",
+                text = "Start the Instant Web Bridge below to use ChatWave in any laptop browser with zero setup, OR use Cloud QR / 8-char code.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            // Instant Zero-Setup Live Web Bridge (Built into phone — NO Hosting/Terminal needed!)
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = if (desktopWebState.isRunning) Color(0xFF10B981).copy(alpha = 0.14f)
+                else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                border = BorderStroke(
+                    1.dp,
+                    if (desktopWebState.isRunning) Color(0xFF10B981).copy(alpha = 0.5f)
+                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(
+                            Icons.Default.WifiTethering,
+                            contentDescription = null,
+                            tint = if (desktopWebState.isRunning) Color(0xFF10B981) else MaterialTheme.colorScheme.primary
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (desktopWebState.isRunning) "Live Web Bridge ON (${desktopWebState.connectedCount} linked)"
+                                else "Instant Web Link (No Setup Needed)",
+                                fontWeight = FontWeight.ExtraBold,
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = if (desktopWebState.isRunning) "Open this URL on your PC/laptop browser (same Wi-Fi/Hotspot)"
+                                else "Runs right from your phone — zero Cloud deploy or PC commands.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (desktopWebState.error != null) {
+                        Text(
+                            text = desktopWebState.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    if (desktopWebState.isRunning) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Browser URL:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(desktopWebState.url, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.primary)
+                                Text("6-Digit PIN: ${desktopWebState.pinCode}", fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.titleMedium)
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(
+                                onClick = {
+                                    com.example.util.DeveloperInfo.copyToClipboard(context, "Live Web URL", desktopWebState.url)
+                                },
+                                modifier = Modifier.weight(1f).height(48.dp)
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Copy URL")
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    SocialBridge.shareTextEverywhere(
+                                        context,
+                                        "ChatWave Live Desktop Web\nOpen in browser: ${desktopWebState.directUrl}\n(Or open ${desktopWebState.url} with PIN: ${desktopWebState.pinCode})",
+                                        "Open ChatWave on Desktop"
+                                    )
+                                },
+                                modifier = Modifier.weight(1f).height(48.dp)
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Share Link")
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                try {
+                                    context.startActivity(
+                                        android.content.Intent(
+                                            android.content.Intent.ACTION_VIEW,
+                                            android.net.Uri.parse(desktopWebState.directUrl)
+                                        )
+                                    )
+                                } catch (_: Throwable) {
+                                    Toast.makeText(context, "Copy URL and open in any browser", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("open_live_web_button")
+                        ) {
+                            Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Open Live Web in Browser", fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = onStopDesktopWeb,
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("stop_desktop_web_button")
+                        ) {
+                            Icon(Icons.Default.StopCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Stop Web Bridge", fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        Button(
+                            onClick = onStartDesktopWeb,
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("start_desktop_web_button")
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Start Instant Web Link", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider()
+            Text("Cloud Web Companion (Cross-Network)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
 
             // Desktop URL banner with 1-tap Copy & Open
             Surface(

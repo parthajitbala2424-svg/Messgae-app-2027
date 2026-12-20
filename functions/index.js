@@ -2,11 +2,13 @@ const { onDocumentCreated } = require("firebase-functions/v2/firestore");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const crypto = require("crypto");
+const { getFirestore } = require("firebase-admin/firestore");
 const admin = require("firebase-admin");
 
 admin.initializeApp();
 
-const db = admin.firestore();
+const DATABASE_ID = "ai-studio-android-chatwave-2ba5973a-9386-4d41-b039-91604524de86";
+const db = getFirestore(DATABASE_ID);
 const messaging = admin.messaging();
 
 /**
@@ -14,7 +16,9 @@ const messaging = admin.messaging();
  * 1) Sends high-priority FCM data notifications to background/offline recipients.
  * 2) Sends server-side Business Greeting or Away Auto-Reply securely on behalf of the business user.
  */
-exports.onNewMessagePush = onDocumentCreated("chats/{chatId}/messages/{messageId}", async (event) => {
+exports.onNewMessagePush = onDocumentCreated(
+  { document: "chats/{chatId}/messages/{messageId}", database: DATABASE_ID },
+  async (event) => {
   const snap = event.data;
   if (!snap) return;
 
@@ -102,7 +106,9 @@ exports.onNewMessagePush = onDocumentCreated("chats/{chatId}/messages/{messageId
 /**
  * Triggers high-priority CallStyle ringing FCM notification when a new call starts.
  */
-exports.onIncomingCallPush = onDocumentCreated("calls/{callId}", async (event) => {
+exports.onIncomingCallPush = onDocumentCreated(
+  { document: "calls/{callId}", database: DATABASE_ID },
+  async (event) => {
   const snap = event.data;
   if (!snap) return;
 
@@ -180,9 +186,18 @@ exports.claimWebSession = onCall({ cors: true }, async (request) => {
   }
 
   const ownerUid = session.ownerUid;
-  const customToken = await admin.auth().createCustomToken(ownerUid, {
-    linkedWebSession: sessionId,
-  });
+  let customToken;
+  try {
+    customToken = await admin.auth().createCustomToken(ownerUid, {
+      linkedWebSession: sessionId,
+    });
+  } catch (err) {
+    console.error("createCustomToken failed:", err);
+    throw new HttpsError(
+      "permission-denied",
+      "Cloud Function needs IAM Service Account Token Creator role & iamcredentials.googleapis.com enabled."
+    );
+  }
 
   await ref.update({
     status: "claimed",
