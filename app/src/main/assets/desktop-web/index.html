@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ChatWave Desktop Web</title>
+  <title>ChatWave Desktop Bridge Pro</title>
   <style>
     :root {
       --bg: #eef2f6; --surface: #ffffff; --surface-alt: #f4f7fa;
@@ -18,6 +18,7 @@
     * { box-sizing: border-box; }
     body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
     .hidden { display: none !important; }
+    .mobile-only { display: none !important; }
     .center { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 18px; }
     .card { width: min(440px, 100%); background: var(--surface); border: 1px solid var(--border); border-radius: 24px; padding: 28px; box-shadow: 0 20px 54px rgba(0,0,0,0.12); text-align: center; }
     .badge { width: 58px; height: 58px; border-radius: 18px; background: linear-gradient(135deg, #008069, #0ea5e9); color: #fff; font-weight: 800; font-size: 22px; display: inline-flex; align-items: center; justify-content: center; margin-bottom: 12px; }
@@ -27,29 +28,47 @@
     .btn { width: 100%; padding: 13px; border: none; border-radius: 14px; background: var(--primary); color: #fff; font-size: 15px; font-weight: 700; cursor: pointer; margin-top: 12px; }
     .err { color: var(--danger); font-size: 13px; margin-top: 10px; }
     .foot { font-size: 11px; color: var(--muted); margin-top: 18px; }
-    .workspace { height: 100vh; display: grid; grid-template-columns: 320px 1fr; background: var(--surface); }
-    @media (max-width: 720px) { .workspace { grid-template-columns: 1fr; } }
+    .workspace { height: 100vh; display: grid; grid-template-columns: 330px 1fr; background: var(--surface); position: relative; }
     .sidebar { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
-    .hdr { min-height: 62px; padding: 10px 16px; display: flex; align-items: center; justify-content: space-between; background: var(--surface-alt); border-bottom: 1px solid var(--border); }
-    .icon-btn { background: transparent; border: 1px solid var(--border); color: var(--text); border-radius: 10px; width: 38px; height: 38px; cursor: pointer; margin-left: 6px; }
+    .hdr { min-height: 62px; padding: 10px 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; background: var(--surface-alt); border-bottom: 1px solid var(--border); }
+    .hdr-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .icon-btn { background: transparent; border: 1px solid var(--border); color: var(--text); border-radius: 10px; width: 36px; height: 36px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
     .search { padding: 10px 12px; border-bottom: 1px solid var(--border); }
-    .search input, .composer input { width: 100%; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface-alt); color: var(--text); }
+    .search input, .composer input { width: 100%; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface-alt); color: var(--text); outline: none; }
+    .search input:focus, .composer input:focus { border-color: var(--primary); }
     .chat-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; }
-    .chat-item { padding: 12px 16px; border-bottom: 1px solid var(--border); cursor: pointer; display: flex; justify-content: space-between; gap: 8px; }
+    .chat-item { padding: 11px 14px; border-bottom: 1px solid var(--border); cursor: pointer; display: flex; align-items: center; gap: 10px; }
     .chat-item.active, .chat-item:hover { background: var(--surface-alt); }
-    .chat-name { font-weight: 700; font-size: 14px; }
-    .chat-last { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 230px; }
+    .avatar { width: 40px; height: 40px; border-radius: 50%; background: var(--primary); color: #fff; font-weight: 800; font-size: 14px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+    .chat-body { flex: 1; min-width: 0; }
+    .chat-top { display: flex; justify-content: space-between; gap: 6px; align-items: baseline; }
+    .chat-name { font-weight: 700; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .chat-time { font-size: 11px; color: var(--muted); flex-shrink: 0; }
+    .chat-last { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
     .unread { background: var(--primary); color: #fff; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; height: fit-content; }
-    .pane { display: flex; flex-direction: column; min-height: 0; height: 100%; }
-    .msgs { flex: 1; padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; background: var(--bg); }
+    .pane { display: flex; flex-direction: column; min-height: 0; height: 100%; position: relative; }
+    .msgs { flex: 1; padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 7px; background: var(--bg); }
     .empty { margin: auto; color: var(--muted); font-size: 14px; text-align: center; }
-    .msg { max-width: 72%; padding: 10px 14px; border-radius: 14px; font-size: 14px; line-height: 1.45; box-shadow: 0 1px 2px rgba(0,0,0,0.06); word-wrap: break-word; }
-    .msg.in { align-self: flex-start; background: var(--in); }
-    .msg.out { align-self: flex-end; background: var(--out); }
+    .msg { max-width: 74%; padding: 9px 13px 6px; border-radius: 14px; font-size: 14px; line-height: 1.45; box-shadow: 0 1px 2px rgba(0,0,0,0.06); word-wrap: break-word; white-space: pre-wrap; cursor: pointer; }
+    .msg.in { align-self: flex-start; background: var(--in); border-top-left-radius: 4px; }
+    .msg.out { align-self: flex-end; background: var(--out); border-top-right-radius: 4px; }
     .sender { font-size: 11px; font-weight: 700; color: var(--primary); margin-bottom: 2px; }
-    .pill { font-size: 11px; font-weight: 700; color: var(--primary); background: var(--soft); padding: 4px 10px; border-radius: 999px; }
-    .composer { display: flex; gap: 10px; padding: 12px; background: var(--surface-alt); border-top: 1px solid var(--border); }
-    .send-btn { border: none; border-radius: 12px; background: var(--primary); color: #fff; font-weight: 700; padding: 0 20px; cursor: pointer; }
+    .meta { font-size: 10px; color: var(--muted); text-align: right; margin-top: 3px; }
+    .pill { font-size: 10px; font-weight: 800; color: var(--primary); background: var(--soft); padding: 4px 10px; border-radius: 999px; }
+    .emoji-bar { position: absolute; bottom: 68px; left: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 6px; display: flex; flex-wrap: wrap; gap: 4px; max-width: 300px; box-shadow: 0 12px 30px rgba(0,0,0,0.18); z-index: 10; }
+    .em-btn { border: none; background: transparent; font-size: 19px; padding: 4px 6px; border-radius: 8px; cursor: pointer; }
+    .em-btn:hover { background: var(--soft); }
+    .composer { display: flex; gap: 8px; padding: 10px 12px; background: var(--surface-alt); border-top: 1px solid var(--border); align-items: center; }
+    .send-btn { border: none; border-radius: 12px; background: var(--primary); color: #fff; font-weight: 700; padding: 10px 18px; cursor: pointer; }
+    .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #0f172a; color: #fff; padding: 8px 16px; border-radius: 999px; font-size: 12px; font-weight: 600; z-index: 50; }
+    @media (max-width: 720px) {
+      .workspace { grid-template-columns: 1fr; }
+      .workspace .pane { display: none; }
+      .workspace.chat-open .sidebar { display: none; }
+      .workspace.chat-open .pane { display: flex; }
+      .mobile-only { display: inline-flex !important; }
+      .msg { max-width: 86%; }
+    }
   </style>
 </head>
 <body>
@@ -57,7 +76,7 @@
     <div class="card">
       <div class="badge">CW</div>
       <h1>ChatWave Desktop Web</h1>
-      <p class="sub">Enter the 6-digit PIN shown inside your phone's <strong>Profile &gt; Linked Devices</strong> screen to sync live online chats instantly.</p>
+      <p class="sub">Enter the 6-digit PIN shown inside your phone's <strong>Profile &gt; Linked Devices</strong> screen to sync live chats for free — zero setup needed.</p>
       <form id="pinForm">
         <input id="pinInput" class="pin-input" type="text" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="off" />
         <button class="btn" type="submit">Connect Live Chats</button>
@@ -72,9 +91,9 @@
       <div class="hdr">
         <div>
           <strong id="userLabel">ChatWave Web</strong>
-          <div class="sub" style="margin:0;">Live Online Sync</div>
+          <div class="sub" style="margin:0;">Free Instant Bridge</div>
         </div>
-        <div>
+        <div style="display:flex;gap:6px;">
           <button id="themeBtn" class="icon-btn" type="button" title="Toggle theme">◐</button>
           <button id="logoutBtn" class="icon-btn" type="button" title="Disconnect">⏻</button>
         </div>
@@ -85,21 +104,28 @@
 
     <main class="pane">
       <div class="hdr">
-        <div>
-          <strong id="chatTitle">Select a chat</strong>
-          <div id="chatSub" class="sub" style="margin:0;">Synced directly through your phone</div>
+        <div class="hdr-left">
+          <button id="backBtn" class="icon-btn mobile-only" type="button" title="Back">←</button>
+          <div>
+            <strong id="chatTitle">Select a chat</strong>
+            <div id="chatSub" class="sub" style="margin:0;">Synced directly through your phone</div>
+          </div>
         </div>
         <span class="pill">LIVE</span>
       </div>
       <div id="msgsArea" class="msgs">
         <div class="empty">Pick any conversation from the left to read &amp; reply live.</div>
       </div>
+      <div id="emojiBar" class="emoji-bar hidden"></div>
       <form id="sendForm" class="composer">
-        <input id="msgInput" type="text" placeholder="Type a message..." autocomplete="off" />
+        <button id="emojiBtn" class="icon-btn" type="button" title="Emoji">😊</button>
+        <input id="msgInput" type="text" placeholder="Type a message (click bubble to copy)..." autocomplete="off" />
         <button class="send-btn" type="submit">Send</button>
       </form>
     </main>
   </section>
+
+  <div id="toast" class="toast hidden"></div>
 
   <script>
     (() => {
@@ -108,6 +134,9 @@
       let activeChatId = "";
       let chats = [];
       let pollTimer = null;
+      let toastTimer = null;
+
+      if (localStorage.getItem("cw_bridge_dark") === "1") document.body.classList.add("dark");
 
       const loginView = document.getElementById("loginView");
       const appView = document.getElementById("appView");
@@ -121,14 +150,36 @@
       const msgsArea = document.getElementById("msgsArea");
       const sendForm = document.getElementById("sendForm");
       const msgInput = document.getElementById("msgInput");
+      const emojiBtn = document.getElementById("emojiBtn");
+      const emojiBar = document.getElementById("emojiBar");
+      const toastEl = document.getElementById("toast");
 
+      const COLORS = ["#008069","#0284c7","#7c3aed","#db2777","#ea580c","#16a34a"];
+      const EMOJIS = ["😀","😂","😍","🙏","👍","❤️","🔥","✨","🎉","🤝","😊","👌","✅","⭐","☕","💬"];
+      EMOJIS.forEach(em => {
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "em-btn"; b.textContent = em;
+        b.addEventListener("click", () => { msgInput.value += em; msgInput.focus(); });
+        emojiBar.appendChild(b);
+      });
+
+      function toast(m) {
+        toastEl.textContent = m; toastEl.classList.remove("hidden");
+        clearTimeout(toastTimer); toastTimer = setTimeout(() => toastEl.classList.add("hidden"), 2000);
+      }
+      function colorFor(s = "") {
+        let h = 0; for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+        return COLORS[Math.abs(h) % COLORS.length];
+      }
+      function fmtTime(ms) {
+        if (!ms) return "";
+        return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      }
       function headers() {
         return { "Content-Type": "application/json", "X-ChatWave-Token": token };
       }
-
       function showErr(m) {
-        loginErr.textContent = m;
-        loginErr.classList.remove("hidden");
+        loginErr.textContent = m; loginErr.classList.remove("hidden");
       }
 
       async function checkStatus() {
@@ -158,8 +209,8 @@
       function exitApp() {
         if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
         sessionStorage.removeItem("cw_token");
-        token = "";
-        activeChatId = "";
+        token = ""; activeChatId = "";
+        appView.classList.remove("chat-open");
         appView.classList.add("hidden");
         loginView.classList.remove("hidden");
       }
@@ -177,27 +228,36 @@
       function renderChats() {
         const q = searchInput.value.toLowerCase().trim();
         chatList.innerHTML = "";
-        chats.filter(c => (c.title || "").toLowerCase().includes(q)).forEach(c => {
+        const filtered = chats.filter(c =>
+          (c.title || "").toLowerCase().includes(q) || (c.lastMessage || "").toLowerCase().includes(q)
+        );
+        if (!filtered.length) {
+          const li = document.createElement("li");
+          li.className = "chat-item"; li.style.justifyContent = "center"; li.style.color = "var(--muted)";
+          li.textContent = "No chats found."; chatList.appendChild(li); return;
+        }
+        filtered.forEach(c => {
           const li = document.createElement("li");
           li.className = "chat-item" + (c.id === activeChatId ? " active" : "");
-          const left = document.createElement("div");
-          const name = document.createElement("div");
-          name.className = "chat-name";
-          name.textContent = c.title || "Chat";
-          const last = document.createElement("div");
-          last.className = "chat-last";
-          last.textContent = c.lastMessage || "No messages yet";
-          left.append(name, last);
-          li.appendChild(left);
+          const av = document.createElement("div");
+          av.className = "avatar"; av.style.background = colorFor(c.id);
+          av.textContent = (c.title || "?").slice(0, 2).toUpperCase();
+          const body = document.createElement("div"); body.className = "chat-body";
+          const top = document.createElement("div"); top.className = "chat-top";
+          const name = document.createElement("div"); name.className = "chat-name"; name.textContent = c.title || "Chat";
+          const time = document.createElement("div"); time.className = "chat-time"; time.textContent = fmtTime(c.updatedMs);
+          top.append(name, time);
+          const last = document.createElement("div"); last.className = "chat-last"; last.textContent = c.lastMessage || "No messages yet";
+          body.append(top, last);
+          li.append(av, body);
           if (c.unread > 0) {
-            const b = document.createElement("span");
-            b.className = "unread";
-            b.textContent = String(c.unread);
+            const b = document.createElement("span"); b.className = "unread"; b.textContent = String(c.unread);
             li.appendChild(b);
           }
           li.addEventListener("click", () => {
             activeChatId = c.id;
             chatTitle.textContent = c.title || "Chat";
+            appView.classList.add("chat-open");
             renderChats();
             loadMessages(c.id);
           });
@@ -211,27 +271,28 @@
           if (r.status === 401) { exitApp(); return; }
           const d = await r.json();
           const msgs = d.messages || [];
-          const stickBottom = msgsArea.scrollTop + msgsArea.clientHeight >= msgsArea.scrollHeight - 60;
+          const stickBottom = msgsArea.scrollTop + msgsArea.clientHeight >= msgsArea.scrollHeight - 70;
           msgsArea.innerHTML = "";
           if (!msgs.length) {
-            const e = document.createElement("div");
-            e.className = "empty";
-            e.textContent = "No messages yet. Say hi!";
-            msgsArea.appendChild(e);
-            return;
+            const e = document.createElement("div"); e.className = "empty"; e.textContent = "No messages yet. Say hi!";
+            msgsArea.appendChild(e); return;
           }
           msgs.forEach(m => {
             const div = document.createElement("div");
             div.className = "msg " + (m.isMine ? "out" : "in");
+            div.title = "Click to copy";
+            div.addEventListener("click", () => {
+              navigator.clipboard?.writeText(m.text || "").catch(() => {});
+              toast("Copied!");
+            });
             if (!m.isMine && m.senderName) {
-              const s = document.createElement("div");
-              s.className = "sender";
-              s.textContent = m.senderName;
+              const s = document.createElement("div"); s.className = "sender"; s.textContent = m.senderName;
               div.appendChild(s);
             }
-            const t = document.createElement("div");
-            t.textContent = m.text || "";
+            const t = document.createElement("div"); t.textContent = m.text || "";
             div.appendChild(t);
+            const meta = document.createElement("div"); meta.className = "meta"; meta.textContent = fmtTime(m.timeMs);
+            div.appendChild(meta);
             msgsArea.appendChild(div);
           });
           if (stickBottom) msgsArea.scrollTop = msgsArea.scrollHeight;
@@ -268,6 +329,7 @@
         const text = msgInput.value.trim();
         if (!activeChatId || !text) return;
         msgInput.value = "";
+        emojiBar.classList.add("hidden");
         try {
           const r = await fetch("/api/send", {
             method: "POST",
@@ -277,13 +339,25 @@
           if (r.ok) {
             loadMessages(activeChatId);
             loadChats();
+          } else {
+            msgInput.value = text;
+            toast("Send failed. Check phone connection.");
           }
-        } catch (_) {}
+        } catch (_) {
+          msgInput.value = text;
+          toast("Connection lost.");
+        }
       });
 
       searchInput.addEventListener("input", renderChats);
-      document.getElementById("themeBtn").addEventListener("click", () => document.body.classList.toggle("dark"));
+      emojiBtn.addEventListener("click", () => emojiBar.classList.toggle("hidden"));
+      document.getElementById("backBtn").addEventListener("click", () => appView.classList.remove("chat-open"));
+      document.getElementById("themeBtn").addEventListener("click", () => {
+        const dark = document.body.classList.toggle("dark");
+        localStorage.setItem("cw_bridge_dark", dark ? "1" : "0");
+      });
       document.getElementById("logoutBtn").addEventListener("click", exitApp);
+      document.addEventListener("keydown", (e) => { if (e.key === "Escape") emojiBar.classList.add("hidden"); });
 
       checkStatus();
     })();

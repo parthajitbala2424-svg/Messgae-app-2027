@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ChatWave Web & Desktop Companion</title>
+  <title>ChatWave Web &amp; Desktop Pro</title>
   <link rel="stylesheet" href="styles.css" />
   <!-- Real ISO-compliant QR Code generator so Android ML Kit camera scans reliably -->
   <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
@@ -16,9 +16,9 @@
         <div class="brand-badge">CW</div>
         <div class="brand-meta">
           <h1>ChatWave Web &amp; Desktop</h1>
-          <p class="subtitle">Link with QR code, 8-char pairing code, Google, or Phone OTP</p>
+          <p class="subtitle">Fast, encrypted-ready live chat synced directly with your Android app</p>
         </div>
-        <button id="pairThemeBtn" class="icon-btn" title="Toggle Dark Mode" type="button">◐</button>
+        <button id="pairThemeBtn" class="icon-btn" title="Toggle Dark Mode" type="button" aria-label="Toggle Dark Mode">◐</button>
       </div>
 
       <div class="tab-bar" role="tablist">
@@ -31,8 +31,14 @@
       <div id="tab-google" class="tab-pane active">
         <div class="auth-box">
           <h2>Sign in with Google Account</h2>
-          <p class="subtitle">Free instant sync — sign in directly with the Google account linked to your ChatWave mobile app.</p>
+          <p class="subtitle">100% free instant sync — sign in directly with the Google account linked to your ChatWave Android app.</p>
           <button id="webGoogleSignInBtn" class="btn-primary full" type="button">Continue with Google</button>
+          <div class="feature-chips">
+            <span>✓ Live Sync</span>
+            <span>✓ Replies &amp; Reactions</span>
+            <span>✓ Media Preview</span>
+            <span>✓ Dark Mode</span>
+          </div>
           <p id="webGoogleError" class="error-box hidden"></p>
           <p class="hint">
             Developer: <strong>Parthajit Bala</strong> • <code>parthajitbala1998@gmail.com</code> • <code>+91 9474112549</code>
@@ -104,41 +110,76 @@
     <section id="workspaceScreen" class="workspace hidden">
       <aside class="sidebar">
         <header class="sidebar-header">
-          <div>
-            <div class="brand-mini">ChatWave Web</div>
-            <div id="signedInUserLabel" class="chat-sub">Connected</div>
+          <div class="user-summary">
+            <div id="myAvatar" class="avatar sm">C</div>
+            <div>
+              <div class="brand-mini">ChatWave Web</div>
+              <div id="signedInUserLabel" class="chat-sub">Connected</div>
+            </div>
           </div>
           <div class="header-actions">
-            <button id="themeToggleBtn" class="icon-btn" title="Toggle Dark Mode" type="button">◐</button>
-            <button id="unlinkBtn" class="icon-btn" title="Log out / Unlink Device" type="button">⏻</button>
+            <button id="soundToggleBtn" class="icon-btn" title="Toggle Message Sound" type="button" aria-label="Toggle Message Sound">🔔</button>
+            <button id="themeToggleBtn" class="icon-btn" title="Toggle Dark Mode" type="button" aria-label="Toggle Dark Mode">◐</button>
+            <button id="unlinkBtn" class="icon-btn" title="Log out / Unlink Device" type="button" aria-label="Log out">⏻</button>
           </div>
         </header>
         <div class="search-wrap">
-          <input id="chatSearchInput" type="search" placeholder="Search chats..." />
+          <input id="chatSearchInput" type="search" placeholder="Search chats or messages..." />
         </div>
+        <div id="syncBanner" class="sync-banner hidden"></div>
         <ul id="chatList" class="chat-list"></ul>
       </aside>
 
       <main class="chat-pane">
         <header class="chat-header">
-          <div>
-            <div id="activeChatTitle" class="chat-title">Select a chat</div>
-            <div id="activeChatSub" class="chat-sub">Real-time Firestore sync</div>
+          <div class="chat-header-left">
+            <button id="mobileBackBtn" class="icon-btn mobile-only" type="button" title="Back to chats" aria-label="Back to chats">←</button>
+            <div id="activeChatAvatar" class="avatar sm hidden">?</div>
+            <div>
+              <div id="activeChatTitle" class="chat-title">Select a chat</div>
+              <div id="activeChatSub" class="chat-sub">Live synced with ChatWave Android</div>
+            </div>
           </div>
-          <span class="e2ee-badge">Linked &amp; Live</span>
+          <div class="header-actions">
+            <button id="msgSearchToggleBtn" class="icon-btn hidden" type="button" title="Search in chat" aria-label="Search in chat">🔍</button>
+            <span class="e2ee-badge">LIVE SYNC</span>
+          </div>
         </header>
-        <div id="messagesArea" class="messages-area">
-          <div class="empty-chat">Pick any conversation from the left to read &amp; reply in real time.</div>
+
+        <div id="msgSearchBar" class="msg-search-bar hidden">
+          <input id="msgSearchInput" type="search" placeholder="Search messages in this chat..." />
+          <span id="msgSearchCount" class="search-count"></span>
+          <button id="msgSearchCloseBtn" class="icon-btn sm" type="button" title="Close search">×</button>
         </div>
+
+        <div id="messagesArea" class="messages-area">
+          <div class="empty-chat">
+            <div class="empty-icon">💬</div>
+            <strong>Welcome to ChatWave Web</strong>
+            <p>Choose any conversation from the left to read &amp; reply in real time.</p>
+          </div>
+        </div>
+
+        <div id="replyBar" class="reply-bar hidden">
+          <div class="reply-bar-content">
+            <strong id="replyBarSender">Replying</strong>
+            <div id="replyBarText" class="reply-bar-text"></div>
+          </div>
+          <button id="replyCancelBtn" class="icon-btn sm" type="button" title="Cancel reply">×</button>
+        </div>
+
+        <div id="emojiPicker" class="emoji-picker hidden" role="menu" aria-label="Emoji Picker"></div>
+
         <form id="composerForm" class="composer">
-          <input id="composerInput" type="text" placeholder="Type a message..." autocomplete="off" />
-          <button type="submit" class="btn-send">Send</button>
+          <button id="emojiToggleBtn" class="icon-btn" type="button" title="Insert emoji" aria-label="Insert emoji">😊</button>
+          <input id="composerInput" type="text" placeholder="Type a message (Enter to send)..." autocomplete="off" />
+          <button class="btn-send" type="submit">Send</button>
         </form>
       </main>
     </section>
   </div>
 
-  <!-- Firebase Web SDK (Modular v10 via gstatic CDN) -->
+  <div id="toast" class="toast hidden" role="status"></div>
   <script type="module" src="app.js"></script>
 </body>
 </html>

@@ -213,6 +213,7 @@ class DesktopWebServer(
                     method == "GET" && path == "/api/chats" -> {
                         if (!requireAuth(out, suppliedToken, remoteIp)) return
                         val chats = chatsProvider()
+                            .sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L }
                         val arr = JSONArray()
                         chats.forEach { c ->
                             arr.put(
@@ -232,6 +233,10 @@ class DesktopWebServer(
                         val chatId = queryParams["chatId"].orEmpty().trim()
                         if (chatId.isBlank()) {
                             writeJson(out, 400, JSONObject().put("error", "Missing chatId"))
+                            return
+                        }
+                        if (chatsProvider().none { it.id == chatId }) {
+                            writeJson(out, 403, JSONObject().put("error", "Chat access denied"))
                             return
                         }
                         val msgs = runBlocking(Dispatchers.IO) {
@@ -265,6 +270,10 @@ class DesktopWebServer(
                         val text = req?.optString("text", "").orEmpty().trim()
                         if (chatId.isBlank() || text.isBlank()) {
                             writeJson(out, 400, JSONObject().put("error", "Missing chatId or text"))
+                            return
+                        }
+                        if (chatsProvider().none { it.id == chatId }) {
+                            writeJson(out, 403, JSONObject().put("error", "Chat access denied"))
                             return
                         }
                         val result = runBlocking(Dispatchers.IO) {
@@ -343,6 +352,8 @@ class DesktopWebServer(
             append("Content-Type: $contentType\r\n")
             append("Content-Length: ${payload.size}\r\n")
             append("Cache-Control: no-store\r\n")
+            append("X-Content-Type-Options: nosniff\r\n")
+            append("Referrer-Policy: no-referrer\r\n")
             append("Connection: close\r\n\r\n")
         }
         out.write(header.toByteArray(Charsets.US_ASCII))
@@ -410,17 +421,25 @@ class DesktopWebServer(
         fun findLocalIpv4Address(): String? {
             return try {
                 val ifaces = NetworkInterface.getNetworkInterfaces() ?: return null
+                var fallback: String? = null
                 for (iface in ifaces) {
                     if (!iface.isUp || iface.isLoopback) continue
+                    val name = iface.name.orEmpty().lowercase()
+                    val isPreferred = name.startsWith("wlan") || name.startsWith("ap") ||
+                        name.startsWith("swlan") || name.startsWith("eth")
+                    val isAvoided = name.startsWith("tun") || name.startsWith("ppp") ||
+                        name.startsWith("rmnet") || name.startsWith("ccmni")
                     val addrs = iface.inetAddresses
                     while (addrs.hasMoreElements()) {
                         val addr = addrs.nextElement()
                         if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
-                            return addr.hostAddress
+                            val ip = addr.hostAddress ?: continue
+                            if (isPreferred) return ip
+                            if (!isAvoided && fallback == null) fallback = ip
                         }
                     }
                 }
-                null
+                fallback
             } catch (_: Throwable) {
                 null
             }

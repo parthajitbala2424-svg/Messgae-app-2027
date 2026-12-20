@@ -159,6 +159,9 @@ fun AuthScreen(onSignInSuccess: () -> Unit = {}) {
             errorMessage = "সঠিক মোবাইল নম্বর দিন (যেমন: ${selectedCountry.code}${selectedCountry.hint})"
             return
         }
+        if (isResend) {
+            otpInput = ""
+        }
         isSendingOtp = true
         errorMessage = null
         phoneStatusInfo = "OTP পাঠানো হচ্ছে $e164 নম্বরে..."

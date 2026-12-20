@@ -2093,7 +2093,7 @@ class ChatRepository(context: Context) {
         }
         val listener = firestore.collection("channels").document(channelId)
             .collection("posts")
-            .orderBy("timestamp", Query.Direction.ASCENDING)
+            .orderBy("timestamp", Query.Direction.DESCENDING)
             .limit(100)
             .addSnapshotListener { snap, err ->
                 if (err != null) {
@@ -2102,7 +2102,7 @@ class ChatRepository(context: Context) {
                 }
                 val posts = snap?.documents?.mapNotNull { doc ->
                     try { doc.toObject(ChannelPost::class.java)?.copy(id = doc.id) } catch (_: Exception) { null }
-                } ?: emptyList()
+                }?.reversed() ?: emptyList()
                 trySend(posts)
             }
         awaitClose { listener.remove() }
