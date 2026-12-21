@@ -465,4 +465,183 @@ class ExampleRobolectricTest {
     assertEquals("abc_123", parsed["chatId"])
     assertEquals("deadbeef", parsed["t"])
   }
+
+  @Test
+  fun `call quality helper classifies signal bars and labels accurately`() {
+    assertEquals(0, com.example.call.CallQualityHelper.classifySignalBars(-1, 0.0))
+    assertEquals(4, com.example.call.CallQualityHelper.classifySignalBars(45, 0.2))
+    assertEquals(3, com.example.call.CallQualityHelper.classifySignalBars(130, 2.0))
+    assertEquals(2, com.example.call.CallQualityHelper.classifySignalBars(250, 5.0))
+    assertEquals(1, com.example.call.CallQualityHelper.classifySignalBars(420, 12.0))
+    assertEquals("Ultra HD", com.example.call.CallQualityHelper.classifyQualityLabel(4))
+    assertEquals("Weak Net", com.example.call.CallQualityHelper.classifyQualityLabel(1))
+    assertEquals("—", com.example.call.CallQualityHelper.formatBitrateLabel(0))
+    assertEquals("640 kbps", com.example.call.CallQualityHelper.formatBitrateLabel(640))
+    assertEquals("1.5 Mbps", com.example.call.CallQualityHelper.formatBitrateLabel(1500))
+  }
+
+  @Test
+  fun `call quality helper tunes opus sdp for both existing and missing fmtp lines`() {
+    val withFmtp = "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10;useinbandfec=0"
+    val tuned1 = com.example.call.CallQualityHelper.tuneOpusSdpForSmoothVoice(withFmtp)
+    org.junit.Assert.assertTrue(tuned1.contains("minptime=10"))
+    org.junit.Assert.assertTrue(tuned1.contains("useinbandfec=1"))
+    org.junit.Assert.assertTrue(tuned1.contains("usedtx=1"))
+    org.junit.Assert.assertTrue(tuned1.contains("stereo=0"))
+    org.junit.Assert.assertTrue(tuned1.contains("maxaveragebitrate=32000"))
+
+    val withoutFmtp = "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\na=sendrecv"
+    val tuned2 = com.example.call.CallQualityHelper.tuneOpusSdpForSmoothVoice(withoutFmtp)
+    org.junit.Assert.assertTrue(tuned2.contains("a=fmtp:111 "))
+    org.junit.Assert.assertTrue(tuned2.contains("usedtx=1"))
+  }
+
+  @Test
+  fun `call quality helper computes pcm mic energy level cleanly`() {
+    val silence = ByteArray(64)
+    assertEquals(0f, com.example.call.CallQualityHelper.computePcmMicLevel(silence), 0.001f)
+
+    val loud = ByteArray(64)
+    for (i in 0 until loud.size step 2) {
+      val sample: Short = if ((i / 2) % 2 == 0) 12000 else -12000
+      loud[i] = (sample.toInt() and 0xFF).toByte()
+      loud[i + 1] = ((sample.toInt() shr 8) and 0xFF).toByte()
+    }
+    val level = com.example.call.CallQualityHelper.computePcmMicLevel(loud)
+    org.junit.Assert.assertTrue(level in 0.5f..1.0f)
+  }
+
+  @Test
+  fun `notification sync store shouldNotifyChat enforces all guards`() {
+    org.junit.Assert.assertTrue(
+      com.example.util.NotificationSyncStore.shouldNotifyChat(
+        prevMs = 100L, updatedMs = 200L, unreadCount = 1, isMuted = false, fromOther = true, isForeground = false
+      )
+    )
+    org.junit.Assert.assertFalse(
+      com.example.util.NotificationSyncStore.shouldNotifyChat(
+        prevMs = 100L, updatedMs = 200L, unreadCount = 1, isMuted = false, fromOther = true, isForeground = true
+      )
+    )
+    org.junit.Assert.assertFalse(
+      com.example.util.NotificationSyncStore.shouldNotifyChat(
+        prevMs = 100L, updatedMs = 200L, unreadCount = 1, isMuted = true, fromOther = true, isForeground = false
+      )
+    )
+    org.junit.Assert.assertFalse(
+      com.example.util.NotificationSyncStore.shouldNotifyChat(
+        prevMs = 100L, updatedMs = 200L, unreadCount = 1, isMuted = false, fromOther = false, isForeground = false
+      )
+    )
+    org.junit.Assert.assertFalse(
+      com.example.util.NotificationSyncStore.shouldNotifyChat(
+        prevMs = 100L, updatedMs = 200L, unreadCount = 0, isMuted = false, fromOther = true, isForeground = false
+      )
+    )
+    org.junit.Assert.assertFalse(
+      com.example.util.NotificationSyncStore.shouldNotifyChat(
+        prevMs = 200L, updatedMs = 200L, unreadCount = 2, isMuted = false, fromOther = true, isForeground = false
+      )
+    )
+  }
+
+  @Test
+  fun `notification sync store caps history dedupes retries and persists timestamps`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.util.NotificationSyncStore.clearAll(context)
+    org.junit.Assert.assertFalse(com.example.util.NotificationSyncStore.isInitialized(context))
+
+    com.example.util.NotificationSyncStore.seedInitialTimes(context, mapOf("c1" to 1000L))
+    org.junit.Assert.assertTrue(com.example.util.NotificationSyncStore.isInitialized(context))
+    assertEquals(1000L, com.example.util.NotificationSyncStore.getLastChatTime(context, "c1"))
+    com.example.util.NotificationSyncStore.setLastChatTime(context, "c1", 500L)
+    assertEquals(1000L, com.example.util.NotificationSyncStore.getLastChatTime(context, "c1"))
+    com.example.util.NotificationSyncStore.setLastChatTime(context, "c1", 2000L)
+    assertEquals(2000L, com.example.util.NotificationSyncStore.getLastChatTime(context, "c1"))
+
+    for (i in 1..8) {
+      com.example.util.NotificationSyncStore.appendMessageHistory(
+        context = context,
+        chatId = "c1",
+        senderName = "Alice",
+        text = "Message $i",
+        isSelf = false,
+        timestampMs = 10_000L + i * 5_000L
+      )
+    }
+    // Rapid duplicate retry should be ignored
+    com.example.util.NotificationSyncStore.appendMessageHistory(
+      context = context,
+      chatId = "c1",
+      senderName = "Alice",
+      text = "Message 8",
+      isSelf = false,
+      timestampMs = 10_000L + 8 * 5_000L + 500L
+    )
+    val hist = com.example.util.NotificationSyncStore.getMessageHistory(context, "c1")
+    assertEquals(com.example.util.NotificationSyncStore.MAX_HISTORY_ENTRIES, hist.size)
+    assertEquals("Message 3", hist.first().text)
+    assertEquals("Message 8", hist.last().text)
+
+    com.example.util.NotificationSyncStore.markCallNotified(context, "call_99")
+    org.junit.Assert.assertTrue(com.example.util.NotificationSyncStore.hasNotifiedCall(context, "call_99"))
+    com.example.util.NotificationSyncStore.clearMessageHistory(context, "c1")
+    org.junit.Assert.assertTrue(com.example.util.NotificationSyncStore.getMessageHistory(context, "c1").isEmpty())
+  }
+
+  @Test
+  fun `chat notification helper generates non colliding positive ids and request codes`() {
+    val id1 = com.example.util.ChatNotificationHelper.notifIdForChat("chat_alpha")
+    val id2 = com.example.util.ChatNotificationHelper.notifIdForChat("chat_beta")
+    org.junit.Assert.assertTrue(id1 >= 10_000)
+    org.junit.Assert.assertTrue(id2 >= 10_000)
+    org.junit.Assert.assertNotEquals(id1, com.example.util.ChatNotificationHelper.FOREGROUND_SERVICE_NOTIFICATION_ID)
+    org.junit.Assert.assertNotEquals(id1, id2)
+
+    val codes = (0..3).map { slot -> com.example.util.ChatNotificationHelper.requestCodeForChat("chat_alpha", slot) }.toSet()
+    assertEquals(4, codes.size)
+    org.junit.Assert.assertTrue(codes.all { it > 0 })
+  }
+
+  @Test
+  fun `chat grouping helper groups consecutive messages and hides duplicate sender names`() {
+    org.junit.Assert.assertTrue(
+      com.example.ui.chat.ChatGroupingHelper.isGroupedWith(
+        prevSenderId = "u1", prevTimeMs = 100_000L, currSenderId = "u1", currTimeMs = 200_000L
+      )
+    )
+    org.junit.Assert.assertFalse(
+      com.example.ui.chat.ChatGroupingHelper.isGroupedWith(
+        prevSenderId = "u1", prevTimeMs = 100_000L, currSenderId = "u1", currTimeMs = 400_000L
+      )
+    )
+    org.junit.Assert.assertFalse(
+      com.example.ui.chat.ChatGroupingHelper.isGroupedWith(
+        prevSenderId = "u1", prevTimeMs = 100_000L, currSenderId = "u2", currTimeMs = 110_000L
+      )
+    )
+    org.junit.Assert.assertFalse(
+      com.example.ui.chat.ChatGroupingHelper.isGroupedWith(
+        prevSenderId = "u1", prevTimeMs = 100_000L, currSenderId = "u1", currTimeMs = 110_000L, sameDay = false
+      )
+    )
+    org.junit.Assert.assertFalse(
+      com.example.ui.chat.ChatGroupingHelper.isGroupedWith(
+        prevSenderId = "u1", prevTimeMs = 100_000L, currSenderId = "u1", currTimeMs = 110_000L, prevDeleted = true
+      )
+    )
+    org.junit.Assert.assertTrue(
+      com.example.ui.chat.ChatGroupingHelper.shouldShowSenderName(isMe = false, isGroupOrAi = true, groupedWithPrev = false)
+    )
+    org.junit.Assert.assertFalse(
+      com.example.ui.chat.ChatGroupingHelper.shouldShowSenderName(isMe = false, isGroupOrAi = true, groupedWithPrev = true)
+    )
+    org.junit.Assert.assertFalse(
+      com.example.ui.chat.ChatGroupingHelper.shouldShowSenderName(isMe = true, isGroupOrAi = true, groupedWithPrev = false)
+    )
+    org.junit.Assert.assertNull(com.example.ui.chat.ChatGroupingHelper.formatCharCountBadge(45))
+    assertEquals("120", com.example.ui.chat.ChatGroupingHelper.formatCharCountBadge(120))
+    org.junit.Assert.assertTrue(com.example.ui.chat.ChatGroupingHelper.isMyReaction("❤️", "❤️"))
+    org.junit.Assert.assertFalse(com.example.ui.chat.ChatGroupingHelper.isMyReaction("👍", "❤️"))
+  }
 }

@@ -76,6 +76,21 @@ class WebRtcCallManager(
     private val _virtualBgMode = MutableStateFlow(VirtualBackgroundMode.NONE)
     val virtualBgMode: StateFlow<VirtualBackgroundMode> = _virtualBgMode.asStateFlow()
 
+    private val _qualityStats = MutableStateFlow(CallQualityStats())
+    val qualityStats: StateFlow<CallQualityStats> = _qualityStats.asStateFlow()
+
+    private val _micLevel = MutableStateFlow(0f)
+    val micLevel: StateFlow<Float> = _micLevel.asStateFlow()
+
+    private var lastMicUpdateMs = 0L
+    private var lastBytesSent = 0L
+    private var lastStatsTimeMs = 0L
+    private var lastPacketsLost = 0L
+    private var lastPacketsTotal = 0L
+    private var iceRestartAttempts = 0
+    private var lastIceRestartMs = 0L
+    private var isCallerSide = false
+
     private var audioModule: JavaAudioDeviceModule? = null
     private var peerConnectionFactory: PeerConnectionFactory? = null
     private var peerConnection: PeerConnection? = null
@@ -103,6 +118,8 @@ class WebRtcCallManager(
     private var remoteDescriptionSet = false
     private var offerSent = false
     private var answerSent = false
+    private var lastAppliedOfferSdp = ""
+    private var lastAppliedAnswerSdp = ""
     private var isFrontCamera = true
     private var hasCameraPermCached = false
 
@@ -139,15 +156,23 @@ class WebRtcCallManager(
                 val builder = JavaAudioDeviceModule.builder(context.applicationContext)
                     .setUseHardwareAcousticEchoCanceler(true)
                     .setUseHardwareNoiseSuppressor(true)
-                if (onAudioSamplesReady != null) {
-                    builder.setSamplesReadyCallback { samples ->
-                        if (!disposedFlag.get()) {
-                            onAudioSamplesReady.invoke(
-                                samples.sampleRate,
-                                samples.channelCount,
-                                samples.data
-                            )
+                builder.setSamplesReadyCallback { samples ->
+                    if (!disposedFlag.get()) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastMicUpdateMs >= 80L) {
+                            lastMicUpdateMs = now
+                            val rawLevel = CallQualityHelper.computePcmMicLevel(samples.data)
+                            val prev = _micLevel.value
+                            val smoothed = if (localAudioTrack?.enabled() == true) {
+                                prev * 0.45f + rawLevel * 0.55f
+                            } else 0f
+                            _micLevel.value = smoothed
                         }
+                        onAudioSamplesReady?.invoke(
+                            samples.sampleRate,
+                            samples.channelCount,
+                            samples.data
+                        )
                     }
                 }
                 builder.createAudioDeviceModule()
@@ -231,7 +256,13 @@ class WebRtcCallManager(
                 if (params.encodings != null && params.encodings.isNotEmpty()) {
                     params.encodings.forEach { enc ->
                         enc.maxBitrateBps = tier.maxBitrateBps
-                        enc.maxFramerate = tier.fps
+                        enc.minBitrateBps = maxOf(80_000, tier.maxBitrateBps / 5)
+                        enc.maxFramerate = if (_isScreenSharing.value) minOf(tier.fps, 18) else tier.fps
+                    }
+                    params.degradationPreference = if (_isScreenSharing.value) {
+                        RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+                    } else {
+                        RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
                     }
                     sender.parameters = params
                 }
@@ -309,6 +340,10 @@ class WebRtcCallManager(
 
             val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+                bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+                rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+                tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
+                enableDscp = true
                 continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
                 iceTransportsType = if (turnCfg.relayOnlyMode) {
                     PeerConnection.IceTransportsType.RELAY
@@ -325,9 +360,24 @@ class WebRtcCallManager(
                     when (newState) {
                         PeerConnection.IceConnectionState.CHECKING -> _stage.value = WebRtcConnectionStage.CONNECTING
                         PeerConnection.IceConnectionState.CONNECTED,
-                        PeerConnection.IceConnectionState.COMPLETED -> _stage.value = WebRtcConnectionStage.CONNECTED
-                        PeerConnection.IceConnectionState.DISCONNECTED -> _stage.value = WebRtcConnectionStage.RECONNECTING
-                        PeerConnection.IceConnectionState.FAILED,
+                        PeerConnection.IceConnectionState.COMPLETED -> {
+                            _stage.value = WebRtcConnectionStage.CONNECTED
+                            iceRestartAttempts = 0
+                        }
+                        PeerConnection.IceConnectionState.DISCONNECTED -> {
+                            _stage.value = WebRtcConnectionStage.RECONNECTING
+                            if (isCallerSide && iceRestartAttempts < 3) {
+                                triggerIceRestartInternal(force = false)
+                            }
+                        }
+                        PeerConnection.IceConnectionState.FAILED -> {
+                            if (isCallerSide && iceRestartAttempts < 3) {
+                                _stage.value = WebRtcConnectionStage.RECONNECTING
+                                triggerIceRestartInternal(force = true)
+                            } else {
+                                _stage.value = WebRtcConnectionStage.DISCONNECTED
+                            }
+                        }
                         PeerConnection.IceConnectionState.CLOSED -> _stage.value = WebRtcConnectionStage.DISCONNECTED
                         else -> {}
                     }
@@ -431,11 +481,26 @@ class WebRtcCallManager(
                 bgCapturerObserver = it
             }
             capturer.initialize(surfaceTextureHelper, context.applicationContext, obs)
-            try {
+            val started = try {
                 capturer.startCapture(currentTier.videoWidth, currentTier.videoHeight, currentTier.fps)
+                true
             } catch (t: Throwable) {
-                Log.w(TAG, "Camera startCapture failed: ${t.message}")
+                Log.w(TAG, "Primary camera capture failed, retrying 640x480: ${t.message}")
+                try {
+                    capturer.startCapture(640, 480, 24)
+                    true
+                } catch (t2: Throwable) {
+                    Log.w(TAG, "Fallback 640x480 failed, retrying 320x240: ${t2.message}")
+                    try {
+                        capturer.startCapture(320, 240, 15)
+                        true
+                    } catch (t3: Throwable) {
+                        Log.e(TAG, "All camera resolutions failed: ${t3.message}")
+                        false
+                    }
+                }
             }
+            if (!started) Log.w(TAG, "Proceeding without active local camera frames")
             if (localVideoTrack == null) {
                 val track = factory.createVideoTrack("ARDAMSv0", videoSource).apply {
                     setEnabled(true)
@@ -726,6 +791,7 @@ class WebRtcCallManager(
     fun createAndSendOffer() {
         if (disposedFlag.get() || offerSent) return
         val pc = peerConnection ?: return
+        isCallerSide = true
         offerSent = true
         _stage.value = WebRtcConnectionStage.RINGING
 
@@ -737,20 +803,155 @@ class WebRtcCallManager(
         pc.createOffer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(desc: SessionDescription?) {
                 if (disposedFlag.get() || desc == null) return
+                val tuned = SessionDescription(
+                    desc.type,
+                    CallQualityHelper.tuneOpusSdpForSmoothVoice(desc.description)
+                )
                 pc.setLocalDescription(object : SimpleSdpObserver() {
                     override fun onSetSuccess() {
-                        if (!disposedFlag.get()) onLocalOfferReady(desc.description)
+                        if (!disposedFlag.get()) onLocalOfferReady(tuned.description)
                     }
-                }, desc)
+                }, tuned)
             }
         }, constraints)
     }
 
-    fun handleIncomingOfferAndCreateAnswer(offerSdp: String) {
-        if (disposedFlag.get() || offerSdp.isBlank() || answerSent) return
+    fun manualReconnect() {
+        if (disposedFlag.get()) return
+        iceRestartAttempts = 0
+        triggerIceRestartInternal(force = true)
+    }
+
+    private fun triggerIceRestartInternal(force: Boolean) {
+        if (disposedFlag.get()) return
         val pc = peerConnection ?: return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastIceRestartMs < 8_000L) return
+        lastIceRestartMs = now
+        iceRestartAttempts += 1
+        _stage.value = WebRtcConnectionStage.RECONNECTING
+        try {
+            val constraints = MediaConstraints().apply {
+                mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+                mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
+                mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", if (isVideoCall) "true" else "false"))
+            }
+            pc.createOffer(object : SimpleSdpObserver() {
+                override fun onCreateSuccess(desc: SessionDescription?) {
+                    if (disposedFlag.get() || desc == null) return
+                    val tuned = SessionDescription(
+                        desc.type,
+                        CallQualityHelper.tuneOpusSdpForSmoothVoice(desc.description)
+                    )
+                    pc.setLocalDescription(object : SimpleSdpObserver() {
+                        override fun onSetSuccess() {
+                            if (!disposedFlag.get()) onLocalOfferReady(tuned.description)
+                        }
+                    }, tuned)
+                }
+            }, constraints)
+        } catch (t: Throwable) {
+            Log.w(TAG, "ICE restart failed: ${t.message}")
+        }
+    }
+
+    fun pollQualityStats() {
+        if (disposedFlag.get()) return
+        val pc = peerConnection ?: return
+        try {
+            pc.getStats { report ->
+                if (disposedFlag.get() || report == null) return@getStats
+                var rttMs = -1
+                var bytesSentNow = 0L
+                var videoW = 0
+                var videoH = 0
+                var fps = 0
+                var packetsLostNow = 0L
+                var packetsRecvNow = 0L
+                var codecName = "Opus"
+
+                val statsMap = report.statsMap
+                statsMap.values.forEach { stat ->
+                    val m = stat.members
+                    when (stat.type) {
+                        "candidate-pair" -> {
+                            val state = m["state"] as? String
+                            val nominated = (m["nominated"] as? Boolean) == true
+                            if (state == "succeeded" || nominated) {
+                                val rttSec = (m["currentRoundTripTime"] as? Number)?.toDouble()
+                                if (rttSec != null && rttSec >= 0.0) {
+                                    rttMs = (rttSec * 1000.0).toInt()
+                                }
+                            }
+                        }
+                        "outbound-rtp" -> {
+                            val kind = (m["kind"] ?: m["mediaType"]) as? String
+                            val bs = (m["bytesSent"] as? Number)?.toLong() ?: 0L
+                            bytesSentNow += bs
+                            if (kind == "video") {
+                                (m["frameWidth"] as? Number)?.toInt()?.let { if (it > 0) videoW = it }
+                                (m["frameHeight"] as? Number)?.toInt()?.let { if (it > 0) videoH = it }
+                                (m["framesPerSecond"] as? Number)?.toInt()?.let { if (it > 0) fps = it }
+                            }
+                        }
+                        "inbound-rtp" -> {
+                            packetsLostNow += (m["packetsLost"] as? Number)?.toLong() ?: 0L
+                            packetsRecvNow += (m["packetsReceived"] as? Number)?.toLong() ?: 0L
+                        }
+                        "codec" -> {
+                            val mime = (m["mimeType"] as? String).orEmpty()
+                            if (mime.contains("h264", true)) codecName = "H.264"
+                            else if (mime.contains("vp9", true)) codecName = "VP9"
+                            else if (mime.contains("vp8", true) && codecName == "Opus") codecName = "VP8"
+                        }
+                    }
+                }
+
+                val nowMs = System.currentTimeMillis()
+                var bitrateKbps = 0
+                if (lastStatsTimeMs > 0 && nowMs > lastStatsTimeMs && bytesSentNow >= lastBytesSent) {
+                    val deltaBytes = bytesSentNow - lastBytesSent
+                    val deltaSec = (nowMs - lastStatsTimeMs) / 1000.0
+                    bitrateKbps = ((deltaBytes * 8.0) / deltaSec / 1000.0).toInt()
+                }
+                lastBytesSent = bytesSentNow
+                lastStatsTimeMs = nowMs
+
+                val totalNow = packetsLostNow + packetsRecvNow
+                val deltaLost = (packetsLostNow - lastPacketsLost).coerceAtLeast(0L)
+                val deltaTotal = (totalNow - lastPacketsTotal).coerceAtLeast(0L)
+                val lossPct = if (deltaTotal > 0) (deltaLost.toDouble() / deltaTotal.toDouble()) * 100.0 else 0.0
+                lastPacketsLost = packetsLostNow
+                lastPacketsTotal = totalNow
+
+                val bars = CallQualityHelper.classifySignalBars(rttMs, lossPct)
+                _qualityStats.value = CallQualityStats(
+                    rttMs = rttMs,
+                    packetLossPercent = lossPct,
+                    videoWidth = videoW,
+                    videoHeight = videoH,
+                    fps = fps,
+                    bitrateKbps = bitrateKbps,
+                    signalBars = bars,
+                    codec = codecName,
+                    qualityLabel = CallQualityHelper.classifyQualityLabel(bars)
+                )
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "pollQualityStats skipped: ${t.message}")
+        }
+    }
+
+    fun handleIncomingOfferAndCreateAnswer(offerSdp: String) {
+        if (disposedFlag.get() || offerSdp.isBlank()) return
+        val pc = peerConnection ?: return
+        // Skip duplicate offers, while allowing fresh ICE-restart offers even after initial answer
+        if (offerSdp == lastAppliedOfferSdp) return
+        val isIceRestartOffer = answerSent && offerSdp.contains("ice-ufrag")
+        if (answerSent && !isIceRestartOffer) return
+        lastAppliedOfferSdp = offerSdp
         answerSent = true
-        _stage.value = WebRtcConnectionStage.CONNECTING
+        _stage.value = if (isIceRestartOffer) WebRtcConnectionStage.RECONNECTING else WebRtcConnectionStage.CONNECTING
 
         val remoteDesc = SessionDescription(SessionDescription.Type.OFFER, offerSdp)
         pc.setRemoteDescription(object : SimpleSdpObserver() {
@@ -765,11 +966,15 @@ class WebRtcCallManager(
                 pc.createAnswer(object : SimpleSdpObserver() {
                     override fun onCreateSuccess(answerDesc: SessionDescription?) {
                         if (disposedFlag.get() || answerDesc == null) return
+                        val tuned = SessionDescription(
+                            answerDesc.type,
+                            CallQualityHelper.tuneOpusSdpForSmoothVoice(answerDesc.description)
+                        )
                         pc.setLocalDescription(object : SimpleSdpObserver() {
                             override fun onSetSuccess() {
-                                if (!disposedFlag.get()) onLocalAnswerReady(answerDesc.description)
+                                if (!disposedFlag.get()) onLocalAnswerReady(tuned.description)
                             }
-                        }, answerDesc)
+                        }, tuned)
                     }
                 }, constraints)
             }
@@ -777,8 +982,11 @@ class WebRtcCallManager(
     }
 
     fun handleRemoteAnswer(answerSdp: String) {
-        if (disposedFlag.get() || answerSdp.isBlank() || remoteDescriptionSet) return
+        if (disposedFlag.get() || answerSdp.isBlank()) return
+        if (answerSdp == lastAppliedAnswerSdp) return
+        if (remoteDescriptionSet && _stage.value != WebRtcConnectionStage.RECONNECTING) return
         val pc = peerConnection ?: return
+        lastAppliedAnswerSdp = answerSdp
         _stage.value = WebRtcConnectionStage.CONNECTING
 
         val remoteDesc = SessionDescription(SessionDescription.Type.ANSWER, answerSdp)

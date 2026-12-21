@@ -18,7 +18,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -84,12 +86,14 @@ import com.example.model.SketchStroke
 import com.example.model.StatusStory
 import com.example.model.UserProfile
 import com.example.service.ChatBackgroundService
+import com.example.service.MessageSyncWorker
 import com.example.ui.call.CallOverlayDialog
 import com.example.ui.channels.ChannelsScreen
 import com.example.ui.chat.ChatListScreen
 import com.example.ui.chat.ChatRoomScreen
 import com.example.ui.chat.WifiDirectChatDialog
 import com.example.ui.components.AiCommandCenterSheet
+import com.example.ui.components.AmbientAuroraBackdrop
 import com.example.ui.components.AppLockOverlay
 import com.example.ui.components.AppUpdateSheet
 import com.example.ui.components.CrossAppBridgeSheet
@@ -325,6 +329,7 @@ fun MainAppScreen(
     }
 
     val openChatWithLockCheck: (String, String) -> Unit = { chatId, title ->
+        ChatNotificationHelper.cancelChatNotification(context, chatId)
         if (chatId in lockedChatIds && isAppLockEnabled) {
             pendingUnlockChat = chatId to title
         } else {
@@ -459,6 +464,9 @@ fun MainAppScreen(
                     Lifecycle.Event.ON_PAUSE -> {
                         ChatBackgroundService.isAppInForeground = false
                         lastBackgroundMs = System.currentTimeMillis()
+                        if (notifConfig.backgroundAlertsEnabled && currentUserId.isNotBlank()) {
+                            MessageSyncWorker.enqueueFastCheck(context, delaySec = 25L)
+                        }
                         chatRepository.updatePresence(currentUserId, false)
                     }
                     else -> Unit
@@ -486,7 +494,13 @@ fun MainAppScreen(
             WidgetSnapshotPrefs.saveSnapshot(context, currentUserId, currentUserName, latestChats)
             ChatWaveWidgetProvider.refreshAll(context)
             if (!initialSyncDone) {
-                latestChats.forEach { c -> seenChatTimestamps[c.id] = c.updatedAt?.toDate()?.time ?: 0L }
+                val seed = mutableMapOf<String, Long>()
+                latestChats.forEach { c ->
+                    val ts = c.updatedAt?.toDate()?.time ?: 0L
+                    seenChatTimestamps[c.id] = ts
+                    seed[c.id] = ts
+                }
+                com.example.util.NotificationSyncStore.seedInitialTimes(context, seed)
                 initialSyncDone = true
                 return@collectLatest
             }
@@ -498,6 +512,10 @@ fun MainAppScreen(
                 val unread = chat.unreadCounts[currentUserId] ?: 0
                 val isMuted = currentUserId in chat.mutedBy
                 val fromOther = chat.lastSenderId.isNotBlank() && chat.lastSenderId != currentUserId
+
+                if (chat.id == openRoomId && unread > 0) {
+                    ChatNotificationHelper.cancelChatNotification(context, chat.id)
+                }
 
                 if (!isFocusModeEnabled && updatedMs > prevMs && unread > 0 && !isMuted && fromOther && chat.id != openRoomId) {
                     if (notifConfig.sendReceiveSfxEnabled) {
@@ -530,14 +548,18 @@ fun MainAppScreen(
                         )
                     }
                 }
+                if (updatedMs > prevMs) {
+                    com.example.util.NotificationSyncStore.setLastChatTime(context, chat.id, updatedMs)
+                }
                 seenChatTimestamps[chat.id] = updatedMs
             }
         }
     }
 
-    LaunchedEffect(floatingBanner) {
-        if (floatingBanner != null) {
-            delay(4200)
+    var isBannerReplyExpanded by remember { mutableStateOf(false) }
+    LaunchedEffect(floatingBanner, isBannerReplyExpanded) {
+        if (floatingBanner != null && !isBannerReplyExpanded) {
+            delay(4800)
             floatingBanner = null
         }
     }
@@ -1607,21 +1629,27 @@ fun MainAppScreen(
                             tabContent(Modifier.weight(1f).fillMaxHeight().navigationBarsPadding())
                         }
                     } else {
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            tabContent(Modifier.fillMaxSize().padding(bottom = 76.dp))
+                        AmbientAuroraBackdrop(modifier = Modifier.fillMaxSize()) {
+                            tabContent(Modifier.fillMaxSize().padding(bottom = 78.dp))
 
-                            // Futuristic Floating Glass Capsule Dock (8:16 Safe)
+                            // Flagship Floating Liquid-Glass Capsule Dock
+                            val dockIsDark = com.example.ui.theme.LocalChatWaveColors.current.isDark
                             Surface(
-                                shape = RoundedCornerShape(28.dp),
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                                tonalElevation = 10.dp,
-                                shadowElevation = 14.dp,
+                                shape = RoundedCornerShape(30.dp),
+                                color = if (dockIsDark) {
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+                                } else {
+                                    Color.White.copy(alpha = 0.92f)
+                                },
+                                tonalElevation = 12.dp,
+                                shadowElevation = 22.dp,
                                 border = BorderStroke(
-                                    1.dp,
-                                    Brush.horizontalGradient(
+                                    1.2.dp,
+                                    Brush.linearGradient(
                                         listOf(
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)
+                                            Color.White.copy(alpha = if (dockIsDark) 0.24f else 0.95f),
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.42f),
+                                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.40f)
                                         )
                                     )
                                 ),
@@ -1684,14 +1712,40 @@ fun MainAppScreen(
         }
         }
 
-        // Dynamic Floating In-App Alert Banner
+        // Dynamic Floating In-App Alert Banner (supports direct inline reply!)
         DynamicInAppNotificationBanner(
             banner = floatingBanner,
             onOpenChat = { banner ->
+                isBannerReplyExpanded = false
                 floatingBanner = null
                 openChatWithLockCheck(banner.chatId, banner.chatTitle)
             },
-            onDismiss = { floatingBanner = null },
+            onDismiss = {
+                isBannerReplyExpanded = false
+                floatingBanner = null
+            },
+            onQuickReply = { banner, replyText ->
+                isBannerReplyExpanded = false
+                floatingBanner = null
+                scope.launch {
+                    try {
+                        chatRepository.sendMessage(
+                            chatId = banner.chatId,
+                            senderId = currentUserId,
+                            senderName = currentUserName,
+                            text = replyText
+                        )
+                        chatRepository.markChatAsRead(banner.chatId, currentUserId, emptyList(), false)
+                        com.example.util.NotificationSyncStore.setLastChatTime(context, banner.chatId, System.currentTimeMillis())
+                        ChatNotificationHelper.cancelChatNotification(context, banner.chatId)
+                        SoundEffectsEngine.playMessageSent(notifConfig.sendReceiveSfxEnabled)
+                        snackbarHostState.showSnackbar("Replied to ${banner.chatTitle}")
+                    } catch (e: Exception) {
+                        snackbarHostState.showSnackbar("Reply failed: ${e.localizedMessage ?: "Network error"}")
+                    }
+                }
+            },
+            onReplyModeChanged = { expanded -> isBannerReplyExpanded = expanded },
             modifier = Modifier.align(Alignment.TopCenter)
         )
 
@@ -2158,42 +2212,53 @@ private fun DockNavItem(
     badgeCount: Int = 0
 ) {
     val haptics = LocalHapticFeedback.current
-    val activeBg by animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-        animationSpec = tween(200),
-        label = "dock_bg"
-    )
+    val chatColors = com.example.ui.theme.LocalChatWaveColors.current
     val contentTint by animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = tween(200),
+        targetValue = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(220),
         label = "dock_tint"
     )
     val iconScale by animateFloatAsState(
-        targetValue = if (selected) 1.12f else 1.0f,
-        animationSpec = tween(200),
+        targetValue = if (selected) 1.08f else 1.0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
         label = "dock_scale"
     )
+
+    val activeBrush = if (selected) {
+        Brush.linearGradient(
+            listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd)
+        )
+    } else {
+        Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
+    }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = modifier
-            .heightIn(min = 50.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(activeBg)
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(activeBrush)
             .clickable {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
-            .padding(vertical = 5.dp, horizontal = 2.dp)
+            .padding(vertical = 6.dp, horizontal = 2.dp)
     ) {
         BadgedBox(
             badge = {
                 if (badgeCount > 0) {
-                    Badge {
+                    Badge(
+                        containerColor = if (selected) Color.White else MaterialTheme.colorScheme.error,
+                        contentColor = if (selected) chatColors.heroGradientStart else Color.White
+                    ) {
                         Text(
                             text = if (badgeCount > 99) "99+" else "$badgeCount",
                             fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1
                         )
                     }
@@ -2205,7 +2270,7 @@ private fun DockNavItem(
                 contentDescription = label,
                 tint = contentTint,
                 modifier = Modifier
-                    .size(22.dp)
+                    .size(21.dp)
                     .scale(iconScale)
             )
         }
@@ -2213,7 +2278,7 @@ private fun DockNavItem(
         Text(
             text = label,
             fontSize = 10.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
             color = contentTint,
             maxLines = 1,
             softWrap = false,

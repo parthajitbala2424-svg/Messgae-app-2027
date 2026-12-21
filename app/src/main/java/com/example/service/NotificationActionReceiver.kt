@@ -4,15 +4,17 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
 import com.example.MainActivity
 import com.example.R
 import com.example.data.ChatRepository
+import com.example.data.NotificationSoundPreferences
 import com.example.util.ChatNotificationHelper
+import com.example.util.NotificationSyncStore
 import com.example.util.SoundEffectsEngine
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,16 +63,65 @@ class NotificationActionReceiver : BroadcastReceiver() {
                                 senderName = userName,
                                 text = replyText
                             )
-                            // Refresh notification to confirm reply was sent and dismiss inline spinner
-                            val notifId = (chatId.hashCode() and 0x7fffffff).coerceAtLeast(1000)
-                            NotificationManagerCompat.from(context).cancel(notifId)
+                            runCatching {
+                                firestore.collection("chats").document(chatId).update(
+                                    mapOf(
+                                        "unreadCounts.$uid" to 0,
+                                        "lastMessageReadBy" to FieldValue.arrayUnion(uid)
+                                    )
+                                ).await()
+                            }
+                            val nowMs = System.currentTimeMillis()
+                            NotificationSyncStore.setLastChatTime(context, chatId, nowMs)
+                            NotificationSyncStore.appendMessageHistory(
+                                context = context,
+                                chatId = chatId,
+                                senderName = "You",
+                                text = replyText,
+                                isSelf = true,
+                                timestampMs = nowMs
+                            )
+                            val showPreview = runCatching {
+                                NotificationSoundPreferences(context.applicationContext).load().showMessagePreviewInNotif
+                            }.getOrDefault(true)
+                            // Update existing MessagingStyle notification in-place without flashing or re-alerting
                             ChatNotificationHelper.showMessageNotification(
                                 context = context,
                                 chatId = chatId,
                                 senderTitle = chatTitle.ifBlank { "ChatWave" },
-                                messagePreview = "You replied: $replyText",
-                                showPreview = true
+                                messagePreview = if (showPreview) replyText else "Reply sent",
+                                showPreview = showPreview,
+                                isReplyConfirmation = true,
+                                onlyAlertOnce = true
                             )
+                        }
+                    }
+
+                    ChatNotificationHelper.ACTION_MARK_READ -> {
+                        val chatId = intent.getStringExtra(ChatNotificationHelper.EXTRA_CHAT_ID).orEmpty()
+                        ChatNotificationHelper.cancelChatNotification(context, chatId)
+                        if (uid != null && chatId.isNotBlank()) {
+                            NotificationSyncStore.setLastChatTime(context, chatId, System.currentTimeMillis())
+                            runCatching {
+                                firestore.collection("chats").document(chatId).update(
+                                    mapOf(
+                                        "unreadCounts.$uid" to 0,
+                                        "lastMessageReadBy" to FieldValue.arrayUnion(uid)
+                                    )
+                                ).await()
+                            }
+                        }
+                    }
+
+                    ChatNotificationHelper.ACTION_MUTE_CHAT -> {
+                        val chatId = intent.getStringExtra(ChatNotificationHelper.EXTRA_CHAT_ID).orEmpty()
+                        ChatNotificationHelper.cancelChatNotification(context, chatId)
+                        if (uid != null && chatId.isNotBlank()) {
+                            runCatching {
+                                firestore.collection("chats").document(chatId)
+                                    .update("mutedBy", FieldValue.arrayUnion(uid))
+                                    .await()
+                            }
                         }
                     }
 

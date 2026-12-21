@@ -47,6 +47,7 @@ import com.example.data.ChatBackupManager
 import com.example.data.ChatRepository
 import com.example.model.ChatThread
 import com.example.model.DeviceSession
+import com.example.ui.components.AuroraGlassCard
 import com.example.ui.components.FuturisticAvatarPresets
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.AppAppearanceConfig
@@ -75,11 +76,11 @@ internal fun SettingsSectionGroup(
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(horizontal = 6.dp)
         )
-        Card(
+        AuroraGlassCard(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(22.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            shape = RoundedCornerShape(24.dp),
+            tonalAlpha = 0.86f,
+            shadowElevation = 3.dp
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -637,12 +638,30 @@ internal fun DeviceSessionsSheet(
                             tint = if (desktopWebState.isRunning) Color(0xFF10B981) else MaterialTheme.colorScheme.primary
                         )
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (desktopWebState.isRunning) "Live Web Bridge ON (${desktopWebState.connectedCount} linked)"
-                                else "Instant Web Link (No Setup Needed)",
-                                fontWeight = FontWeight.ExtraBold,
-                                style = MaterialTheme.typography.titleSmall
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (desktopWebState.isRunning) "Live Web Bridge ON (${desktopWebState.connectedCount} linked)"
+                                    else "Instant Web Link",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (desktopWebState.isRunning) Color(0xFF10B981).copy(alpha = 0.2f)
+                                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        text = if (desktopWebState.isRunning) "LIVE" else "FREE • NO SETUP",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (desktopWebState.isRunning) Color(0xFF059669) else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                             Text(
                                 text = if (desktopWebState.isRunning) "Open this URL on your PC/laptop browser (same Wi-Fi/Hotspot)"
                                 else "Runs right from your phone — zero Cloud deploy or PC commands.",

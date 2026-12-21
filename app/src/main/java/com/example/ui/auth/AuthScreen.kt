@@ -3,6 +3,12 @@ package com.example.ui.auth
 import android.content.Context
 import android.util.Log
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -286,23 +293,46 @@ fun AuthScreen(onSignInSuccess: () -> Unit = {}) {
                 .fillMaxWidth()
                 .widthIn(max = 430.dp)
         ) {
-            // Glowing Logo Badge
-            Box(
-                modifier = Modifier
-                    .size(90.dp)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(
-                        Brush.linearGradient(listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd))
-                    )
-                    .border(2.dp, Color.White.copy(alpha = 0.42f), RoundedCornerShape(28.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Chat,
-                    contentDescription = "ChatWave Logo",
-                    modifier = Modifier.size(46.dp),
-                    tint = Color.White
+            // Animated Breathing Glow Logo Badge
+            val pulseTransition = rememberInfiniteTransition(label = "auth_logo_pulse")
+            val haloScale by pulseTransition.animateFloat(
+                initialValue = 0.94f,
+                targetValue = 1.08f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "halo_scale"
+            )
+            Box(contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .size(110.dp)
+                        .scale(haloScale)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(primary.copy(alpha = 0.28f), Color.Transparent)
+                            )
+                        )
                 )
+                Box(
+                    modifier = Modifier
+                        .size(90.dp)
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(
+                            Brush.linearGradient(listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd))
+                        )
+                        .border(2.dp, Color.White.copy(alpha = 0.48f), RoundedCornerShape(28.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Chat,
+                        contentDescription = "ChatWave Logo",
+                        modifier = Modifier.size(46.dp),
+                        tint = Color.White
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -328,15 +358,36 @@ fun AuthScreen(onSignInSuccess: () -> Unit = {}) {
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "HD কল, স্টোরি, চ্যানেল, AI সহায়তা ও ২০+ স্মার্ট টুলস — সব এক অ্যাপে।",
+                text = "HD কল, স্টোরি, চ্যানেল, AI সহায়তা ও ২৩টি প্রো স্মার্ট টুলস — সব এক অ্যাপে।",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf("⚡ Zero Setup", "🔒 Private", "💻 Web Ready").forEach { badge ->
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = primary.copy(alpha = 0.10f),
+                        border = BorderStroke(1.dp, primary.copy(alpha = 0.22f))
+                    ) {
+                        Text(
+                            text = badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = primary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             // Stylish Feature Highlights Card
             Card(
@@ -359,10 +410,11 @@ fun AuthScreen(onSignInSuccess: () -> Unit = {}) {
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // Primary Google Sign-In CTA (Always visible & responsive)
+            // Primary Google Sign-In CTA (Zero-Setup Recommended)
             Button(
                 onClick = { startGoogleSignIn() },
                 enabled = !anyBusy,
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp, pressedElevation = 1.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(54.dp)
@@ -375,6 +427,21 @@ fun AuthScreen(onSignInSuccess: () -> Unit = {}) {
                     Spacer(modifier = Modifier.width(10.dp))
                     Text("Signing in...", fontWeight = FontWeight.Bold)
                 } else {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.White,
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "G",
+                                color = primary,
+                                fontWeight = FontWeight.ExtraBold,
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
                     Text(
                         text = "Continue with Google",
                         style = MaterialTheme.typography.titleMedium,
@@ -383,7 +450,21 @@ fun AuthScreen(onSignInSuccess: () -> Unit = {}) {
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
+            ) {
+                HorizontalDivider(modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                Text(
+                    text = "OR",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+                HorizontalDivider(modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+            }
+            Spacer(modifier = Modifier.height(12.dp))
 
             OutlinedButton(
                 onClick = {
@@ -574,11 +655,13 @@ fun AuthScreen(onSignInSuccess: () -> Unit = {}) {
                             }
                         }
 
-                        TextButton(
-                            onClick = { showSetupGuide = true },
-                            modifier = Modifier.align(Alignment.CenterHorizontally)
-                        ) {
-                            Text("OTP না এলে? Firebase Setup & SHA-1 দেখুন", style = MaterialTheme.typography.labelSmall)
+                        if (errorMessage != null) {
+                            TextButton(
+                                onClick = { showSetupGuide = true },
+                                modifier = Modifier.align(Alignment.CenterHorizontally)
+                            ) {
+                                Text("সাহায্য ও কানেকশন তথ্য দেখুন", style = MaterialTheme.typography.labelSmall)
+                            }
                         }
 
                         if (phoneStatusInfo != null) {

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -91,6 +92,7 @@ import com.example.ui.components.ExternalChannel
 import com.example.ui.components.HeaderFrostedIconButton
 import com.example.ui.components.InAppMediaPlayerDialog
 import com.example.ui.components.InAppPdfViewerDialog
+import com.example.ui.components.LivePulseDot
 import com.example.ui.components.PhotoMarkupEditorDialog
 import com.example.ui.components.ScheduleMessageDialog
 import com.example.ui.components.ShareLocationSheet
@@ -381,7 +383,7 @@ fun ChatRoomScreen(
 
     LaunchedEffect(pendingUndoMessage) {
         if (pendingUndoMessage != null) {
-            delay(4200L)
+            delay(3500L)
             pendingUndoMessage = null
         }
     }
@@ -749,6 +751,22 @@ fun ChatRoomScreen(
                             )
                         )
                 ) {
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color.White.copy(alpha = 0.22f), Color.Transparent),
+                                center = Offset(size.width * 0.85f, size.height * 0.15f),
+                                radius = size.height * 1.15f
+                            )
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color(0xFF38BDF8).copy(alpha = 0.18f), Color.Transparent),
+                                center = Offset(size.width * 0.16f, size.height * 0.92f),
+                                radius = size.height * 0.9f
+                            )
+                        )
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -923,13 +941,19 @@ fun ChatRoomScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        Text(
-                                            text = subtitleText,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (someoneTyping) Color(0xFFA7F3D0) else Color.White.copy(alpha = 0.85f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if ((effectiveOnline && chatThread?.group != true && !someoneTyping) || chatThread?.aiChat == true) {
+                                                LivePulseDot(color = Color(0xFF4ADE80), size = 6.dp)
+                                                Spacer(modifier = Modifier.width(3.dp))
+                                            }
+                                            Text(
+                                                text = subtitleText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (someoneTyping) Color(0xFFA7F3D0) else Color.White.copy(alpha = 0.88f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                                 if (canUseE2ee) {
@@ -1194,7 +1218,7 @@ fun ChatRoomScreen(
                                     selected = activeMessageFilter == fIdx,
                                     onClick = { activeMessageFilter = fIdx },
                                     label = { Text(filterLabels[fIdx], style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.height(34.dp)
+                                    modifier = Modifier.minimumInteractiveComponentSize()
                                 )
                             }
                         }
@@ -1358,7 +1382,7 @@ fun ChatRoomScreen(
                                     selected = selectedTopic.isBlank(),
                                     onClick = { selectedTopic = "" },
                                     label = { Text("# All", style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.height(34.dp)
+                                    modifier = Modifier.minimumInteractiveComponentSize()
                                 )
                             }
                             items(allTopics) { topic ->
@@ -1366,14 +1390,14 @@ fun ChatRoomScreen(
                                     selected = selectedTopic.equals(topic, ignoreCase = true),
                                     onClick = { selectedTopic = if (selectedTopic.equals(topic, ignoreCase = true)) "" else topic },
                                     label = { Text("#$topic", style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.height(34.dp)
+                                    modifier = Modifier.minimumInteractiveComponentSize()
                                 )
                             }
                             item {
                                 AssistChip(
                                     onClick = { showAddTopicDialog = true },
                                     label = { Text("+ Topic", style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.height(34.dp)
+                                    modifier = Modifier.minimumInteractiveComponentSize()
                                 )
                             }
                         }
@@ -1385,10 +1409,26 @@ fun ChatRoomScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
                     .navigationBarsPadding()
                     .imePadding()
             ) {
+                // Luminous subtle top glass rim separating chat canvas and composer
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    Color.Transparent,
+                                    chatColors.heroGradientStart.copy(alpha = 0.35f),
+                                    chatColors.heroGradientEnd.copy(alpha = 0.35f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                )
                 // Live P2P Large-File Transfer Banner
                 AnimatedVisibility(visible = p2pState !is P2pTransferUiState.Idle) {
                     val p2pCurrent = p2pState
@@ -1471,46 +1511,14 @@ fun ChatRoomScreen(
                     }
                 }
 
-                // Undo Send Safety Bar (4s)
-                AnimatedVisibility(visible = pendingUndoMessage != null) {
-                    val undoItem = pendingUndoMessage
-                    Surface(
-                        color = MaterialTheme.colorScheme.inverseSurface,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Message sent",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.inverseOnSurface
-                            )
-                            TextButton(
-                                onClick = {
-                                    if (undoItem != null) {
-                                        pendingUndoMessage = null
-                                        textInput = undoItem.second
-                                        scope.launch { onDeleteMessage(undoItem.first) }
-                                    }
-                                }
-                            ) {
-                                Icon(Icons.Default.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Undo", fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
+                // Undo action moved to a compact non-blocking floating pill at top of the chat canvas so it never blocks typing or messages.
 
                 // Smart Replies Row
                 AnimatedVisibility(visible = smartReplies.isNotEmpty() && !isRecordingAudio && editingMessage == null) {
                     LazyRow(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(smartReplies) { reply ->
@@ -1526,13 +1534,71 @@ fun ChatRoomScreen(
                                         if (sentId.isNotBlank()) pendingUndoMessage = sentId to reply
                                     }
                                 },
-                                label = { Text(reply, style = MaterialTheme.typography.bodySmall) }
+                                icon = {
+                                    Icon(
+                                        Icons.Default.AutoAwesome,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                label = { Text(reply, style = MaterialTheme.typography.bodySmall) },
+                                modifier = Modifier.minimumInteractiveComponentSize()
                             )
                         }
                     }
                 }
 
-                // Reply or Edit preview banner
+                // 1-Tap Quick Templates Strip (shown cleanly only when composer is idle and no other helper bar is open)
+                AnimatedVisibility(
+                    visible = textInput.isBlank() &&
+                        smartReplies.isEmpty() &&
+                        !isRecordingAudio &&
+                        editingMessage == null &&
+                        replyToMessage == null &&
+                        !showSendOptionsBar &&
+                        !showEmojiStickerPanel &&
+                        !(isE2eeEnabled || isSpoilerMode || isSilentMode) &&
+                        chatThread?.aiChat != true &&
+                        quickTemplates.isNotEmpty()
+                ) {
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(quickTemplates.take(6), key = { "qt_$it" }) { tpl ->
+                            SuggestionChip(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    textInput = tpl
+                                },
+                                icon = {
+                                    Icon(
+                                        Icons.Default.Bolt,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        tpl,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("quick_template_chip")
+                            )
+                        }
+                    }
+                }
+
+                // Reply or Edit preview banner (glass card)
                 val bannerTitle = when {
                     editingMessage != null -> "Editing message"
                     replyToMessage != null -> "Replying to ${replyToMessage!!.senderName}"
@@ -1554,31 +1620,64 @@ fun ChatRoomScreen(
                 }
                 if (bannerTitle != null) {
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.fillMaxWidth()
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                        tonalElevation = 2.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 modifier = Modifier
                                     .width(4.dp)
                                     .height(34.dp)
-                                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(2.dp))
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd)
+                                        )
+                                    )
                             )
-                            Spacer(modifier = Modifier.width(10.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(
+                                imageVector = if (editingMessage != null) Icons.Default.Edit else Icons.AutoMirrored.Filled.Reply,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(bannerTitle, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                                Text(bannerBody, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    bannerTitle,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    bannerBody,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                            IconButton(onClick = {
-                                replyToMessage = null
-                                if (editingMessage != null) {
-                                    editingMessage = null
-                                    textInput = ""
-                                }
-                            }) {
+                            IconButton(
+                                onClick = {
+                                    replyToMessage = null
+                                    if (editingMessage != null) {
+                                        editingMessage = null
+                                        textInput = ""
+                                    }
+                                },
+                                modifier = Modifier.testTag("cancel_reply_edit_button")
+                            ) {
                                 Icon(Icons.Default.Close, contentDescription = "Cancel")
                             }
                         }
@@ -1788,7 +1887,7 @@ fun ChatRoomScreen(
                                         selected = isE2eeEnabled,
                                         onClick = { isE2eeEnabled = !isE2eeEnabled },
                                         label = { Text(if (isE2eeEnabled) "🔐 Private ON" else "🔐 Private", style = MaterialTheme.typography.labelSmall) },
-                                        modifier = Modifier.height(34.dp)
+                                        modifier = Modifier.minimumInteractiveComponentSize()
                                     )
                                 }
                             }
@@ -1797,7 +1896,7 @@ fun ChatRoomScreen(
                                     selected = isSpoilerMode,
                                     onClick = { isSpoilerMode = !isSpoilerMode },
                                     label = { Text(if (isSpoilerMode) "🔒 Hidden ON" else "🔒 Hidden Text", style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.height(34.dp)
+                                    modifier = Modifier.minimumInteractiveComponentSize()
                                 )
                             }
                             item {
@@ -1805,14 +1904,14 @@ fun ChatRoomScreen(
                                     selected = isSilentMode,
                                     onClick = { isSilentMode = !isSilentMode },
                                     label = { Text(if (isSilentMode) "🔕 Silent ON" else "🔕 Silent", style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.height(34.dp)
+                                    modifier = Modifier.minimumInteractiveComponentSize()
                                 )
                             }
                             item {
                                 AssistChip(
                                     onClick = { showScheduleDialog = true },
                                     label = { Text("⏰ Schedule", style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.height(34.dp)
+                                    modifier = Modifier.minimumInteractiveComponentSize()
                                 )
                             }
                             if (textInput.isNotBlank()) {
@@ -1820,7 +1919,7 @@ fun ChatRoomScreen(
                                     AssistChip(
                                         onClick = { showToneRewriteDialog = true },
                                         label = { Text("✨ AI Polish", style = MaterialTheme.typography.labelSmall) },
-                                        modifier = Modifier.height(34.dp)
+                                        modifier = Modifier.minimumInteractiveComponentSize()
                                     )
                                 }
                             }
@@ -1828,28 +1927,28 @@ fun ChatRoomScreen(
                                 AssistChip(
                                     onClick = { textInput = if (textInput.isBlank()) "**text**" else "**${textInput.trim()}**" },
                                     label = { Text("B", fontWeight = FontWeight.ExtraBold, style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.height(34.dp)
+                                    modifier = Modifier.minimumInteractiveComponentSize()
                                 )
                             }
                             item {
                                 AssistChip(
                                     onClick = { textInput = if (textInput.isBlank()) "*text*" else "*${textInput.trim()}*" },
                                     label = { Text("I", fontStyle = FontStyle.Italic, style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.height(34.dp)
+                                    modifier = Modifier.minimumInteractiveComponentSize()
                                 )
                             }
                             item {
                                 AssistChip(
                                     onClick = { textInput = if (textInput.isBlank()) "`code`" else "`${textInput.trim()}`" },
                                     label = { Text("</>", style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.height(34.dp)
+                                    modifier = Modifier.minimumInteractiveComponentSize()
                                 )
                             }
                             item {
                                 AssistChip(
                                     onClick = { textInput = "${textInput}\n```kotlin\n// code\n```".trimStart() },
                                     label = { Text("Code Block", style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.height(34.dp)
+                                    modifier = Modifier.minimumInteractiveComponentSize()
                                 )
                             }
                         }
@@ -2008,6 +2107,15 @@ fun ChatRoomScreen(
                             },
                             trailingIcon = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
+                                    val charBadge = ChatGroupingHelper.formatCharCountBadge(textInput.length)
+                                    if (charBadge != null) {
+                                        Text(
+                                            text = charBadge,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (textInput.length > 500) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(end = 2.dp)
+                                        )
+                                    }
                                     if (textInput.isNotBlank()) {
                                         IconButton(onClick = { showToneRewriteDialog = true }) {
                                             Icon(
@@ -2036,70 +2144,106 @@ fun ChatRoomScreen(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         if (textInput.isNotBlank()) {
-                            IconButton(
-                                enabled = slowModeRemainingSec <= 0,
-                                onClick = {
-                                    val rawMsg = textInput.trim()
-                                    val editTarget = editingMessage
-                                    val replyTarget = replyToMessage
-                                    val spoilerNow = isSpoilerMode
-                                    val silentNow = isSilentMode
-                                    val payloadText = if (editTarget == null && isE2eeEnabled && canUseE2ee) {
-                                        E2eeCryptoHelper.encryptMessage(context, currentUserId, peerE2eeKey, rawMsg)
-                                    } else rawMsg
-                                    textInput = ""
-                                    if (editTarget == null) onDraftChanged("")
-                                    editingMessage = null
-                                    replyToMessage = null
-                                    isSpoilerMode = false
-                                    scope.launch {
-                                        try {
-                                            if (editTarget != null) {
-                                                onEditMessage(editTarget.id, rawMsg)
-                                            } else {
-                                                val sentId = onSendMessage(payloadText, "", "", "text", 0L, 0, replyTarget, false, spoilerNow, silentNow, false, selectedTopic)
-                                                if (chatThread?.group == true) lastGroupSentMs = System.currentTimeMillis()
-                                                offlinePendingCount = OfflineMessageQueueManager.getPendingForChat(context, chatId).size
-                                                if (sentId.isNotBlank() && chatThread?.aiChat != true) {
-                                                    pendingUndoMessage = sentId to rawMsg
-                                                }
-                                            }
-                                        } catch (e: Exception) {
-                                            snackbarHostState.showSnackbar("Send failed: ${e.localizedMessage ?: "Network error"}")
-                                        }
-                                    }
-                                },
-                                colors = IconButtonDefaults.iconButtonColors(containerColor = MaterialTheme.colorScheme.primary),
+                            Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        Brush.linearGradient(
+                                            if (slowModeRemainingSec > 0) {
+                                                listOf(
+                                                    MaterialTheme.colorScheme.surfaceVariant,
+                                                    MaterialTheme.colorScheme.surfaceVariant
+                                                )
+                                            } else {
+                                                listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd)
+                                            }
+                                        )
+                                    )
+                                    .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                                    .clickable(enabled = slowModeRemainingSec <= 0) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        val rawMsg = textInput.trim()
+                                        val editTarget = editingMessage
+                                        val replyTarget = replyToMessage
+                                        val spoilerNow = isSpoilerMode
+                                        val silentNow = isSilentMode
+                                        val payloadText = if (editTarget == null && isE2eeEnabled && canUseE2ee) {
+                                            E2eeCryptoHelper.encryptMessage(context, currentUserId, peerE2eeKey, rawMsg)
+                                        } else rawMsg
+                                        textInput = ""
+                                        if (editTarget == null) onDraftChanged("")
+                                        editingMessage = null
+                                        replyToMessage = null
+                                        isSpoilerMode = false
+                                        scope.launch {
+                                            try {
+                                                if (editTarget != null) {
+                                                    onEditMessage(editTarget.id, rawMsg)
+                                                } else {
+                                                    val sentId = onSendMessage(payloadText, "", "", "text", 0L, 0, replyTarget, false, spoilerNow, silentNow, false, selectedTopic)
+                                                    if (chatThread?.group == true) lastGroupSentMs = System.currentTimeMillis()
+                                                    offlinePendingCount = OfflineMessageQueueManager.getPendingForChat(context, chatId).size
+                                                    if (sentId.isNotBlank() && chatThread?.aiChat != true) {
+                                                        pendingUndoMessage = sentId to rawMsg
+                                                    }
+                                                }
+                                            } catch (e: Exception) {
+                                                snackbarHostState.showSnackbar("Send failed: ${e.localizedMessage ?: "Network error"}")
+                                            }
+                                        }
+                                    }
                                     .testTag("send_message_button")
                             ) {
                                 if (slowModeRemainingSec > 0) {
-                                    Text("${slowModeRemainingSec}s", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "${slowModeRemainingSec}s",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                 } else {
-                                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = MaterialTheme.colorScheme.onPrimary)
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = "Send",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(21.dp)
+                                    )
                                 }
                             }
                         } else {
-                            IconButton(
-                                onClick = {
-                                    showEmojiStickerPanel = false
-                                    val hasPerm = ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.RECORD_AUDIO
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                    if (hasPerm) {
-                                        if (voiceManager.startRecording()) isRecordingAudio = true
-                                    } else {
-                                        recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                    }
-                                },
-                                colors = IconButtonDefaults.iconButtonColors(containerColor = MaterialTheme.colorScheme.primary),
+                            Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        Brush.linearGradient(
+                                            listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd)
+                                        )
+                                    )
+                                    .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                                    .clickable {
+                                        showEmojiStickerPanel = false
+                                        val hasPerm = ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.RECORD_AUDIO
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (hasPerm) {
+                                            if (voiceManager.startRecording()) isRecordingAudio = true
+                                        } else {
+                                            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        }
+                                    }
                                     .testTag("voice_record_button")
                             ) {
-                                Icon(Icons.Default.Mic, contentDescription = "Record Voice Note", tint = MaterialTheme.colorScheme.onPrimary)
+                                Icon(
+                                    Icons.Default.Mic,
+                                    contentDescription = "Record Voice Note",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
                             }
                         }
                     }
@@ -2184,7 +2328,30 @@ fun ChatRoomScreen(
                 }
                 itemsIndexed(pagedMessages, key = { _, m -> m.id }) { index, msg ->
                     val currentDayLabel = msg.timestamp?.toDate()?.let { formatDayBadge(it) }
-                    val prevDayLabel = if (index > 0) pagedMessages[index - 1].timestamp?.toDate()?.let { formatDayBadge(it) } else null
+                    val prevMsg = if (index > 0) pagedMessages[index - 1] else null
+                    val nextMsg = if (index < pagedMessages.lastIndex) pagedMessages[index + 1] else null
+                    val prevDayLabel = prevMsg?.timestamp?.toDate()?.let { formatDayBadge(it) }
+                    val nextDayLabel = nextMsg?.timestamp?.toDate()?.let { formatDayBadge(it) }
+
+                    val currMs = msg.timestamp?.toDate()?.time
+                    val groupedWithPrev = ChatGroupingHelper.isGroupedWith(
+                        prevSenderId = prevMsg?.senderId,
+                        prevTimeMs = prevMsg?.timestamp?.toDate()?.time,
+                        currSenderId = msg.senderId,
+                        currTimeMs = currMs,
+                        prevDeleted = prevMsg?.deleted == true,
+                        currDeleted = msg.deleted,
+                        sameDay = currentDayLabel == prevDayLabel
+                    )
+                    val groupedWithNext = ChatGroupingHelper.isGroupedWith(
+                        prevSenderId = nextMsg?.senderId,
+                        prevTimeMs = nextMsg?.timestamp?.toDate()?.time,
+                        currSenderId = msg.senderId,
+                        currTimeMs = currMs,
+                        prevDeleted = nextMsg?.deleted == true,
+                        currDeleted = msg.deleted,
+                        sameDay = currentDayLabel == nextDayLabel
+                    )
 
                     if (currentDayLabel != null && currentDayLabel != prevDayLabel) {
                         Box(
@@ -2194,8 +2361,9 @@ fun ChatRoomScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                                 tonalElevation = 2.dp
                             ) {
                                 Text(
@@ -2215,33 +2383,43 @@ fun ChatRoomScreen(
                     }
                     val isReadByOther = msg.readBy.any { it != currentUserId && it != "chatwave_ai" }
                     val isStarred = currentUserId in msg.starredBy
+                    val tightCorner = 6.dp
                     val bubbleShape = RoundedCornerShape(
-                        topStart = bubbleRadius,
-                        topEnd = bubbleRadius,
-                        bottomStart = if (isMe) bubbleRadius else 4.dp,
-                        bottomEnd = if (isMe) 4.dp else bubbleRadius
+                        topStart = if (!isMe && groupedWithPrev) tightCorner else bubbleRadius,
+                        topEnd = if (isMe && groupedWithPrev) tightCorner else bubbleRadius,
+                        bottomStart = if (isMe) bubbleRadius else if (groupedWithNext) tightCorner else 4.dp,
+                        bottomEnd = if (!isMe) bubbleRadius else if (groupedWithNext) tightCorner else 4.dp
                     )
 
                     val swipeOffset = remember(msg.id) { Animatable(0f) }
+                    var swipeThresholdFired by remember(msg.id) { mutableStateOf(false) }
 
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(top = if (groupedWithPrev) 0.dp else 4.dp)
                             .pointerInput(msg.id, msg.deleted) {
                                 if (!msg.deleted) {
                                     detectHorizontalDragGestures(
                                         onHorizontalDrag = { _, dragAmount ->
                                             val next = (swipeOffset.value + dragAmount).coerceIn(0f, 180f)
+                                            if (next >= 110f && !swipeThresholdFired) {
+                                                swipeThresholdFired = true
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            } else if (next < 95f && swipeThresholdFired) {
+                                                swipeThresholdFired = false
+                                            }
                                             scope.launch { swipeOffset.snapTo(next) }
                                         },
                                         onDragEnd = {
                                             if (abs(swipeOffset.value) >= 110f) {
-                                                SoundEffectsEngine.vibrateTap(context)
                                                 replyToMessage = msg
                                             }
+                                            swipeThresholdFired = false
                                             scope.launch { swipeOffset.animateTo(0f) }
                                         },
                                         onDragCancel = {
+                                            swipeThresholdFired = false
                                             scope.launch { swipeOffset.animateTo(0f) }
                                         }
                                     )
@@ -2314,6 +2492,7 @@ fun ChatRoomScreen(
                                         },
                                         onDoubleClick = {
                                             if (!msg.deleted && selectedMessageIds.isEmpty()) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 scope.launch {
                                                     onToggleReaction(msg.id, "❤️", msg.reactions[currentUserId])
                                                 }
@@ -2342,7 +2521,12 @@ fun ChatRoomScreen(
                                     Spacer(modifier = Modifier.height(2.dp))
                                 }
 
-                                if (!isMe && (chatThread?.group == true || chatThread?.aiChat == true)) {
+                                if (ChatGroupingHelper.shouldShowSenderName(
+                                        isMe = isMe,
+                                        isGroupOrAi = chatThread?.group == true || chatThread?.aiChat == true,
+                                        groupedWithPrev = groupedWithPrev
+                                    )
+                                ) {
                                     Text(
                                         text = msg.senderName,
                                         style = MaterialTheme.typography.labelMedium,
@@ -3232,11 +3416,17 @@ fun ChatRoomScreen(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 grouped.forEach { (emoji, count) ->
+                                    val isMine = ChatGroupingHelper.isMyReaction(msg.reactions[currentUserId], emoji)
                                     Surface(
                                         shape = RoundedCornerShape(12.dp),
-                                        color = MaterialTheme.colorScheme.surface,
+                                        color = if (isMine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                                        border = BorderStroke(
+                                            width = if (isMine) 1.dp else 0.75.dp,
+                                            color = if (isMine) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                        ),
                                         tonalElevation = 2.dp,
                                         modifier = Modifier.clickable {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             scope.launch {
                                                 onToggleReaction(msg.id, emoji, msg.reactions[currentUserId])
                                             }
@@ -3245,7 +3435,9 @@ fun ChatRoomScreen(
                                         Text(
                                             text = if (count > 1) "$emoji $count" else emoji,
                                             style = MaterialTheme.typography.labelSmall,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            fontWeight = if (isMine) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (isMine) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                                         )
                                     }
                                 }
@@ -3263,6 +3455,87 @@ fun ChatRoomScreen(
                     }
                 }
             }
+
+            // Compact non-blocking floating Undo pill (top center — NEVER pushes messages or sits over the input field!)
+            AnimatedVisibility(
+                visible = pendingUndoMessage != null,
+                enter = androidx.compose.animation.slideInVertically { -it } + androidx.compose.animation.fadeIn(),
+                exit = androidx.compose.animation.slideOutVertically { -it } + androidx.compose.animation.fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 10.dp, start = 16.dp, end = 16.dp)
+            ) {
+                val undoItem = pendingUndoMessage
+                if (undoItem != null) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.94f),
+                        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        shadowElevation = 8.dp,
+                        modifier = Modifier.testTag("floating_undo_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = Color(0xFF4ADE80),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Sent",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            TextButton(
+                                onClick = {
+                                    pendingUndoMessage = null
+                                    textInput = undoItem.second
+                                    scope.launch { onDeleteMessage(undoItem.first) }
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("undo_send_button")
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Undo,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    "Undo",
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primaryContainer
+                                )
+                            }
+                            IconButton(
+                                onClick = { pendingUndoMessage = null },
+                                modifier = Modifier.testTag("dismiss_undo_button")
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Dismiss Undo",
+                                    tint = MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val unreadBelowCount by remember(pagedMessages.size) {
+                derivedStateOf {
+                    val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                    (pagedMessages.size - 1 - lastVisible).coerceAtLeast(0)
+                }
+            }
             val showScrollToBottom by remember(pagedMessages.size) {
                 derivedStateOf {
                     val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -3275,17 +3548,40 @@ fun ChatRoomScreen(
                     .align(Alignment.BottomEnd)
                     .padding(16.dp)
             ) {
-                SmallFloatingActionButton(
+                Surface(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         scope.launch {
                             listState.animateScrollToItem((pagedMessages.size - 1).coerceAtLeast(0))
                         }
                     },
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.96f),
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("jump_to_latest_button")
                 ) {
-                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Jump to latest")
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (unreadBelowCount > 0) {
+                            Text(
+                                text = "$unreadBelowCount",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Icon(
+                            Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Jump to latest",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
             }

@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -31,15 +32,19 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.CustomChatFolder
 import com.example.model.ChatThread
 import com.example.model.StatusStory
 import com.example.model.UserProfile
+import com.example.ui.components.AuroraGlassCard
+import com.example.ui.components.AuroraGradientIconOrb
 import com.example.ui.components.ChatWaveMainHeader
 import com.example.ui.components.ExternalChannel
 import com.example.ui.components.HeaderFrostedIconButton
+import com.example.ui.components.LivePulseDot
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.LocalChatWaveColors
 import com.example.util.AppReleaseInfo
@@ -202,6 +207,7 @@ fun ChatListScreen(
     }
 
     Scaffold(
+        containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
@@ -327,6 +333,7 @@ fun ChatListScreen(
                     title = strings.appTitle,
                     subtitle = "$onlineCount online • ${if (unseenCount > 0) "$unseenCount unseen" else "All caught up"}",
                     badgeText = headerBadge,
+                    showLiveDot = onlineCount > 0,
                     actions = {
                         HeaderFrostedIconButton(
                             onClick = { isSearchActive = true },
@@ -514,15 +521,28 @@ fun ChatListScreen(
                             contentDescription = "Quick Actions"
                         )
                     }
-                    FloatingActionButton(
-                        onClick = {
-                            isFabMenuOpen = false
-                            showNewChatDialog = true
-                        },
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.testTag("new_chat_fab")
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        shadowElevation = 12.dp,
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd)
+                                )
+                            )
+                            .clickable {
+                                isFabMenuOpen = false
+                                showNewChatDialog = true
+                            }
+                            .testTag("new_chat_fab")
                     ) {
-                        Icon(Icons.Default.AddComment, contentDescription = strings.newChat, tint = MaterialTheme.colorScheme.onPrimary)
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.AddComment, contentDescription = strings.newChat, tint = Color.White)
+                        }
                     }
                 }
             }
@@ -617,41 +637,56 @@ fun ChatListScreen(
                 }
             }
 
-            // Compact 4-Shortcut Action Strip (keeps chats immediately visible)
+            // Flagship Liquid-Glass Quick-Launch Bento Strip
             item(key = "quick_actions_strip") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     BentoMetricPill(
                         icon = Icons.Default.AutoAwesome,
                         value = strings.quickAiLabel,
-                        accent = MaterialTheme.colorScheme.primary,
+                        accent = Color(0xFF8B5CF6),
                         onClick = onOpenAiStudio,
-                        modifier = Modifier.weight(1f).testTag("ai_assistant_quick_pill")
+                        modifier = Modifier.testTag("ai_assistant_quick_pill")
+                    )
+                    BentoMetricPill(
+                        icon = Icons.Default.AutoAwesomeMosaic,
+                        value = "23 Tools",
+                        accent = Color(0xFFEC4899),
+                        onClick = { showPowerToolsFromHome = true },
+                        modifier = Modifier.testTag("quick_power_tools_button")
                     )
                     BentoMetricPill(
                         icon = Icons.Default.Groups,
                         value = strings.quickMeetingLabel,
                         accent = Color(0xFF6366F1),
                         onClick = onOpenMeetings,
-                        modifier = Modifier.weight(1f).testTag("quick_meetings_button")
+                        modifier = Modifier.testTag("quick_meetings_button")
                     )
                     BentoMetricPill(
                         icon = Icons.Default.Bookmark,
                         value = strings.quickSavedLabel,
                         accent = Color(0xFF0EA5E9),
                         onClick = onOpenSavedVault,
-                        modifier = Modifier.weight(1f).testTag("quick_saved_vault_button")
+                        modifier = Modifier.testTag("quick_saved_vault_button")
                     )
                     BentoMetricPill(
                         icon = Icons.Default.QrCodeScanner,
                         value = strings.quickQrScanLabel,
                         accent = Color(0xFF10B981),
                         onClick = onOpenQrScanner,
-                        modifier = Modifier.weight(1f).testTag("quick_qr_scan_button")
+                        modifier = Modifier.testTag("quick_qr_scan_button")
+                    )
+                    BentoMetricPill(
+                        icon = Icons.Default.Palette,
+                        value = "Themes",
+                        accent = Color(0xFFF59E0B),
+                        onClick = onOpenThemeStudio,
+                        modifier = Modifier.testTag("quick_theme_studio_button")
                     )
                 }
             }
@@ -738,99 +773,157 @@ fun ChatListScreen(
                 }
             }
 
-            // Stories & Active People Strip (includes 1-tap Add Status bubble)
+            // Framed Glass Stories & Live Presence Ribbon
             item(key = "stories_active_strip") {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                val activeCount = allUsers.count { it.online && it.showOnlineStatus }
+                AuroraGlassCard(
+                    shape = RoundedCornerShape(24.dp),
+                    tonalAlpha = 0.82f,
+                    shadowElevation = 3.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 2.dp)
                 ) {
-                    item(key = "my_status_shortcut") {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
+                    Column(modifier = Modifier.padding(top = 10.dp, bottom = 10.dp)) {
+                        Row(
                             modifier = Modifier
-                                .width(64.dp)
-                                .clickable { onOpenStatusTab() }
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(54.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primaryContainer),
-                                contentAlignment = Alignment.Center
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Icon(
-                                    Icons.Default.AddCircle,
-                                    contentDescription = strings.yourStatusLabel,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(28.dp)
+                                LivePulseDot(color = Color(0xFF22C55E), size = 6.dp)
+                                Text(
+                                    text = "LIVE PRESENCE & STORIES",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = strings.yourStatusLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (activeCount > 0) {
+                                Text(
+                                    text = "$activeCount active",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF10B981)
+                                )
+                            }
                         }
-                    }
-                    items(storyUsers, key = { "story_${it.id}" }) { story ->
-                        val seen = currentUserId in story.viewedBy
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .width(64.dp)
-                                .clickable { onOpenStatusTab() }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .border(
-                                        width = 2.5.dp,
-                                        brush = if (seen) {
-                                            Brush.linearGradient(listOf(MaterialTheme.colorScheme.outline, MaterialTheme.colorScheme.outline))
-                                        } else {
-                                            Brush.linearGradient(listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd))
-                                        },
-                                        shape = CircleShape
+                            item(key = "my_status_shortcut") {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .width(64.dp)
+                                        .clickable { onOpenStatusTab() }
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                Brush.linearGradient(
+                                                    listOf(
+                                                        chatColors.heroGradientStart.copy(alpha = 0.22f),
+                                                        chatColors.heroGradientEnd.copy(alpha = 0.22f)
+                                                    )
+                                                )
+                                            )
+                                            .border(
+                                                1.5.dp,
+                                                Brush.linearGradient(
+                                                    listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd)
+                                                ),
+                                                CircleShape
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Add,
+                                            contentDescription = strings.yourStatusLabel,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = strings.yourStatusLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                    .padding(3.dp)
-                            ) {
-                                val storyLivePhoto = usersById[story.userId]?.photoUrl?.takeIf { it.isNotBlank() } ?: story.userPhoto
-                                UserAvatar(
-                                    name = story.userName,
-                                    photoUrl = storyLivePhoto,
-                                    size = 48.dp
-                                )
+                                }
                             }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = story.userName.substringBefore(" "),
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    items(allUsers.filter { u -> u.online && storyUsers.none { it.userId == u.uid } }.take(8), key = { "online_${it.uid}" }) { onlineUser ->
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .width(64.dp)
-                                .clickable { scope.launch { onStartDirectChat(onlineUser) } }
-                        ) {
-                            UserAvatar(
-                                name = onlineUser.name.ifBlank { onlineUser.username },
-                                photoUrl = onlineUser.photoUrl,
-                                size = 54.dp,
-                                isOnline = true
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = onlineUser.name.substringBefore(" ").ifBlank { onlineUser.username },
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            items(storyUsers, key = { "story_${it.id}" }) { story ->
+                                val seen = currentUserId in story.viewedBy
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .width(64.dp)
+                                        .clickable { onOpenStatusTab() }
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .border(
+                                                width = 2.5.dp,
+                                                brush = if (seen) {
+                                                    Brush.linearGradient(listOf(MaterialTheme.colorScheme.outline.copy(alpha = 0.5f), MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)))
+                                                } else {
+                                                    Brush.sweepGradient(listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd, Color(0xFFEC4899), chatColors.heroGradientStart))
+                                                },
+                                                shape = CircleShape
+                                            )
+                                            .padding(3.dp)
+                                    ) {
+                                        val storyLivePhoto = usersById[story.userId]?.photoUrl?.takeIf { it.isNotBlank() } ?: story.userPhoto
+                                        UserAvatar(
+                                            name = story.userName,
+                                            photoUrl = storyLivePhoto,
+                                            size = 48.dp
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = story.userName.substringBefore(" "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (seen) FontWeight.Normal else FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            items(allUsers.filter { u -> u.online && storyUsers.none { it.userId == u.uid } }.take(8), key = { "online_${it.uid}" }) { onlineUser ->
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .width(64.dp)
+                                        .clickable { scope.launch { onStartDirectChat(onlineUser) } }
+                                ) {
+                                    UserAvatar(
+                                        name = onlineUser.name.ifBlank { onlineUser.username },
+                                        photoUrl = onlineUser.photoUrl,
+                                        size = 54.dp,
+                                        isOnline = true
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = onlineUser.name.substringBefore(" ").ifBlank { onlineUser.username },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -899,10 +992,10 @@ fun ChatListScreen(
                 }
             }
 
-            // Clean Chat Folder Filter Chips
+            // Luminous Segmented Folder Filter Pills
             item {
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(ChatFolder.entries) { folder ->
@@ -921,60 +1014,170 @@ fun ChatListScreen(
                             folder == ChatFolder.UNREAD && unseenCount > 0 -> "$baseLabel ($unseenCount)"
                             else -> baseLabel
                         }
-                        FilterChip(
-                            selected = selectedCustomFolderId == null && selectedFolder == folder,
-                            onClick = {
-                                selectedCustomFolderId = null
-                                selectedFolder = folder
-                            },
-                            label = { Text(label) }
-                        )
+                        val isSelected = selectedCustomFolderId == null && selectedFolder == folder
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = Color.Transparent,
+                            border = if (isSelected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
+                            shadowElevation = if (isSelected) 4.dp else 0.dp,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(
+                                    if (isSelected) {
+                                        Brush.linearGradient(listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd))
+                                    } else {
+                                        Brush.linearGradient(
+                                            listOf(
+                                                MaterialTheme.colorScheme.surface.copy(alpha = if (chatColors.isDark) 0.55f else 0.85f),
+                                                MaterialTheme.colorScheme.surface.copy(alpha = if (chatColors.isDark) 0.55f else 0.85f)
+                                            )
+                                        )
+                                    }
+                                )
+                                .clickable {
+                                    selectedCustomFolderId = null
+                                    selectedFolder = folder
+                                }
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            )
+                        }
                     }
                     items(customFolders, key = { "folder_${it.id}" }) { cf ->
-                        FilterChip(
-                            selected = selectedCustomFolderId == cf.id,
-                            onClick = { selectedCustomFolderId = cf.id },
-                            leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            label = { Text("${cf.name} (${cf.chatIds.size})") }
-                        )
+                        val isSelected = selectedCustomFolderId == cf.id
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = Color.Transparent,
+                            border = if (isSelected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(
+                                    if (isSelected) {
+                                        Brush.linearGradient(listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd))
+                                    } else {
+                                        Brush.linearGradient(
+                                            listOf(
+                                                MaterialTheme.colorScheme.surface.copy(alpha = if (chatColors.isDark) 0.55f else 0.85f),
+                                                MaterialTheme.colorScheme.surface.copy(alpha = if (chatColors.isDark) 0.55f else 0.85f)
+                                            )
+                                        )
+                                    }
+                                )
+                                .clickable { selectedCustomFolderId = cf.id }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Folder,
+                                    contentDescription = null,
+                                    tint = if (isSelected) Color.White else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "${cf.name} (${cf.chatIds.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                     item {
-                        AssistChip(
-                            onClick = { showCreateFolderDialog = true },
-                            leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            label = { Text("+") }
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable { showCreateFolderDialog = true }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.CreateNewFolder, contentDescription = "New Folder", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                Text("+", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
                     }
                 }
             }
 
             if (filteredChats.isEmpty()) {
                 item {
-                    Box(
+                    Card(
+                        shape = RoundedCornerShape(24.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 64.dp, start = 24.dp, end = 24.dp),
-                        contentAlignment = Alignment.Center
+                            .padding(horizontal = 20.dp, vertical = 36.dp)
                     ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                Icons.Default.Forum,
-                                contentDescription = null,
-                                modifier = Modifier.size(48.dp),
-                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.size(64.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Default.Forum,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(30.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
                             Text(
                                 text = if (searchFilter.isBlank()) strings.noChatsTitle else "No matching chats",
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Bold
                             )
-                            Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = strings.noChatsSubtitle,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
                             )
+                            if (searchFilter.isBlank()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = { showNewChatDialog = true },
+                                        modifier = Modifier.height(48.dp)
+                                    ) {
+                                        Icon(Icons.Default.AddComment, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(strings.newChat, fontWeight = FontWeight.Bold)
+                                    }
+                                    FilledTonalButton(
+                                        onClick = onStartAiChat,
+                                        modifier = Modifier.height(48.dp)
+                                    ) {
+                                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Ask AI", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1073,18 +1276,22 @@ fun ChatListScreen(
                             }
                         }
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = when {
-                                isBatchSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                                unread > 0 -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.26f)
-                                else -> MaterialTheme.colorScheme.surface
-                            },
-                            border = if (isBatchSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                        val cardAccentBorder: Color? = when {
+                            isBatchSelected -> MaterialTheme.colorScheme.primary
+                            chat.aiChat -> Color(0xFF8B5CF6)
+                            chat.savedVault -> Color(0xFF0EA5E9)
+                            unread > 0 -> MaterialTheme.colorScheme.primary
+                            else -> null
+                        }
+                        AuroraGlassCard(
+                            shape = RoundedCornerShape(22.dp),
+                            accentBorder = cardAccentBorder,
+                            tonalAlpha = if (unread > 0 || isBatchSelected) 0.94f else 0.84f,
+                            shadowElevation = if (unread > 0 || isBatchSelected) 5.dp else 1.5.dp,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                                .clip(RoundedCornerShape(16.dp))
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(22.dp))
                                 .combinedClickable(
                                     onClick = {
                                         if (selectedChatIds.isNotEmpty()) {
@@ -1106,14 +1313,28 @@ fun ChatListScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    .padding(horizontal = 12.dp, vertical = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                            if (unread > 0 && !isBatchSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.5.dp)
+                                        .height(36.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd)
+                                            )
+                                        )
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
                             Box(contentAlignment = Alignment.BottomEnd) {
                                 UserAvatar(
                                     name = displayName,
                                     photoUrl = photoUrl,
-                                    size = 54.dp,
+                                    size = 52.dp,
                                     isOnline = isOtherOnline,
                                     isGroup = chat.group,
                                     isAi = chat.aiChat,
@@ -1132,7 +1353,7 @@ fun ChatListScreen(
                                     }
                                 }
                             }
-                            Spacer(modifier = Modifier.width(14.dp))
+                            Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1150,6 +1371,35 @@ fun ChatListScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        if (chat.aiChat) {
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = Color(0xFF8B5CF6).copy(alpha = 0.16f)
+                                            ) {
+                                                Text(
+                                                    text = "AI",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = Color(0xFF8B5CF6),
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        } else if (chat.savedVault) {
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = Color(0xFF0EA5E9).copy(alpha = 0.16f)
+                                            ) {
+                                                Text(
+                                                    text = "VAULT",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = Color(0xFF0EA5E9),
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
                                         if (isChatLocked) {
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Icon(
@@ -1181,6 +1431,7 @@ fun ChatListScreen(
                                     Text(
                                         text = timeStr,
                                         style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (unread > 0) FontWeight.Bold else FontWeight.Normal,
                                         color = if (unread > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
                                     )
                                 }
@@ -1231,16 +1482,20 @@ fun ChatListScreen(
                                             modifier = Modifier
                                                 .clip(CircleShape)
                                                 .background(
-                                                    if (isMuted) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary
+                                                    if (isMuted) {
+                                                        Brush.linearGradient(listOf(MaterialTheme.colorScheme.outline, MaterialTheme.colorScheme.outline))
+                                                    } else {
+                                                        Brush.linearGradient(listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd))
+                                                    }
                                                 )
-                                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                                                .padding(horizontal = 8.dp, vertical = 3.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text(
                                                 text = if (unread > 99) "99+" else unread.toString(),
                                                 color = Color.White,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold
+                                                fontWeight = FontWeight.ExtraBold
                                             )
                                         }
                                     }
@@ -1249,10 +1504,6 @@ fun ChatListScreen(
                         }
                         }
                     }
-                    HorizontalDivider(
-                        modifier = Modifier.padding(start = 84.dp, end = 16.dp),
-                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
-                    )
                 }
             }
         }
@@ -1807,27 +2058,34 @@ private fun BentoMetricPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = accent.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.25f)),
+    AuroraGlassCard(
+        shape = RoundedCornerShape(20.dp),
+        accentBorder = accent,
+        tonalAlpha = 0.88f,
+        shadowElevation = 3.dp,
         modifier = modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .widthIn(min = 76.dp)
+            .heightIn(min = 74.dp)
+            .clip(RoundedCornerShape(20.dp))
             .clickable(onClick = onClick)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(15.dp))
-            Spacer(modifier = Modifier.width(5.dp))
+            AuroraGradientIconOrb(
+                icon = icon,
+                startColor = accent,
+                endColor = accent.copy(alpha = 0.72f),
+                size = 36.dp,
+                iconSize = 18.dp
+            )
             Text(
                 text = value,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
-                color = accent,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

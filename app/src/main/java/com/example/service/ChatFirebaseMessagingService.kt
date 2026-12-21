@@ -4,6 +4,7 @@ import android.util.Log
 import com.example.R
 import com.example.data.NotificationSoundPreferences
 import com.example.util.ChatNotificationHelper
+import com.example.util.NotificationSyncStore
 import com.example.util.SoundEffectsEngine
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -59,6 +60,7 @@ class ChatFirebaseMessagingService : FirebaseMessagingService() {
                 val callId = data["callId"] ?: return
                 val callerName = data["callerName"] ?: remoteMessage.notification?.title ?: "ChatWave Call"
                 val callType = data["callType"] ?: "audio"
+                NotificationSyncStore.markCallNotified(applicationContext, callId)
                 ChatNotificationHelper.showIncomingCallNotification(
                     context = applicationContext,
                     callId = callId,
@@ -74,6 +76,18 @@ class ChatFirebaseMessagingService : FirebaseMessagingService() {
                 val chatId = data["chatId"] ?: "general"
                 val senderTitle = data["senderTitle"] ?: remoteMessage.notification?.title ?: "ChatWave"
                 val preview = data["preview"] ?: remoteMessage.notification?.body ?: "New encrypted message"
+                val nowMs = System.currentTimeMillis()
+                NotificationSyncStore.setLastChatTime(applicationContext, chatId, nowMs)
+                if (settings.showMessagePreviewInNotif) {
+                    NotificationSyncStore.appendMessageHistory(
+                        context = applicationContext,
+                        chatId = chatId,
+                        senderName = data["senderName"]?.takeIf { it.isNotBlank() } ?: senderTitle,
+                        text = preview,
+                        isSelf = false,
+                        timestampMs = nowMs
+                    )
+                }
                 ChatNotificationHelper.showMessageNotification(
                     context = applicationContext,
                     chatId = chatId,

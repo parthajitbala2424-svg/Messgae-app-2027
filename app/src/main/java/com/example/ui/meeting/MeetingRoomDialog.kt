@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -61,6 +62,7 @@ import com.example.model.MeetingChatMessage
 import com.example.model.MeetingSession
 import com.example.model.SketchStroke
 import com.example.service.ScreenShareService
+import com.example.ui.auth.findActivity
 import com.example.ui.components.CallAiNotesDialog
 import com.example.ui.components.CallSketchboardOverlay
 import com.example.ui.components.UserAvatar
@@ -224,9 +226,12 @@ fun MeetingRoomDialog(
     }
 
     DisposableEffect(meeting.id) {
+        val hostWindow = context.findActivity()?.window
+        hostWindow?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         networkMonitor.start()
         audioRouter.enterCallMode()
         onDispose {
+            hostWindow?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             setPipEligible(false)
             networkMonitor.stop()
             audioRouter.release()
@@ -387,13 +392,35 @@ fun MeetingRoomDialog(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Text(
-                                    text = "$formatTimer • ${meeting.participants.size} in room • ${meeting.meetingCode}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF34D399),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "$formatTimer • ${meeting.participants.size} in room • ${meeting.meetingCode}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF34D399),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (meeting.raisedHands.isNotEmpty()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = Color(0xFFF59E0B),
+                                            modifier = Modifier.testTag("meeting_raised_hands_badge")
+                                        ) {
+                                            Text(
+                                                text = "✋ ${meeting.raisedHands.size}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFF0F172A),
+                                                fontSize = 10.sp,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -442,6 +469,7 @@ fun MeetingRoomDialog(
                                     if (isDataSaver) Color(0xFFF59E0B) else Color.White.copy(alpha = 0.16f)
                                 ),
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .clip(RoundedCornerShape(14.dp))
                                     .clickable {
                                         val next = when (networkStatus.overrideMode) {
@@ -480,6 +508,7 @@ fun MeetingRoomDialog(
                                     shape = RoundedCornerShape(14.dp),
                                     color = if (spotlightUid != null) Color(0xFF38BDF8).copy(alpha = 0.25f) else Color.White.copy(alpha = 0.10f),
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .clip(RoundedCornerShape(14.dp))
                                         .clickable {
                                             spotlightUid = if (spotlightUid != null) null else meeting.participants.firstOrNull()

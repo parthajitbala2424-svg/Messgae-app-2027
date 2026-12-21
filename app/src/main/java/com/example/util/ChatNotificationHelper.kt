@@ -29,11 +29,21 @@ object ChatNotificationHelper {
 
     const val KEY_DIRECT_REPLY = "key_direct_reply"
     const val ACTION_DIRECT_REPLY = "com.example.chatwave.ACTION_DIRECT_REPLY"
+    const val ACTION_MARK_READ = "com.example.chatwave.ACTION_MARK_READ"
+    const val ACTION_MUTE_CHAT = "com.example.chatwave.ACTION_MUTE_CHAT"
     const val ACTION_ACCEPT_CALL = "com.example.chatwave.ACTION_ACCEPT_CALL"
     const val ACTION_DECLINE_CALL = "com.example.chatwave.ACTION_DECLINE_CALL"
     const val ACTION_HANGUP_CALL = "com.example.chatwave.ACTION_HANGUP_CALL"
 
     const val FOREGROUND_SERVICE_NOTIFICATION_ID = 9001
+    private const val CHAT_NOTIF_ID_BASE = 10_000
+    private const val CHAT_NOTIF_ID_MASK = 0x000fffff
+
+    fun notifIdForChat(chatId: String): Int =
+        CHAT_NOTIF_ID_BASE + (chatId.hashCode() and CHAT_NOTIF_ID_MASK)
+
+    fun requestCodeForChat(chatId: String, slot: Int): Int =
+        notifIdForChat(chatId) * 10 + (slot.coerceIn(0, 9))
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -105,28 +115,33 @@ object ChatNotificationHelper {
         chatId: String,
         senderTitle: String,
         messagePreview: String,
-        showPreview: Boolean
+        showPreview: Boolean,
+        isReplyConfirmation: Boolean = false,
+        onlyAlertOnce: Boolean = false
     ) {
         if (!hasNotificationPermission(context) || chatId.isBlank()) return
         ensureChannels(context)
 
-        val notifId = (chatId.hashCode() and 0x7fffffff).coerceAtLeast(1000)
-        val intent = Intent(context, MainActivity::class.java).apply {
+        val safeTitle = senderTitle.ifBlank { "ChatWave" }
+        val notifId = notifIdForChat(chatId)
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            setPackage(context.packageName)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_CHAT_ID, chatId)
-            putExtra(EXTRA_CHAT_TITLE, senderTitle)
+            putExtra(EXTRA_CHAT_TITLE, safeTitle)
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
-            notifId,
-            intent,
+            requestCodeForChat(chatId, 0),
+            openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val replyIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            setPackage(context.packageName)
             action = ACTION_DIRECT_REPLY
             putExtra(EXTRA_CHAT_ID, chatId)
-            putExtra(EXTRA_CHAT_TITLE, senderTitle)
+            putExtra(EXTRA_CHAT_TITLE, safeTitle)
         }
         val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
@@ -135,36 +150,123 @@ object ChatNotificationHelper {
         }
         val replyPendingIntent = PendingIntent.getBroadcast(
             context,
-            notifId + 1,
+            requestCodeForChat(chatId, 1),
             replyIntent,
             replyFlags
         )
         val remoteInput = RemoteInput.Builder(KEY_DIRECT_REPLY)
-            .setLabel("Reply to $senderTitle...")
+            .setLabel("Reply to $safeTitle...")
             .build()
         val replyAction = NotificationCompat.Action.Builder(
             android.R.drawable.ic_menu_send,
             "Reply",
             replyPendingIntent
-        ).addRemoteInput(remoteInput)
+        )
+            .addRemoteInput(remoteInput)
             .setAllowGeneratedReplies(true)
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+            .setShowsUserInterface(false)
             .build()
 
-        val bodyText = if (showPreview) messagePreview else "New encrypted message received"
+        val markReadIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            setPackage(context.packageName)
+            action = ACTION_MARK_READ
+            putExtra(EXTRA_CHAT_ID, chatId)
+            putExtra(EXTRA_CHAT_TITLE, safeTitle)
+        }
+        val markReadPendingIntent = PendingIntent.getBroadcast(
+            context,
+            requestCodeForChat(chatId, 2),
+            markReadIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val markReadAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_view,
+            "Mark Read",
+            markReadPendingIntent
+        )
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
+            .setShowsUserInterface(false)
+            .build()
+
+        val muteIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            setPackage(context.packageName)
+            action = ACTION_MUTE_CHAT
+            putExtra(EXTRA_CHAT_ID, chatId)
+            putExtra(EXTRA_CHAT_TITLE, safeTitle)
+        }
+        val mutePendingIntent = PendingIntent.getBroadcast(
+            context,
+            requestCodeForChat(chatId, 3),
+            muteIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val muteAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_lock_silent_mode,
+            "Mute",
+            mutePendingIntent
+        )
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MUTE)
+            .setShowsUserInterface(false)
+            .build()
+
+        val selfPerson = Person.Builder().setName("You").build()
+        val peerPerson = Person.Builder().setName(safeTitle).build()
+        val bodyText = if (showPreview) messagePreview.ifBlank { "New message" } else "New encrypted message received"
+        val history = if (showPreview) NotificationSyncStore.getMessageHistory(context, chatId) else emptyList()
+
+        val messagingStyle = NotificationCompat.MessagingStyle(selfPerson)
+            .setConversationTitle(if (history.any { !it.isSelf && it.senderName != safeTitle }) safeTitle else null)
+            .setGroupConversation(history.any { !it.isSelf && it.senderName != safeTitle })
+
+        val nowMs = System.currentTimeMillis()
+        if (history.isNotEmpty()) {
+            history.forEach { entry ->
+                val author = if (entry.isSelf) {
+                    null
+                } else if (entry.senderName == safeTitle) {
+                    peerPerson
+                } else {
+                    Person.Builder().setName(entry.senderName).build()
+                }
+                messagingStyle.addMessage(entry.text, entry.timestampMs, author)
+            }
+        } else {
+            val author = if (isReplyConfirmation) null else peerPerson
+            messagingStyle.addMessage(bodyText, nowMs, author)
+        }
+
+        val lastTimestamp = history.lastOrNull()?.timestampMs ?: nowMs
         val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
             .setSmallIcon(R.mipmap.ic_launcher_round)
-            .setContentTitle(senderTitle)
+            .setContentTitle(safeTitle)
             .setContentText(bodyText)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
+            .setStyle(messagingStyle)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setGroup("chatwave_messages_group")
+            .setWhen(lastTimestamp)
+            .setShowWhen(true)
+            .setOnlyAlertOnce(onlyAlertOnce || isReplyConfirmation)
+            .setSilent(isReplyConfirmation)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .addAction(replyAction)
+            .addAction(markReadAction)
+            .addAction(muteAction)
             .build()
 
         try {
             NotificationManagerCompat.from(context).notify(notifId, notification)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun cancelChatNotification(context: Context, chatId: String) {
+        if (chatId.isBlank()) return
+        try {
+            NotificationManagerCompat.from(context).cancel(notifIdForChat(chatId))
+            NotificationSyncStore.clearMessageHistory(context, chatId)
         } catch (_: Throwable) {
         }
     }

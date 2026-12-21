@@ -265,12 +265,14 @@ fun ProfileScreen(
     val idHandle = username.ifBlank { user.email?.substringBefore("@") ?: user.uid.take(8) }
 
     Scaffold(
+        containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             ChatWaveMainHeader(
                 title = strings.profileTitle,
                 subtitle = "@$idHandle",
+                showLiveDot = showOnlineStatus,
                 actions = {
                     HeaderFrostedIconButton(
                         onClick = { showQrPassDialog = true },
@@ -305,17 +307,28 @@ fun ProfileScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Hero Profile Card
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(
-                            Brush.linearGradient(listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd))
-                        )
-                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(24.dp))
-                        .padding(18.dp)
+                // Flagship Aurora Glass Hero Profile Card
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    shadowElevation = 14.dp,
+                    border = BorderStroke(1.2.dp, Color.White.copy(alpha = 0.34f)),
+                    color = Color.Transparent,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        chatColors.heroGradientStart,
+                                        chatColors.heroGradientEnd,
+                                        Color(0xFF4F46E5)
+                                    )
+                                )
+                            )
+                            .padding(20.dp)
+                    ) {
                     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
@@ -454,6 +467,7 @@ fun ProfileScreen(
                                 Text("QR", maxLines = 1, fontWeight = FontWeight.Bold)
                             }
                         }
+                    }
                     }
                 }
 

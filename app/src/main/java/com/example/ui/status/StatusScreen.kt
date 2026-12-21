@@ -53,6 +53,7 @@ import androidx.core.content.ContextCompat
 import com.example.model.StatusStory
 import com.example.util.BitmapSafeUtils
 import com.example.model.UserProfile
+import com.example.ui.components.AuroraGlassCard
 import com.example.ui.components.ChatWaveMainHeader
 import com.example.ui.components.HeaderFrostedIconButton
 import com.example.ui.components.UserAvatar
@@ -156,6 +157,7 @@ fun StatusScreen(
     }
 
     Scaffold(
+        containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
@@ -163,6 +165,7 @@ fun StatusScreen(
                 title = "Updates & Status",
                 subtitle = "${groupedOthers.size} people active • 24h stories",
                 badgeText = "24H",
+                showLiveDot = groupedOthers.isNotEmpty(),
                 actions = {
                     HeaderFrostedIconButton(
                         onClick = { showTextStatusDialog = true },
@@ -201,17 +204,28 @@ fun StatusScreen(
                 ) {
                     Icon(Icons.Default.Edit, contentDescription = "Text Status")
                 }
-                FloatingActionButton(
-                    onClick = {
-                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.testTag("add_photo_status_fab")
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    shadowElevation = 12.dp,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
+                    color = Color.Transparent,
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(
+                            Brush.linearGradient(listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd))
+                        )
+                        .clickable {
+                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
+                        .testTag("add_photo_status_fab")
                 ) {
-                    if (isPosting) {
-                        CircularProgressIndicator(modifier = Modifier.size(22.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Default.PhotoCamera, contentDescription = "Photo Status", tint = MaterialTheme.colorScheme.onPrimary)
+                    Box(contentAlignment = Alignment.Center) {
+                        if (isPosting) {
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp), color = Color.White, strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Default.PhotoCamera, contentDescription = "Photo Status", tint = Color.White)
+                        }
                     }
                 }
             }
@@ -239,18 +253,21 @@ fun StatusScreen(
                     )
                 }
                 item {
-                    Card(
+                    AuroraGlassCard(
+                        shape = RoundedCornerShape(22.dp),
+                        accentBorder = if (myStatuses.isNotEmpty()) MaterialTheme.colorScheme.primary else null,
+                        tonalAlpha = 0.90f,
+                        shadowElevation = 4.dp,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(RoundedCornerShape(22.dp))
                             .clickable {
                                 if (myStatuses.isNotEmpty()) {
                                     activeStoryDeck = myStatuses to 0
                                 } else {
                                     showTextStatusDialog = true
                                 }
-                            },
-                        shape = RoundedCornerShape(20.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+                            }
                     ) {
                         Row(
                             modifier = Modifier.padding(14.dp),

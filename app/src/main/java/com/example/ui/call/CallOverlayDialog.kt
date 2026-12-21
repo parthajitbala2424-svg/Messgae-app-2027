@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -17,6 +18,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -33,14 +35,17 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlin.math.roundToInt
 import androidx.core.content.ContextCompat
 import com.example.LocalIsInPipMode
 import com.example.LocalPipTrigger
@@ -48,6 +53,7 @@ import com.example.LocalSetPipEligible
 import com.example.call.CallAudioRoute
 import com.example.call.CallAudioRouter
 import com.example.call.CallMeetingRecorder
+import com.example.call.CallQualityHelper
 import com.example.call.VirtualBackgroundMode
 import com.example.call.WebRtcCallManager
 import com.example.call.WebRtcConnectionStage
@@ -55,6 +61,7 @@ import com.example.model.CallSession
 import com.example.model.IceCandidateData
 import com.example.model.SketchStroke
 import com.example.service.ScreenShareService
+import com.example.ui.auth.findActivity
 import com.example.ui.components.CallAiNotesDialog
 import com.example.ui.components.CallSketchboardOverlay
 import com.example.ui.components.UserAvatar
@@ -191,6 +198,11 @@ fun CallOverlayDialog(
     val isMirrorEnabled by webrtcManager.isMirrorEnabled.collectAsState()
     val aiNoiseEnabled by webrtcManager.aiNoiseSuppression.collectAsState()
     val virtualBgMode by webrtcManager.virtualBgMode.collectAsState()
+    val qualityStats by webrtcManager.qualityStats.collectAsState()
+    val micLevel by webrtcManager.micLevel.collectAsState()
+    var showQualityCard by remember(callSession.id) { mutableStateOf(false) }
+    var pipOffsetX by remember(callSession.id) { mutableFloatStateOf(0f) }
+    var pipOffsetY by remember(callSession.id) { mutableFloatStateOf(0f) }
 
     val screenShareLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -228,10 +240,22 @@ fun CallOverlayDialog(
         webrtcManager.applyAdaptiveTier(networkStatus.effectiveTier)
     }
 
+    LaunchedEffect(callSession.id, callSession.status) {
+        if (callSession.status == "active") {
+            while (true) {
+                webrtcManager.pollQualityStats()
+                delay(2000L)
+            }
+        }
+    }
+
     DisposableEffect(callSession.id) {
+        val hostWindow = context.findActivity()?.window
+        hostWindow?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         networkMonitor.start()
         audioRouter.enterCallMode()
         onDispose {
+            hostWindow?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             setPipEligible(false)
             networkMonitor.stop()
             audioRouter.release()
@@ -498,6 +522,84 @@ fun CallOverlayDialog(
                                 )
                             }
                         }
+
+                        // Real-time WebRTC Quality HUD Pill (tap to expand telemetry)
+                        if (callSession.status == "active") {
+                            val signalColor = when (qualityStats.signalBars) {
+                                4, 3 -> Color(0xFF34D399)
+                                2 -> Color(0xFFFBBF24)
+                                1 -> Color(0xFFF87171)
+                                else -> Color.White.copy(alpha = 0.72f)
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = Color.Black.copy(alpha = 0.50f),
+                                border = BorderStroke(1.dp, signalColor.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .clickable { showQualityCard = !showQualityCard }
+                                    .testTag("call_quality_pill")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.SignalCellularAlt,
+                                        contentDescription = "Call Quality",
+                                        tint = signalColor,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = if (qualityStats.hasTelemetry) {
+                                            qualityStats.shortBadge
+                                        } else {
+                                            "Opus HD • Measuring"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            AnimatedVisibility(visible = showQualityCard) {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = Color(0xFF0B1220).copy(alpha = 0.88f),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                                    modifier = Modifier.widthIn(max = 220.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text(
+                                            text = "Live Telemetry • ${qualityStats.codec}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = signalColor
+                                        )
+                                        Text(
+                                            text = "Ping: ${if (qualityStats.rttMs >= 0) "${qualityStats.rttMs} ms" else "—"}  •  Loss: ${String.format(java.util.Locale.US, "%.1f%%", qualityStats.packetLossPercent)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White.copy(alpha = 0.9f),
+                                            fontSize = 10.sp
+                                        )
+                                        Text(
+                                            text = "Rate: ${CallQualityHelper.formatBitrateLabel(qualityStats.bitrateKbps)}" +
+                                                if (qualityStats.videoWidth > 0) "  •  ${qualityStats.videoWidth}x${qualityStats.videoHeight} @ ${qualityStats.fps}fps" else "  •  Audio Only",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White.copy(alpha = 0.78f),
+                                            fontSize = 10.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Camera & PiP Controls + Local PiP Window
@@ -547,9 +649,17 @@ fun CallOverlayDialog(
                                 ),
                                 shadowElevation = 10.dp,
                                 modifier = Modifier
+                                    .offset { IntOffset(pipOffsetX.roundToInt(), pipOffsetY.roundToInt()) }
                                     .width(96.dp)
                                     .height(132.dp)
                                     .clip(RoundedCornerShape(16.dp))
+                                    .pointerInput(callSession.id) {
+                                        detectDragGestures { change, dragAmount ->
+                                            change.consume()
+                                            pipOffsetX = (pipOffsetX + dragAmount.x).coerceIn(-680f, 40f)
+                                            pipOffsetY = (pipOffsetY + dragAmount.y).coerceIn(-40f, 880f)
+                                        }
+                                    }
                             ) {
                                 Box(modifier = Modifier.fillMaxSize()) {
                                     AndroidView(
@@ -585,20 +695,39 @@ fun CallOverlayDialog(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (!hasRemoteVideo && !hasValidPeerSnapshot) {
+                        val voiceBoost by animateFloatAsState(
+                            targetValue = if (!micMuted && callSession.status == "active") micLevel else 0f,
+                            animationSpec = tween(durationMillis = 90),
+                            label = "voice_energy_boost"
+                        )
+                        val activeRingScale = if (callSession.status == "active") {
+                            (1f + voiceBoost * 0.34f).coerceAtLeast(1.02f)
+                        } else {
+                            pulseScale
+                        }
                         Box(contentAlignment = Alignment.Center) {
                             if (callSession.status == "ringing" || callSession.status == "active") {
                                 Box(
                                     modifier = Modifier
                                         .size(134.dp)
-                                        .scale(pulseScale)
+                                        .scale(activeRingScale)
                                         .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.10f))
+                                        .background(
+                                            Color(0xFF34D399).copy(
+                                                alpha = (0.10f + voiceBoost * 0.25f).coerceAtMost(0.38f)
+                                            )
+                                        )
                                 )
                                 Box(
                                     modifier = Modifier
                                         .size(118.dp)
+                                        .scale(1f + voiceBoost * 0.12f)
                                         .clip(CircleShape)
-                                        .border(2.dp, Color(0xFF34D399).copy(alpha = 0.6f), CircleShape)
+                                        .border(
+                                            width = (2f + voiceBoost * 2.5f).dp,
+                                            color = Color(0xFF34D399).copy(alpha = 0.55f + voiceBoost * 0.45f),
+                                            shape = CircleShape
+                                        )
                                 )
                             }
                             UserAvatar(
@@ -629,6 +758,56 @@ fun CallOverlayDialog(
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                         )
+                    }
+
+                    AnimatedVisibility(
+                        visible = callSession.status == "active" &&
+                            (connectionStage == WebRtcConnectionStage.RECONNECTING || connectionStage == WebRtcConnectionStage.DISCONNECTED)
+                    ) {
+                        FilledTonalButton(
+                            onClick = {
+                                webrtcManager.manualReconnect()
+                                Toast.makeText(context, "Reconnecting call stream...", Toast.LENGTH_SHORT).show()
+                            },
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = Color(0xFFF59E0B),
+                                contentColor = Color(0xFF0F172A)
+                            ),
+                            modifier = Modifier.testTag("call_reconnect_button")
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Reconnect Stream", fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = callSession.status == "active" && isVideoCall && videoEnabled && qualityStats.signalBars == 1
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = Color(0xFFEF4444).copy(alpha = 0.85f),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable {
+                                    videoEnabled = false
+                                    webrtcManager.setVideoEnabled(false)
+                                    networkMonitor.setOverrideMode(NetworkOverrideMode.DATA_SAVER)
+                                    scope.launch { onToggleMediaState(isCaller, micMuted, false) }
+                                    Toast.makeText(context, "Switched to Audio-Only for smooth voice", Toast.LENGTH_SHORT).show()
+                                }
+                                .testTag("call_audio_only_fallback")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Default.VideocamOff, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Text("Weak Network • Switch to Audio Only", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
 
                     AnimatedVisibility(visible = isPeerHandRaised || isSelfHandRaised) {
