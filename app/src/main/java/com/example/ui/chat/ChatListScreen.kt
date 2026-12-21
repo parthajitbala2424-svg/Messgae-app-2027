@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.AddToHomeScreen
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -35,17 +36,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.ChatDashboardMetrics
 import com.example.data.CustomChatFolder
 import com.example.model.ChatThread
 import com.example.model.StatusStory
 import com.example.model.UserProfile
 import com.example.ui.components.AuroraGlassCard
 import com.example.ui.components.AuroraGradientIconOrb
+import com.example.ui.components.BentoGradientCard
+import com.example.ui.components.BentoPalette
+import com.example.ui.components.BentoRowTile
+import com.example.ui.components.BentoStatTile
 import com.example.ui.components.ChatWaveMainHeader
 import com.example.ui.components.ExternalChannel
 import com.example.ui.components.HeaderFrostedIconButton
 import com.example.ui.components.LivePulseDot
 import com.example.ui.components.UserAvatar
+import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.LocalChatWaveColors
 import com.example.util.AppReleaseInfo
 import com.example.util.InAppUpdateDownloader
@@ -156,10 +163,18 @@ fun ChatListScreen(
 
     val usersById = remember(allUsers) { allUsers.associateBy { it.uid } }
     val onlineMap = remember(allUsers) { allUsers.associate { it.uid to (it.online && it.showOnlineStatus) } }
-    val archivedCount = remember(chats, currentUserId) { chats.count { currentUserId in it.archivedBy } }
-    val unseenCount = remember(chats, currentUserId) {
-        chats.count { currentUserId !in it.archivedBy && (it.unreadCounts[currentUserId] ?: 0) > 0 }
+    val dashboardStats = remember(chats, allUsers, statuses, currentUserId, isDecoyMode, lockedChatIds) {
+        ChatDashboardMetrics.compute(
+            chats = chats,
+            allUsers = allUsers,
+            statuses = statuses,
+            currentUserId = currentUserId,
+            isDecoyMode = isDecoyMode,
+            lockedChatIds = lockedChatIds
+        )
     }
+    val archivedCount = dashboardStats.archivedCount
+    val unseenCount = dashboardStats.unreadChats
 
     val activeCustomFolder = remember(customFolders, selectedCustomFolderId) {
         customFolders.firstOrNull { it.id == selectedCustomFolderId }
@@ -322,7 +337,7 @@ fun ChatListScreen(
                     }
                 )
             } else {
-                val onlineCount = allUsers.count { it.online && it.showOnlineStatus }
+                val onlineCount = dashboardStats.onlineCount
                 val headerBadge = when {
                     isFocusModeEnabled && !readReceiptsEnabled -> "Focus • Stealth"
                     isFocusModeEnabled -> "Focus"
@@ -331,7 +346,7 @@ fun ChatListScreen(
                 }
                 ChatWaveMainHeader(
                     title = strings.appTitle,
-                    subtitle = "$onlineCount online • ${if (unseenCount > 0) "$unseenCount unseen" else "All caught up"}",
+                    subtitle = ChatDashboardMetrics.formatPulseSubtitle(dashboardStats),
                     badgeText = headerBadge,
                     showLiveDot = onlineCount > 0,
                     actions = {
@@ -637,57 +652,152 @@ fun ChatListScreen(
                 }
             }
 
-            // Flagship Liquid-Glass Quick-Launch Bento Strip
+            // Flagship Colorful Bento Grid Dashboard
             item(key = "quick_actions_strip") {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    BentoMetricPill(
-                        icon = Icons.Default.AutoAwesome,
-                        value = strings.quickAiLabel,
-                        accent = Color(0xFF8B5CF6),
-                        onClick = onOpenAiStudio,
-                        modifier = Modifier.testTag("ai_assistant_quick_pill")
-                    )
-                    BentoMetricPill(
-                        icon = Icons.Default.AutoAwesomeMosaic,
-                        value = "23 Tools",
-                        accent = Color(0xFFEC4899),
-                        onClick = { showPowerToolsFromHome = true },
-                        modifier = Modifier.testTag("quick_power_tools_button")
-                    )
-                    BentoMetricPill(
-                        icon = Icons.Default.Groups,
-                        value = strings.quickMeetingLabel,
-                        accent = Color(0xFF6366F1),
-                        onClick = onOpenMeetings,
-                        modifier = Modifier.testTag("quick_meetings_button")
-                    )
-                    BentoMetricPill(
-                        icon = Icons.Default.Bookmark,
-                        value = strings.quickSavedLabel,
-                        accent = Color(0xFF0EA5E9),
-                        onClick = onOpenSavedVault,
-                        modifier = Modifier.testTag("quick_saved_vault_button")
-                    )
-                    BentoMetricPill(
-                        icon = Icons.Default.QrCodeScanner,
-                        value = strings.quickQrScanLabel,
-                        accent = Color(0xFF10B981),
-                        onClick = onOpenQrScanner,
-                        modifier = Modifier.testTag("quick_qr_scan_button")
-                    )
-                    BentoMetricPill(
-                        icon = Icons.Default.Palette,
-                        value = "Themes",
-                        accent = Color(0xFFF59E0B),
-                        onClick = onOpenThemeStudio,
-                        modifier = Modifier.testTag("quick_theme_studio_button")
-                    )
+                    // Row 1: Asymmetric Hero Bento (AI Copilot wide card + stacked Meet & Tools)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        BentoGradientCard(
+                            title = strings.aiSuperStudioTitle,
+                            subtitle = "Smart replies, live translate & AI art studio",
+                            badge = "AI",
+                            icon = Icons.Default.AutoAwesome,
+                            startColor = BentoPalette.VioletStart,
+                            endColor = BentoPalette.VioletEnd,
+                            solidVibrant = true,
+                            minHeight = 128.dp,
+                            onClick = onOpenAiStudio,
+                            modifier = Modifier
+                                .weight(1.22f)
+                                .testTag("ai_assistant_quick_pill")
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            BentoRowTile(
+                                title = strings.quickMeetingLabel,
+                                subtitle = "HD rooms",
+                                icon = Icons.Default.Groups,
+                                startColor = BentoPalette.CyanStart,
+                                endColor = BentoPalette.CyanEnd,
+                                onClick = onOpenMeetings,
+                                modifier = Modifier.testTag("quick_meetings_button")
+                            )
+                            BentoRowTile(
+                                title = "23 Tools",
+                                subtitle = "Pro suite",
+                                icon = Icons.Default.AutoAwesomeMosaic,
+                                startColor = BentoPalette.CoralStart,
+                                endColor = BentoPalette.CoralEnd,
+                                onClick = { showPowerToolsFromHome = true },
+                                modifier = Modifier.testTag("quick_power_tools_button")
+                            )
+                        }
+                    }
+
+                    // Row 2: 3-Column Colorful Quick Hub
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        BentoGradientCard(
+                            title = strings.quickSavedLabel,
+                            subtitle = "Cloud vault",
+                            icon = Icons.Default.Bookmark,
+                            startColor = BentoPalette.EmeraldStart,
+                            endColor = BentoPalette.EmeraldEnd,
+                            minHeight = 84.dp,
+                            onClick = onOpenSavedVault,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_saved_vault_button")
+                        )
+                        BentoGradientCard(
+                            title = "Themes",
+                            subtitle = "Aurora look",
+                            icon = Icons.Default.Palette,
+                            startColor = BentoPalette.AmberStart,
+                            endColor = BentoPalette.AmberEnd,
+                            minHeight = 84.dp,
+                            onClick = onOpenThemeStudio,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_theme_studio_button")
+                        )
+                        BentoGradientCard(
+                            title = strings.quickQrScanLabel,
+                            subtitle = "Fast add",
+                            icon = Icons.Default.QrCodeScanner,
+                            startColor = BentoPalette.TealStart,
+                            endColor = BentoPalette.TealEnd,
+                            minHeight = 84.dp,
+                            onClick = onOpenQrScanner,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_qr_scan_button")
+                        )
+                    }
+
+                    // Row 3: Interactive Colorful Live Metrics Bento Strip
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        BentoStatTile(
+                            count = dashboardStats.totalActiveChats,
+                            label = "Chats",
+                            accent = BentoPalette.EmeraldStart,
+                            isActive = selectedCustomFolderId == null && selectedFolder == ChatFolder.ALL,
+                            onClick = {
+                                selectedCustomFolderId = null
+                                selectedFolder = ChatFolder.ALL
+                            },
+                            modifier = Modifier.weight(1f).testTag("bento_stat_all")
+                        )
+                        BentoStatTile(
+                            count = dashboardStats.unreadChats,
+                            label = "Unseen",
+                            accent = BentoPalette.CoralStart,
+                            isActive = selectedCustomFolderId == null && selectedFolder == ChatFolder.UNREAD,
+                            onClick = {
+                                selectedCustomFolderId = null
+                                selectedFolder = ChatFolder.UNREAD
+                            },
+                            modifier = Modifier.weight(1f).testTag("bento_stat_unseen")
+                        )
+                        BentoStatTile(
+                            count = dashboardStats.groupCount,
+                            label = "Groups",
+                            accent = BentoPalette.IndigoStart,
+                            isActive = selectedCustomFolderId == null && selectedFolder == ChatFolder.GROUPS,
+                            onClick = {
+                                selectedCustomFolderId = null
+                                selectedFolder = ChatFolder.GROUPS
+                            },
+                            modifier = Modifier.weight(1f).testTag("bento_stat_groups")
+                        )
+                        BentoStatTile(
+                            count = dashboardStats.pinnedCount,
+                            label = "Pinned",
+                            accent = BentoPalette.AmberStart,
+                            isActive = selectedCustomFolderId == null && selectedFolder == ChatFolder.PINNED,
+                            onClick = {
+                                selectedCustomFolderId = null
+                                selectedFolder = ChatFolder.PINNED
+                            },
+                            modifier = Modifier.weight(1f).testTag("bento_stat_pinned")
+                        )
+                    }
                 }
             }
             if (availableUpdate != null) {
@@ -737,7 +847,7 @@ fun ChatListScreen(
                                             onClick = { InAppUpdateDownloader.installApk(context, curState.apkFile) },
                                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                            modifier = Modifier.minimumInteractiveComponentSize().height(38.dp)
+                                            modifier = Modifier.heightIn(min = 48.dp)
                                         ) {
                                             Text("Update Now", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = Color.White)
                                         }
@@ -754,7 +864,7 @@ fun ChatListScreen(
                                         Button(
                                             onClick = { onDownloadUpdate(availableUpdate.apkDownloadUrl, availableUpdate.versionName) },
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                            modifier = Modifier.minimumInteractiveComponentSize().height(38.dp)
+                                            modifier = Modifier.heightIn(min = 48.dp)
                                         ) {
                                             Text("Update", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                                         }
@@ -1117,38 +1227,49 @@ fun ChatListScreen(
 
             if (filteredChats.isEmpty()) {
                 item {
-                    Card(
-                        shape = RoundedCornerShape(24.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)),
+                    Surface(
+                        shape = RoundedCornerShape(28.dp),
+                        color = Color.Transparent,
+                        border = BorderStroke(
+                            1.dp,
+                            Brush.linearGradient(
+                                listOf(
+                                    BentoPalette.VioletStart.copy(alpha = 0.42f),
+                                    BentoPalette.CyanStart.copy(alpha = 0.30f)
+                                )
+                            )
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 36.dp)
+                            .padding(horizontal = 16.dp, vertical = 20.dp)
+                            .clip(RoundedCornerShape(28.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(
+                                        BentoPalette.VioletStart.copy(alpha = if (chatColors.isDark) 0.22f else 0.10f),
+                                        BentoPalette.CyanStart.copy(alpha = if (chatColors.isDark) 0.18f else 0.08f)
+                                    )
+                                )
+                            )
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.size(64.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        Icons.Default.Forum,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(30.dp),
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
+                            AuroraGradientIconOrb(
+                                icon = Icons.Default.Forum,
+                                startColor = BentoPalette.VioletStart,
+                                endColor = BentoPalette.CyanStart,
+                                size = 62.dp,
+                                iconSize = 30.dp
+                            )
                             Text(
                                 text = if (searchFilter.isBlank()) strings.noChatsTitle else "No matching chats",
-                                style = MaterialTheme.typography.titleMedium,
+                                fontFamily = DisplayFontFamily,
+                                style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
@@ -1158,23 +1279,25 @@ fun ChatListScreen(
                                 textAlign = TextAlign.Center
                             )
                             if (searchFilter.isBlank()) {
-                                Spacer(modifier = Modifier.height(4.dp))
+                                Spacer(modifier = Modifier.height(2.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Button(
                                         onClick = { showNewChatDialog = true },
+                                        colors = ButtonDefaults.buttonColors(containerColor = BentoPalette.VioletStart),
                                         modifier = Modifier.height(48.dp)
                                     ) {
-                                        Icon(Icons.Default.AddComment, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Default.AddComment, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text(strings.newChat, fontWeight = FontWeight.Bold)
+                                        Text(strings.newChat, fontWeight = FontWeight.Bold, color = Color.White)
                                     }
-                                    FilledTonalButton(
+                                    Button(
                                         onClick = onStartAiChat,
+                                        colors = ButtonDefaults.buttonColors(containerColor = BentoPalette.CyanStart),
                                         modifier = Modifier.height(48.dp)
                                     ) {
-                                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Ask AI", fontWeight = FontWeight.Bold)
+                                        Text("Ask AI", fontWeight = FontWeight.Bold, color = Color.White)
                                     }
                                 }
                             }
@@ -1674,7 +1797,7 @@ fun ChatListScreen(
                         },
                         modifier = Modifier.weight(1f).height(48.dp)
                     ) {
-                        Icon(Icons.Default.AddToHomeScreen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.AutoMirrored.Filled.AddToHomeScreen, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Shortcut", maxLines = 1)
                     }

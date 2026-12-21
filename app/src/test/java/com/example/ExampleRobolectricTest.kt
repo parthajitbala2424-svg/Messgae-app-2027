@@ -644,4 +644,62 @@ class ExampleRobolectricTest {
     org.junit.Assert.assertTrue(com.example.ui.chat.ChatGroupingHelper.isMyReaction("❤️", "❤️"))
     org.junit.Assert.assertFalse(com.example.ui.chat.ChatGroupingHelper.isMyReaction("👍", "❤️"))
   }
+
+  @Test
+  fun chatDashboardMetrics_computesKpisAndDecoyFiltering() {
+    val me = "u_me"
+    val chats = listOf(
+      com.example.model.ChatThread(
+        id = "c1",
+        group = false,
+        unreadCounts = mapOf(me to 3),
+        pinnedBy = listOf(me)
+      ),
+      com.example.model.ChatThread(
+        id = "c2",
+        group = true,
+        unreadCounts = mapOf(me to 2)
+      ),
+      com.example.model.ChatThread(
+        id = "c3",
+        savedVault = true,
+        unreadCounts = mapOf(me to 4)
+      ),
+      com.example.model.ChatThread(
+        id = "c4",
+        archivedBy = listOf(me),
+        unreadCounts = mapOf(me to 7)
+      )
+    )
+    val users = listOf(
+      com.example.model.UserProfile(uid = me, online = true, showOnlineStatus = true),
+      com.example.model.UserProfile(uid = "u2", online = true, showOnlineStatus = true),
+      com.example.model.UserProfile(uid = "u3", online = true, showOnlineStatus = false),
+      com.example.model.UserProfile(uid = "u4", online = false, showOnlineStatus = true)
+    )
+    val statuses = listOf(
+      com.example.model.StatusStory(id = "s1", userId = "u2"),
+      com.example.model.StatusStory(id = "s2", userId = "u2"),
+      com.example.model.StatusStory(id = "s3", userId = "u3")
+    )
+
+    val normal = com.example.data.ChatDashboardMetrics.compute(chats, users, statuses, me)
+    assertEquals(3, normal.totalActiveChats)
+    assertEquals(3, normal.unreadChats)
+    assertEquals(9, normal.totalUnreadMessages)
+    assertEquals(1, normal.groupCount)
+    assertEquals(1, normal.pinnedCount)
+    assertEquals(1, normal.archivedCount)
+    assertEquals(1, normal.onlineCount)
+    assertEquals(2, normal.storyCount)
+    assertEquals("1 online • 9 new", com.example.data.ChatDashboardMetrics.formatPulseSubtitle(normal))
+
+    val decoy = com.example.data.ChatDashboardMetrics.compute(
+      chats, users, statuses, me, isDecoyMode = true, lockedChatIds = setOf("c2")
+    )
+    assertEquals(1, decoy.totalActiveChats)
+    assertEquals(1, decoy.unreadChats)
+    assertEquals(3, decoy.totalUnreadMessages)
+    assertEquals(0, decoy.groupCount)
+  }
 }

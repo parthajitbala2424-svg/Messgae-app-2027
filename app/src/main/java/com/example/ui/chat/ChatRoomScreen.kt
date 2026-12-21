@@ -33,8 +33,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.AddToHomeScreen
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Forward
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.Undo
@@ -86,6 +88,10 @@ import com.example.model.ChatMessage
 import com.example.model.ChatThread
 import com.example.model.UserProfile
 import com.example.ui.auth.findActivity
+import com.example.ui.components.AuroraGradientIconOrb
+import com.example.ui.components.BentoCompactTile
+import com.example.ui.components.BentoGradientCard
+import com.example.ui.components.BentoPalette
 import com.example.ui.components.ChatWallpaperBackground
 import com.example.ui.components.CreateTaskChecklistDialog
 import com.example.ui.components.ExternalChannel
@@ -98,7 +104,10 @@ import com.example.ui.components.ScheduleMessageDialog
 import com.example.ui.components.ShareLocationSheet
 import com.example.ui.components.SharedMediaGallerySheet
 import com.example.ui.components.UserAvatar
+import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.HeadingFontFamily
 import com.example.ui.theme.LocalChatWaveColors
+import com.example.ui.theme.MonoFontFamily
 import com.example.util.BitmapSafeUtils
 import com.example.util.BlurHashUtils
 import com.example.util.E2eeCryptoHelper
@@ -289,7 +298,7 @@ fun ChatRoomScreen(
     val peerE2eeKey = otherUser?.e2eePublicKey.orEmpty()
     val myE2eeKey = remember(currentUserId) { E2eeCryptoHelper.getOrCreatePublicKeyBase64(context, currentUserId) }
     val canUseE2ee = chatThread?.group != true && chatThread?.aiChat != true && chatThread?.savedVault != true && peerE2eeKey.isNotBlank()
-    val isPeerBlocked = otherUid != null && chatThread?.group != true && chatThread?.aiChat != true && chatThread?.savedVault != true && otherUid in blockedUserIds
+    val isPeerBlocked = otherUid != null && !chatThread.group && !chatThread.aiChat && !chatThread.savedVault && otherUid in blockedUserIds
 
     val safeOpenUrl: (String) -> Unit = { url ->
         val safety = LinkPreviewHelper.assessLinkSafety(url)
@@ -301,11 +310,11 @@ fun ChatRoomScreen(
     }
 
     val effectivePeer = remember(otherUser, chatThread, otherUid, chatTitle) {
-        otherUser ?: if (otherUid != null && chatThread?.group != true && chatThread?.aiChat != true) {
+        otherUser ?: if (otherUid != null && !chatThread.group && !chatThread.aiChat) {
             UserProfile(
                 uid = otherUid,
-                name = chatThread?.participantNames?.get(otherUid) ?: chatTitle,
-                photoUrl = chatThread?.participantPhotos?.get(otherUid) ?: ""
+                name = chatThread.participantNames[otherUid] ?: chatTitle,
+                photoUrl = chatThread.participantPhotos[otherUid] ?: ""
             )
         } else null
     }
@@ -1187,7 +1196,7 @@ fun ChatRoomScreen(
                                         )
                                         DropdownMenuItem(
                                             text = { Text("Pin to Home Screen") },
-                                            leadingIcon = { Icon(Icons.Default.AddToHomeScreen, contentDescription = null) },
+                                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.AddToHomeScreen, contentDescription = null) },
                                             onClick = {
                                                 showMoreMenu = false
                                                 onPinToHomeScreen()
@@ -1712,7 +1721,7 @@ fun ChatRoomScreen(
                     }
                 }
 
-                if (isPeerBlocked && otherUid != null) {
+                if (isPeerBlocked) {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
                         shape = RoundedCornerShape(16.dp),
@@ -1988,7 +1997,7 @@ fun ChatRoomScreen(
                                     Triple("/art", "Generate AI Art", Icons.Default.Palette),
                                     Triple("/poll", "Create Live Poll", Icons.Default.Poll),
                                     Triple("/task", "Team Checklist", Icons.Default.Checklist),
-                                    Triple("/split", "Split Group Bill", Icons.Default.ReceiptLong),
+                                    Triple("/split", "Split Group Bill", Icons.AutoMirrored.Filled.ReceiptLong),
                                     Triple("/order", "Product / Order Card", Icons.Default.ShoppingBag),
                                     Triple("/schedule", "Schedule Message", Icons.Default.Schedule),
                                     Triple("/location", "Share Live GPS", Icons.Default.LocationOn),
@@ -2062,188 +2071,234 @@ fun ChatRoomScreen(
                             }
                         }
                     }
-                    Row(
+                    Surface(
+                        shape = RoundedCornerShape(28.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.94f),
+                        shadowElevation = 4.dp,
+                        border = BorderStroke(
+                            1.dp,
+                            Brush.linearGradient(
+                                listOf(
+                                    BentoPalette.VioletStart.copy(alpha = if (chatColors.isDark) 0.55f else 0.42f),
+                                    BentoPalette.CyanStart.copy(alpha = if (chatColors.isDark) 0.45f else 0.34f)
+                                )
+                            )
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.Bottom
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
                     ) {
-                        IconButton(
-                            onClick = {
-                                showEmojiStickerPanel = false
-                                showAttachSheet = true
-                            },
-                            modifier = Modifier.testTag("attach_menu_button")
-                        ) {
-                            Icon(Icons.Default.AddCircleOutline, contentDescription = "Attachments & Tools", tint = MaterialTheme.colorScheme.primary)
-                        }
-                        OutlinedTextField(
-                            value = textInput,
-                            onValueChange = { textInput = it },
-                            placeholder = {
-                                Text(
-                                    when {
-                                        isE2eeEnabled && canUseE2ee -> "🔐 Private encrypted message..."
-                                        isSpoilerMode -> strings.secretSpoilerHint
-                                        isSilentMode -> strings.silentHint
-                                        selectedTopic.isNotBlank() -> "Message in #$selectedTopic..."
-                                        else -> strings.messageHint
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            leadingIcon = {
-                                IconButton(
-                                    onClick = { showEmojiStickerPanel = !showEmojiStickerPanel },
-                                    modifier = Modifier.testTag("emoji_sticker_toggle_button")
-                                ) {
-                                    Icon(
-                                        imageVector = if (showEmojiStickerPanel) Icons.Default.Keyboard else Icons.Default.EmojiEmotions,
-                                        contentDescription = "Emojis & Quick Stickers",
-                                        tint = if (showEmojiStickerPanel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            },
-                            trailingIcon = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    val charBadge = ChatGroupingHelper.formatCharCountBadge(textInput.length)
-                                    if (charBadge != null) {
-                                        Text(
-                                            text = charBadge,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (textInput.length > 500) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(end = 2.dp)
-                                        )
-                                    }
-                                    if (textInput.isNotBlank()) {
-                                        IconButton(onClick = { showToneRewriteDialog = true }) {
-                                            Icon(
-                                                Icons.Default.AutoFixHigh,
-                                                contentDescription = "AI Polish Draft",
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-                                    } else if (chatThread?.aiChat != true) {
-                                        IconButton(onClick = { showSendOptionsBar = !showSendOptionsBar }) {
-                                            Icon(
-                                                Icons.Default.Tune,
-                                                contentDescription = strings.sendModesLabel,
-                                                tint = if (showSendOptionsBar || hasActiveMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                }
-                            },
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 2.dp)
-                                .testTag("message_input"),
-                            shape = RoundedCornerShape(24.dp),
-                            maxLines = 4
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        if (textInput.isNotBlank()) {
-                            Box(
-                                contentAlignment = Alignment.Center,
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.Bottom
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    showEmojiStickerPanel = false
+                                    showAttachSheet = true
+                                },
                                 modifier = Modifier
                                     .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        Brush.linearGradient(
-                                            if (slowModeRemainingSec > 0) {
-                                                listOf(
-                                                    MaterialTheme.colorScheme.surfaceVariant,
-                                                    MaterialTheme.colorScheme.surfaceVariant
-                                                )
-                                            } else {
-                                                listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd)
-                                            }
-                                        )
-                                    )
-                                    .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
-                                    .clickable(enabled = slowModeRemainingSec <= 0) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        val rawMsg = textInput.trim()
-                                        val editTarget = editingMessage
-                                        val replyTarget = replyToMessage
-                                        val spoilerNow = isSpoilerMode
-                                        val silentNow = isSilentMode
-                                        val payloadText = if (editTarget == null && isE2eeEnabled && canUseE2ee) {
-                                            E2eeCryptoHelper.encryptMessage(context, currentUserId, peerE2eeKey, rawMsg)
-                                        } else rawMsg
-                                        textInput = ""
-                                        if (editTarget == null) onDraftChanged("")
-                                        editingMessage = null
-                                        replyToMessage = null
-                                        isSpoilerMode = false
-                                        scope.launch {
-                                            try {
-                                                if (editTarget != null) {
-                                                    onEditMessage(editTarget.id, rawMsg)
-                                                } else {
-                                                    val sentId = onSendMessage(payloadText, "", "", "text", 0L, 0, replyTarget, false, spoilerNow, silentNow, false, selectedTopic)
-                                                    if (chatThread?.group == true) lastGroupSentMs = System.currentTimeMillis()
-                                                    offlinePendingCount = OfflineMessageQueueManager.getPendingForChat(context, chatId).size
-                                                    if (sentId.isNotBlank() && chatThread?.aiChat != true) {
-                                                        pendingUndoMessage = sentId to rawMsg
-                                                    }
-                                                }
-                                            } catch (e: Exception) {
-                                                snackbarHostState.showSnackbar("Send failed: ${e.localizedMessage ?: "Network error"}")
-                                            }
-                                        }
-                                    }
-                                    .testTag("send_message_button")
+                                    .testTag("attach_menu_button")
                             ) {
-                                if (slowModeRemainingSec > 0) {
-                                    Text(
-                                        "${slowModeRemainingSec}s",
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(13.dp))
+                                        .background(
+                                            Brush.linearGradient(
+                                                listOf(BentoPalette.VioletStart, BentoPalette.CyanStart)
+                                            )
+                                        )
+                                        .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(13.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
                                     Icon(
-                                        Icons.AutoMirrored.Filled.Send,
-                                        contentDescription = "Send",
+                                        Icons.Default.GridView,
+                                        contentDescription = "Attachments & Bento Tools",
                                         tint = Color.White,
-                                        modifier = Modifier.size(21.dp)
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                             }
-                        } else {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(chatColors.heroGradientStart, chatColors.heroGradientEnd)
-                                        )
+                            OutlinedTextField(
+                                value = textInput,
+                                onValueChange = { textInput = it },
+                                placeholder = {
+                                    Text(
+                                        when {
+                                            isE2eeEnabled && canUseE2ee -> "🔐 Private encrypted message..."
+                                            isSpoilerMode -> strings.secretSpoilerHint
+                                            isSilentMode -> strings.silentHint
+                                            selectedTopic.isNotBlank() -> "Message in #$selectedTopic..."
+                                            else -> strings.messageHint
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                    .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
-                                    .clickable {
-                                        showEmojiStickerPanel = false
-                                        val hasPerm = ContextCompat.checkSelfPermission(
-                                            context,
-                                            Manifest.permission.RECORD_AUDIO
-                                        ) == PackageManager.PERMISSION_GRANTED
-                                        if (hasPerm) {
-                                            if (voiceManager.startRecording()) isRecordingAudio = true
-                                        } else {
-                                            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                },
+                                leadingIcon = {
+                                    IconButton(
+                                        onClick = { showEmojiStickerPanel = !showEmojiStickerPanel },
+                                        modifier = Modifier.testTag("emoji_sticker_toggle_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (showEmojiStickerPanel) Icons.Default.Keyboard else Icons.Default.EmojiEmotions,
+                                            contentDescription = "Emojis & Quick Stickers",
+                                            tint = if (showEmojiStickerPanel) BentoPalette.VioletStart else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                },
+                                trailingIcon = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        val charBadge = ChatGroupingHelper.formatCharCountBadge(textInput.length)
+                                        if (charBadge != null) {
+                                            Text(
+                                                text = charBadge,
+                                                fontFamily = MonoFontFamily,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (textInput.length > 500) MaterialTheme.colorScheme.error else BentoPalette.VioletStart,
+                                                modifier = Modifier.padding(end = 2.dp)
+                                            )
+                                        }
+                                        if (textInput.isNotBlank()) {
+                                            IconButton(onClick = { showToneRewriteDialog = true }) {
+                                                Icon(
+                                                    Icons.Default.AutoFixHigh,
+                                                    contentDescription = "AI Polish Draft",
+                                                    tint = BentoPalette.VioletStart
+                                                )
+                                            }
+                                        } else if (chatThread?.aiChat != true) {
+                                            IconButton(onClick = { showSendOptionsBar = !showSendOptionsBar }) {
+                                                Icon(
+                                                    Icons.Default.Tune,
+                                                    contentDescription = strings.sendModesLabel,
+                                                    tint = if (showSendOptionsBar || hasActiveMode) BentoPalette.CyanStart else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
-                                    .testTag("voice_record_button")
-                            ) {
-                                Icon(
-                                    Icons.Default.Mic,
-                                    contentDescription = "Record Voice Note",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
+                                },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = Color.Transparent,
+                                    unfocusedBorderColor = Color.Transparent,
+                                    disabledBorderColor = Color.Transparent,
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("message_input"),
+                                shape = RoundedCornerShape(22.dp),
+                                maxLines = 4
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            if (textInput.isNotBlank()) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            Brush.linearGradient(
+                                                if (slowModeRemainingSec > 0) {
+                                                    listOf(
+                                                        MaterialTheme.colorScheme.surfaceVariant,
+                                                        MaterialTheme.colorScheme.surfaceVariant
+                                                    )
+                                                } else {
+                                                    listOf(BentoPalette.VioletStart, BentoPalette.CyanStart)
+                                                }
+                                            )
+                                        )
+                                        .border(1.dp, Color.White.copy(alpha = 0.30f), CircleShape)
+                                        .clickable(enabled = slowModeRemainingSec <= 0) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            val rawMsg = textInput.trim()
+                                            val editTarget = editingMessage
+                                            val replyTarget = replyToMessage
+                                            val spoilerNow = isSpoilerMode
+                                            val silentNow = isSilentMode
+                                            val payloadText = if (editTarget == null && isE2eeEnabled && canUseE2ee) {
+                                                E2eeCryptoHelper.encryptMessage(context, currentUserId, peerE2eeKey, rawMsg)
+                                            } else rawMsg
+                                            textInput = ""
+                                            if (editTarget == null) onDraftChanged("")
+                                            editingMessage = null
+                                            replyToMessage = null
+                                            isSpoilerMode = false
+                                            scope.launch {
+                                                try {
+                                                    if (editTarget != null) {
+                                                        onEditMessage(editTarget.id, rawMsg)
+                                                    } else {
+                                                        val sentId = onSendMessage(payloadText, "", "", "text", 0L, 0, replyTarget, false, spoilerNow, silentNow, false, selectedTopic)
+                                                        if (chatThread?.group == true) lastGroupSentMs = System.currentTimeMillis()
+                                                        offlinePendingCount = OfflineMessageQueueManager.getPendingForChat(context, chatId).size
+                                                        if (sentId.isNotBlank() && chatThread?.aiChat != true) {
+                                                            pendingUndoMessage = sentId to rawMsg
+                                                        }
+                                                    }
+                                                } catch (e: Exception) {
+                                                    snackbarHostState.showSnackbar("Send failed: ${e.localizedMessage ?: "Network error"}")
+                                                }
+                                            }
+                                        }
+                                        .testTag("send_message_button")
+                                ) {
+                                    if (slowModeRemainingSec > 0) {
+                                        Text(
+                                            "${slowModeRemainingSec}s",
+                                            fontFamily = MonoFontFamily,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    } else {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.Send,
+                                            contentDescription = "Send",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(21.dp)
+                                        )
+                                    }
+                                }
+                            } else {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            Brush.linearGradient(
+                                                listOf(BentoPalette.CoralStart, BentoPalette.CoralEnd)
+                                            )
+                                        )
+                                        .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+                                        .clickable {
+                                            showEmojiStickerPanel = false
+                                            val hasPerm = ContextCompat.checkSelfPermission(
+                                                context,
+                                                Manifest.permission.RECORD_AUDIO
+                                            ) == PackageManager.PERMISSION_GRANTED
+                                            if (hasPerm) {
+                                                if (voiceManager.startRecording()) isRecordingAudio = true
+                                            } else {
+                                                recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            }
+                                        }
+                                        .testTag("voice_record_button")
+                                ) {
+                                    Icon(
+                                        Icons.Default.Mic,
+                                        contentDescription = "Record Voice Note",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -2322,6 +2377,126 @@ fun ChatRoomScreen(
                                 modifier = Modifier.height(48.dp)
                             ) {
                                 Text("Load older (${displayedMessages.size - visibleMessageLimit} more)")
+                            }
+                        }
+                    }
+                }
+                if (pagedMessages.isEmpty()) {
+                    item(key = "bento_empty_chat_starter") {
+                        Surface(
+                            shape = RoundedCornerShape(26.dp),
+                            color = Color.Transparent,
+                            border = BorderStroke(
+                                1.dp,
+                                Brush.linearGradient(
+                                    listOf(
+                                        BentoPalette.VioletStart.copy(alpha = 0.45f),
+                                        BentoPalette.CyanStart.copy(alpha = 0.38f)
+                                    )
+                                )
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 20.dp)
+                                .clip(RoundedCornerShape(26.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(
+                                            BentoPalette.VioletStart.copy(alpha = if (chatColors.isDark) 0.24f else 0.14f),
+                                            BentoPalette.CyanStart.copy(alpha = if (chatColors.isDark) 0.18f else 0.09f)
+                                        )
+                                    )
+                                )
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(18.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                AuroraGradientIconOrb(
+                                    icon = if (chatThread?.aiChat == true) Icons.Default.AutoAwesome else Icons.Default.WavingHand,
+                                    startColor = BentoPalette.VioletStart,
+                                    endColor = BentoPalette.CyanStart,
+                                    size = 56.dp,
+                                    iconSize = 28.dp
+                                )
+                                Text(
+                                    text = effectiveTitle,
+                                    fontFamily = DisplayFontFamily,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (chatThread?.aiChat == true) {
+                                        "Ask anything, brainstorm, or create AI art right here."
+                                    } else {
+                                        "Start the conversation with a quick action below."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    BentoCompactTile(
+                                        label = "Say Hi 👋",
+                                        icon = Icons.Default.WavingHand,
+                                        startColor = BentoPalette.VioletStart,
+                                        endColor = BentoPalette.VioletEnd,
+                                        onClick = {
+                                            scope.launch {
+                                                try {
+                                                    onSendMessage("Hi! 👋", "", "", "text", 0L, 0, null, false, false, false, false, selectedTopic)
+                                                } catch (e: Exception) {
+                                                    snackbarHostState.showSnackbar("Failed: ${e.localizedMessage ?: "Network error"}")
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f).testTag("empty_chat_say_hi_button")
+                                    )
+                                    BentoCompactTile(
+                                        label = "Share Photo",
+                                        icon = Icons.Default.Image,
+                                        startColor = BentoPalette.CoralStart,
+                                        endColor = BentoPalette.CoralEnd,
+                                        onClick = {
+                                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    BentoCompactTile(
+                                        label = "AI Art",
+                                        icon = Icons.Default.AutoAwesome,
+                                        startColor = BentoPalette.CyanStart,
+                                        endColor = BentoPalette.CyanEnd,
+                                        onClick = {
+                                            generatedAiImageB64 = null
+                                            aiImagePrompt = ""
+                                            showAiImageGenDialog = true
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    BentoCompactTile(
+                                        label = "Schedule",
+                                        icon = Icons.Default.Schedule,
+                                        startColor = BentoPalette.EmeraldStart,
+                                        endColor = BentoPalette.EmeraldEnd,
+                                        onClick = { showScheduleDialog = true },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     }
@@ -3598,133 +3773,226 @@ fun ChatRoomScreen(
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text(strings.shareToolsTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    strings.shareToolsTitle,
+                    fontFamily = DisplayFontFamily,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    AttachGridItem(Icons.Default.Image, "Photo", MaterialTheme.colorScheme.primary) {
-                        showAttachSheet = false
-                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    }
-                    AttachGridItem(Icons.Default.VideoLibrary, "Video", Color(0xFFEC4899)) {
-                        showAttachSheet = false
-                        videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                    }
-                    AttachGridItem(Icons.Default.Description, "File / PDF", MaterialTheme.colorScheme.secondary) {
-                        showAttachSheet = false
-                        docPicker.launch("*/*")
-                    }
-                    AttachGridItem(Icons.Default.LocationOn, "Location", Color(0xFF10B981)) {
-                        showAttachSheet = false
-                        showLocationSheet = true
-                    }
+                    BentoGradientCard(
+                        title = "Photo",
+                        subtitle = "Gallery & markup",
+                        badge = "HD",
+                        icon = Icons.Default.Image,
+                        startColor = BentoPalette.VioletStart,
+                        endColor = BentoPalette.VioletEnd,
+                        solidVibrant = true,
+                        minHeight = 96.dp,
+                        onClick = {
+                            showAttachSheet = false
+                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    BentoGradientCard(
+                        title = "Video",
+                        subtitle = "Clips & loop GIFs",
+                        badge = "REEL",
+                        icon = Icons.Default.VideoLibrary,
+                        startColor = BentoPalette.CoralStart,
+                        endColor = BentoPalette.CoralEnd,
+                        solidVibrant = true,
+                        minHeight = 96.dp,
+                        onClick = {
+                            showAttachSheet = false
+                            videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    AttachGridItem(Icons.Default.Poll, "Poll", MaterialTheme.colorScheme.tertiary) {
-                        showAttachSheet = false
-                        showCreatePollDialog = true
-                    }
-                    AttachGridItem(Icons.Default.Checklist, "To-Do", Color(0xFF6366F1)) {
-                        showAttachSheet = false
-                        showTaskDialog = true
-                    }
-                    AttachGridItem(Icons.Default.AutoAwesome, "AI Art", Color(0xFFEC4899)) {
-                        showAttachSheet = false
-                        generatedAiImageB64 = null
-                        aiImagePrompt = ""
-                        showAiImageGenDialog = true
-                    }
-                    AttachGridItem(Icons.Default.Schedule, "Schedule", Color(0xFF0EA5E9)) {
-                        showAttachSheet = false
-                        showScheduleDialog = true
-                    }
+                    BentoCompactTile(
+                        label = "File / PDF",
+                        caption = "Docs & zips",
+                        icon = Icons.Default.Description,
+                        startColor = BentoPalette.IndigoStart,
+                        endColor = BentoPalette.IndigoEnd,
+                        onClick = {
+                            showAttachSheet = false
+                            docPicker.launch("*/*")
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    BentoCompactTile(
+                        label = "Location",
+                        caption = "Live GPS",
+                        icon = Icons.Default.LocationOn,
+                        startColor = BentoPalette.EmeraldStart,
+                        endColor = BentoPalette.EmeraldEnd,
+                        onClick = {
+                            showAttachSheet = false
+                            showLocationSheet = true
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    BentoCompactTile(
+                        label = "AI Art",
+                        caption = "Create",
+                        icon = Icons.Default.AutoAwesome,
+                        startColor = BentoPalette.RoseStart,
+                        endColor = BentoPalette.RoseEnd,
+                        onClick = {
+                            showAttachSheet = false
+                            generatedAiImageB64 = null
+                            aiImagePrompt = ""
+                            showAiImageGenDialog = true
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    BentoCompactTile(
+                        label = "Poll",
+                        caption = "Live vote",
+                        icon = Icons.Default.Poll,
+                        startColor = BentoPalette.CyanStart,
+                        endColor = BentoPalette.CyanEnd,
+                        onClick = {
+                            showAttachSheet = false
+                            showCreatePollDialog = true
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    BentoCompactTile(
+                        label = "To-Do",
+                        caption = "Checklist",
+                        icon = Icons.Default.Checklist,
+                        startColor = BentoPalette.TealStart,
+                        endColor = BentoPalette.TealEnd,
+                        onClick = {
+                            showAttachSheet = false
+                            showTaskDialog = true
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    BentoCompactTile(
+                        label = "Schedule",
+                        caption = "Send later",
+                        icon = Icons.Default.Schedule,
+                        startColor = BentoPalette.AmberStart,
+                        endColor = BentoPalette.AmberEnd,
+                        onClick = {
+                            showAttachSheet = false
+                            showScheduleDialog = true
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
                 HorizontalDivider()
-                Text("More Options", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "More Options",
+                    fontFamily = HeadingFontFamily,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
                         AssistChip(
+                            modifier = Modifier.minimumInteractiveComponentSize(),
                             onClick = {
                                 showAttachSheet = false
                                 sendNextPhotoViewOnce = true
                                 photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             },
-                            leadingIcon = { Icon(Icons.Default.LooksOne, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFFF43F5E)) },
+                            leadingIcon = { Icon(Icons.Default.LooksOne, contentDescription = null, modifier = Modifier.size(16.dp), tint = BentoPalette.CoralStart) },
                             label = { Text("1x View Photo") }
                         )
                     }
                     item {
                         AssistChip(
+                            modifier = Modifier.minimumInteractiveComponentSize(),
                             onClick = {
                                 showAttachSheet = false
                                 p2pFilePicker.launch(arrayOf("*/*"))
                             },
-                            leadingIcon = { Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF10B981)) },
+                            leadingIcon = { Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp), tint = BentoPalette.EmeraldStart) },
                             label = { Text("Send Big File") }
                         )
                     }
                     item {
                         AssistChip(
+                            modifier = Modifier.minimumInteractiveComponentSize(),
                             onClick = {
                                 showAttachSheet = false
                                 sendNextVideoAsGif = true
                                 videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                             },
-                            leadingIcon = { Icon(Icons.Default.GifBox, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFFEC4899)) },
+                            leadingIcon = { Icon(Icons.Default.GifBox, contentDescription = null, modifier = Modifier.size(16.dp), tint = BentoPalette.CoralEnd) },
                             label = { Text("Loop GIF Clip") }
                         )
                     }
                     item {
                         AssistChip(
+                            modifier = Modifier.minimumInteractiveComponentSize(),
                             onClick = {
                                 showAttachSheet = false
                                 showSplitBillDialog = true
                             },
-                            leadingIcon = { Icon(Icons.Default.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF0F766E)) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp), tint = BentoPalette.TealStart) },
                             label = { Text("Split Bill") }
                         )
                     }
                     item {
                         AssistChip(
+                            modifier = Modifier.minimumInteractiveComponentSize(),
                             onClick = {
                                 showAttachSheet = false
                                 showOrderCatalogDialog = true
                             },
-                            leadingIcon = { Icon(Icons.Default.ShoppingBag, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF7C3AED)) },
+                            leadingIcon = { Icon(Icons.Default.ShoppingBag, contentDescription = null, modifier = Modifier.size(16.dp), tint = BentoPalette.VioletStart) },
                             label = { Text("Order Card") }
                         )
                     }
                     item {
                         AssistChip(
+                            modifier = Modifier.minimumInteractiveComponentSize(),
                             onClick = {
                                 showAttachSheet = false
                                 showTemplatesDialog = true
                             },
-                            leadingIcon = { Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFFF59E0B)) },
+                            leadingIcon = { Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp), tint = BentoPalette.AmberStart) },
                             label = { Text("Quick Replies") }
                         )
                     }
                     item {
                         AssistChip(
+                            modifier = Modifier.minimumInteractiveComponentSize(),
                             onClick = {
                                 showAttachSheet = false
                                 showMediaGallerySheet = true
                             },
-                            leadingIcon = { Icon(Icons.Default.Collections, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFFA855F7)) },
+                            leadingIcon = { Icon(Icons.Default.Collections, contentDescription = null, modifier = Modifier.size(16.dp), tint = BentoPalette.IndigoStart) },
                             label = { Text("Shared Media") }
                         )
                     }
                     item {
                         AssistChip(
+                            modifier = Modifier.minimumInteractiveComponentSize(),
                             onClick = {
                                 showAttachSheet = false
                                 onOpenThemeStudio()
                             },
-                            leadingIcon = { Icon(Icons.Default.Wallpaper, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFF3B82F6)) },
+                            leadingIcon = { Icon(Icons.Default.Wallpaper, contentDescription = null, modifier = Modifier.size(16.dp), tint = BentoPalette.CyanEnd) },
                             label = { Text("Wallpaper") }
                         )
                     }
